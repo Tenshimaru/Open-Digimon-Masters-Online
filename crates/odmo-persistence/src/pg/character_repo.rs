@@ -5,7 +5,8 @@ use odmo_types::{
     CharacterSummary, DEFAULT_START_MAP_ID, DEFAULT_START_X, DEFAULT_START_Y, DailyRewardStatus,
     DigimonArchiveEntry, DigiviceItemSnapshot, DigiviceSnapshot, EncyclopediaSnapshot,
     GuildSnapshot, HatchState, InventorySnapshot, ItemRecord, PartnerSlotSnapshot,
-    QuestProgressSnapshot, RelationEntry, SealListSnapshot, UnionHackSlotRow, XaiSnapshot,
+    QuestProgressSnapshot, RelationEntry, SealListSnapshot, UnionHackSlotRow, UserSettingEntry,
+    XaiSnapshot,
 };
 
 use super::PgRepository;
@@ -70,6 +71,7 @@ pub(crate) struct CharacterDb {
     pub partner_transcendence_exp: i64,
     pub hatch_state: serde_json::Value,
     pub digimon_archive: serde_json::Value,
+    pub user_settings: serde_json::Value,
 }
 
 const SELECT_COLS: &str = "\
@@ -86,7 +88,7 @@ const SELECT_COLS: &str = "\
     server_experience, premium, silk, membership_seconds, \
     quest_progress, npc_repurchase_log, \
     current_experience, partner_exp, partner_transcendence_exp, \
-    hatch_state, digimon_archive";
+    hatch_state, digimon_archive, user_settings";
 
 pub(crate) fn row_to_character(row: CharacterDb) -> CharacterSummary {
     let inventory: InventorySnapshot = serde_json::from_value(row.inventory).unwrap_or_default();
@@ -109,8 +111,11 @@ pub(crate) fn row_to_character(row: CharacterDb) -> CharacterSummary {
     let foes: Vec<RelationEntry> = serde_json::from_value(row.foes).unwrap_or_default();
     let friended_character_ids: Vec<u64> =
         serde_json::from_value(row.friended_character_ids).unwrap_or_default();
-    let map_region: Vec<u8> =
-        serde_json::from_value(row.map_regions).unwrap_or_else(|_| vec![0u8; 255]);
+    let mut map_region: Vec<u8> =
+        serde_json::from_value(row.map_regions).unwrap_or_else(|_| vec![0u8; 319]);
+    if map_region.len() < 319 {
+        map_region.resize(319, 0);
+    }
     let equipment: Vec<u8> =
         serde_json::from_value(row.equipment).unwrap_or_else(|_| vec![0u8; 16 * 69]);
     let digivice = decode_digivice_snapshot(row.digivice);
@@ -128,14 +133,26 @@ pub(crate) fn row_to_character(row: CharacterDb) -> CharacterSummary {
     let hatch_state: HatchState = serde_json::from_value(row.hatch_state).unwrap_or_default();
     let digimon_archive: Vec<DigimonArchiveEntry> =
         serde_json::from_value(row.digimon_archive).unwrap_or_default();
+    let user_settings: Vec<UserSettingEntry> =
+        serde_json::from_value(row.user_settings).unwrap_or_default();
     let mut partner_slots: Vec<PartnerSlotSnapshot> =
         serde_json::from_value(row.partner_slots).unwrap_or_default();
     let available_channels: Vec<ChannelAvailability> =
         serde_json::from_value(row.available_channels).unwrap_or_else(|_| {
-            vec![ChannelAvailability {
-                channel: 0,
-                load: 1,
-            }]
+            vec![
+                ChannelAvailability {
+                    channel: 0,
+                    load: 1,
+                },
+                ChannelAvailability {
+                    channel: 1,
+                    load: 1,
+                },
+                ChannelAvailability {
+                    channel: 2,
+                    load: 1,
+                },
+            ]
         });
 
     let mut summary = CharacterSummary {
@@ -227,7 +244,7 @@ pub(crate) fn row_to_character(row: CharacterDb) -> CharacterSummary {
         partner_ht: 0,
         partner_ar: 0,
         partner_bl: 0,
-        partner_clone_level: 0,
+        partner_clone_level: 1,
         partner_clone_at_value: 0,
         partner_clone_bl_value: 0,
         partner_clone_ct_value: 0,
@@ -245,6 +262,7 @@ pub(crate) fn row_to_character(row: CharacterDb) -> CharacterSummary {
         npc_repurchase_log,
         hatch_state,
         digimon_archive,
+        user_settings,
         ..CharacterSummary::default()
     };
 
@@ -433,7 +451,11 @@ impl CharacterRepository for PgRepository {
             let default_warehouse = serde_json::json!({"bits": 0, "size": 21, "items": []});
             let default_account_warehouse = serde_json::json!({"bits": 0, "size": 14, "items": []});
             let default_seals = serde_json::json!({"seal_leader_id": 0, "seals": []});
-            let default_channels = serde_json::json!([{"channel": 0, "load": 1}]);
+            let default_channels = serde_json::json!([
+                {"channel": 0, "load": 1},
+                {"channel": 1, "load": 1},
+                {"channel": 2, "load": 1}
+            ]);
             let default_encyclopedia = serde_json::json!({"entries": []});
             let default_union_hacks = serde_json::json!([]);
             let default_partner_slots = serde_json::json!([{
@@ -441,7 +463,7 @@ impl CharacterRepository for PgRepository {
                 "level": 1, "name": partner_name, "size": 12000, "hatch_grade": 3,
                 "hp": 1000, "ds": 1000, "current_hp": 1000, "current_ds": 1000,
                 "de": 100, "at": 100, "fs": 100, "ev": 0, "cc": 0, "ms": 250, "as_value": 1000,
-                "ht": 0, "ar": 0, "bl": 0, "clone_level": 0,
+                "ht": 0, "ar": 0, "bl": 0, "clone_level": 1,
                 "clone_at_value": 0, "clone_bl_value": 0, "clone_ct_value": 0, "clone_ev_value": 0, "clone_hp_value": 0,
                 "clone_at_level": 0, "clone_bl_level": 0, "clone_ct_level": 0, "clone_ev_level": 0, "clone_hp_level": 0,
                 "active_buffs": []
@@ -755,12 +777,83 @@ impl CharacterRepository for PgRepository {
 
     fn update_character_map_region(
         &self,
-        _character_id: u64,
-        _map_id: i16,
-        _unlocked: bool,
+        character_id: u64,
+        map_id: i16,
+        unlocked: bool,
     ) -> anyhow::Result<()> {
-        // Map region unlock is not yet persisted in the character table
-        Ok(())
+        self.update_character_map_region_bit(character_id, map_id, 0, unlocked)
+    }
+
+    fn update_character_map_region_bit(
+        &self,
+        character_id: u64,
+        map_id: i16,
+        region_idx: u8,
+        unlocked: bool,
+    ) -> anyhow::Result<()> {
+        if !(0..319).contains(&map_id) || region_idx >= 8 {
+            return Ok(());
+        }
+        let pool = self.pool().clone();
+        self.block_on(async move {
+            let mut tx = pool.begin().await?;
+            let raw: Option<serde_json::Value> =
+                sqlx::query_scalar("SELECT map_regions FROM characters WHERE id = $1 FOR UPDATE")
+                    .bind(character_id as i64)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let Some(raw) = raw else {
+                return Ok(());
+            };
+            let mut regions: Vec<u8> =
+                serde_json::from_value(raw).unwrap_or_else(|_| vec![0u8; 319]);
+            if regions.len() < 319 {
+                regions.resize(319, 0);
+            }
+            let idx = map_id as usize;
+            if unlocked {
+                regions[idx] |= 1 << region_idx;
+            } else {
+                regions[idx] &= !(1 << region_idx);
+            }
+            let updated_json = serde_json::to_value(&regions)?;
+            sqlx::query("UPDATE characters SET map_regions = $1 WHERE id = $2")
+                .bind(&updated_json)
+                .bind(character_id as i64)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
+        let pool = self.pool().clone();
+        self.block_on(async move {
+            sqlx::query("UPDATE characters SET channel = $1 WHERE id = $2")
+                .bind(i16::from(channel))
+                .bind(character_id as i64)
+                .execute(&pool)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn update_user_settings(
+        &self,
+        character_id: u64,
+        settings: Vec<UserSettingEntry>,
+    ) -> anyhow::Result<()> {
+        let settings_json = serde_json::to_value(&settings)?;
+        let pool = self.pool().clone();
+        self.block_on(async move {
+            sqlx::query("UPDATE characters SET user_settings = $1 WHERE id = $2")
+                .bind(&settings_json)
+                .bind(character_id as i64)
+                .execute(&pool)
+                .await?;
+            Ok(())
+        })
     }
     fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
         // Character state is not yet persisted in the character table

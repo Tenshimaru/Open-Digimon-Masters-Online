@@ -5,6 +5,8 @@ mod combine_repo;
 mod digi_summon_repo;
 mod drop_repo;
 mod extra_evolution_repo;
+mod guild_repo;
+mod mail_repo;
 mod mob_repo;
 mod npc_shop_repo;
 mod portal_bridge;
@@ -143,7 +145,11 @@ impl PgRepository {
         let default_warehouse = serde_json::json!({"bits": 0, "size": 21, "items": []});
         let default_account_warehouse = serde_json::json!({"bits": 0, "size": 14, "items": []});
         let default_seals = serde_json::json!({"seal_leader_id": 0, "seals": []});
-        let default_channels = serde_json::json!([{"channel": 0, "load": 1}]);
+        let default_channels = serde_json::json!([
+            {"channel": 0, "load": 1},
+            {"channel": 1, "load": 1},
+            {"channel": 2, "load": 1}
+        ]);
         let default_encyclopedia = serde_json::json!({"entries": []});
         let admin_partner_slots = serde_json::json!([
             {
@@ -151,7 +157,7 @@ impl PgRepository {
                 "level": 1, "name": "Agumon", "size": 12000, "hatch_grade": 3,
                 "hp": 1000, "ds": 1000, "current_hp": 1000, "current_ds": 1000,
                 "de": 100, "at": 100, "fs": 100, "ev": 0, "cc": 0, "ms": 250, "as_value": 1000,
-                "ht": 0, "ar": 0, "bl": 0, "clone_level": 0,
+                "ht": 0, "ar": 0, "bl": 0, "clone_level": 1,
                 "clone_at_value": 0, "clone_bl_value": 0, "clone_ct_value": 0, "clone_ev_value": 0, "clone_hp_value": 0,
                 "clone_at_level": 0, "clone_bl_level": 0, "clone_ct_level": 0, "clone_ev_level": 0, "clone_hp_level": 0,
                 "active_buffs": []
@@ -173,7 +179,7 @@ impl PgRepository {
                 "level": 1, "name": "Gabumon", "size": 12000, "hatch_grade": 3,
                 "hp": 1000, "ds": 1000, "current_hp": 1000, "current_ds": 1000,
                 "de": 100, "at": 100, "fs": 100, "ev": 0, "cc": 0, "ms": 250, "as_value": 1000,
-                "ht": 0, "ar": 0, "bl": 0, "clone_level": 0,
+                "ht": 0, "ar": 0, "bl": 0, "clone_level": 1,
                 "clone_at_value": 0, "clone_bl_value": 0, "clone_ct_value": 0, "clone_ev_value": 0, "clone_hp_value": 0,
                 "clone_at_level": 0, "clone_bl_level": 0, "clone_ct_level": 0, "clone_ev_level": 0, "clone_hp_level": 0,
                 "active_buffs": []

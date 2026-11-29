@@ -140,6 +140,7 @@ pub use game::{
     ShortWordNoticePacket, WideFieldNoticePacket,
     LevelUpInIncubatorPacket, ExtraInvenSlotExpansionPacket,
     UserSettingDataPacket, UserSettingEntry, CashBalanceNoticePacket,
+    ChannelSwitchConfirmPacket,
     GameTwoAllMsgPacket, GameTwoAllMsgBody,
     GameTwoMonsterAreaAttackPacket, MonsterAreaBody, MonsterAreaTarget,
     GameTwoDoorObjectOpenPacket, MonsterAreaSkillHitRow, MonsterAreaSkillHitPacket,

@@ -98,6 +98,16 @@ pub trait CharacterRepository: Send + Sync {
         x: i32,
         y: i32,
     ) -> anyhow::Result<()>;
+    fn update_character_channel(&self, _character_id: u64, _channel: u8) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn update_user_settings(
+        &self,
+        _character_id: u64,
+        _settings: Vec<odmo_types::UserSettingEntry>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn update_inventory(
         &self,
         character_id: u64,
@@ -132,6 +142,16 @@ pub trait CharacterRepository: Send + Sync {
         map_id: i16,
         unlocked: bool,
     ) -> anyhow::Result<()>;
+    fn update_character_map_region_bit(
+        &self,
+        character_id: u64,
+        map_id: i16,
+        region_idx: u8,
+        unlocked: bool,
+    ) -> anyhow::Result<()> {
+        let _ = region_idx;
+        self.update_character_map_region(character_id, map_id, unlocked)
+    }
     fn update_character_state(&self, character_id: u64, state: u8) -> anyhow::Result<()>;
     fn update_welcome_flag(&self, account_id: AccountId, welcome: bool) -> anyhow::Result<()>;
     fn update_partner_type(&self, character_id: u64, new_type: i32) -> anyhow::Result<()>;
@@ -891,6 +911,30 @@ mod tests {
             _x: i32,
             _y: i32,
         ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
+            let mut guard = self.characters_by_account.write().expect("repo poisoned");
+            for characters in guard.values_mut() {
+                if let Some(character) = characters.iter_mut().find(|c| c.id == character_id) {
+                    character.channel = channel;
+                    return Ok(());
+                }
+            }
+            Ok(())
+        }
+        fn update_user_settings(
+            &self,
+            character_id: u64,
+            settings: Vec<odmo_types::UserSettingEntry>,
+        ) -> anyhow::Result<()> {
+            let mut guard = self.characters_by_account.write().expect("repo poisoned");
+            for characters in guard.values_mut() {
+                if let Some(character) = characters.iter_mut().find(|c| c.id == character_id) {
+                    character.user_settings = settings;
+                    return Ok(());
+                }
+            }
             Ok(())
         }
         fn switch_partner(

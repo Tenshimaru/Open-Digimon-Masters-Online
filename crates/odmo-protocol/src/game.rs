@@ -7489,11 +7489,7 @@ pub struct DungeonScheduleGift {
 }
 
 /// One row of `User::SettingData`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserSettingEntry {
-    pub prefix: u16,
-    pub value: String,
-}
+pub use odmo_types::UserSettingEntry;
 
 /// `User::SettingData` - opcode 60001: {u2 count; count x {u2 prefix;
 /// modern string}}.
@@ -9889,6 +9885,18 @@ impl AvailableChannelsPacket {
         }
         writer.write_u8(u8::MAX);
         writer.finalize()
+    }
+}
+
+/// Empty confirmation acknowledgement for `CHANNEL_SWITCH_CONFIRM` (opcode 1703).
+/// Signals the client that the prior map session has closed so it can reconnect
+/// to the target map or channel endpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChannelSwitchConfirmPacket;
+
+impl ChannelSwitchConfirmPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        PacketWriter::new(game::CHANNEL_SWITCH_CONFIRM).finalize()
     }
 }
 

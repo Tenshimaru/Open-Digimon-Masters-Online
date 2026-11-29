@@ -13,9 +13,9 @@ use odmo_application::{
     game::{
         DigiCombineRepository, DigiSummonRepository, DigimonAssetRepository, DropCollectionResult,
         EvolutionAssetRepository, ExtraEvolutionRepository, GameApplication, GameServiceConfig,
-        GameSession, ItemAssetRepository, MapDropRepository, MapMobRepository, NpcShopDefinition,
-        NpcShopRepository, PortalDefinition, PortalRepository, RandomBoxRepository,
-        UnionCombineRepository,
+        GameSession, GuildRepository, ItemAssetRepository, MailRepository, MapDropRepository,
+        MapMobRepository, NpcShopDefinition, NpcShopRepository, PortalDefinition,
+        PortalRepository, RandomBoxRepository, UnionCombineRepository,
     },
 };
 use odmo_protocol::{GameRequest, PacketReader};
@@ -283,6 +283,69 @@ impl MapDropRepository for CatalogRepository {
 impl PortalRepository for CatalogRepository {
     fn portal_by_id(&self, _portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
         Ok(None)
+    }
+}
+
+impl MailRepository for CatalogRepository {
+    fn list_mails_by_character(
+        &self,
+        _character_id: u64,
+    ) -> anyhow::Result<Vec<odmo_types::MailRecord>> {
+        Ok(Vec::new())
+    }
+
+    fn mail_by_id(
+        &self,
+        _character_id: u64,
+        _mail_id: u64,
+    ) -> anyhow::Result<Option<odmo_types::MailRecord>> {
+        Ok(None)
+    }
+
+    fn create_mail(&self, mail: odmo_types::MailRecord) -> anyhow::Result<odmo_types::MailRecord> {
+        Ok(mail)
+    }
+
+    fn mark_mail_read(
+        &self,
+        _character_id: u64,
+        _mail_id: u64,
+    ) -> anyhow::Result<Option<odmo_types::MailRecord>> {
+        Ok(None)
+    }
+
+    fn withdraw_mail_attachments(
+        &self,
+        _character_id: u64,
+        _mail_id: u64,
+    ) -> anyhow::Result<Option<odmo_types::MailRecord>> {
+        Ok(None)
+    }
+
+    fn delete_mails(
+        &self,
+        _character_id: u64,
+        _mail_ids: &[u64],
+    ) -> anyhow::Result<(Vec<u64>, Vec<u64>)> {
+        Ok((Vec::new(), Vec::new()))
+    }
+
+    fn purge_expired_mails(&self, _character_id: u64, _now_unix: u32) -> anyhow::Result<Vec<u64>> {
+        Ok(Vec::new())
+    }
+}
+
+impl GuildRepository for CatalogRepository {
+    fn load_guilds(&self) -> anyhow::Result<Vec<odmo_types::GuildSnapshot>> {
+        Ok(Vec::new())
+    }
+
+    fn save_guild(&self, _guild: &odmo_types::GuildSnapshot) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn delete_guild(&self, _guild_id: u32, _member_ids: &[u64]) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 
