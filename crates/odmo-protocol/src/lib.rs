@@ -32,6 +32,7 @@ pub use game::{
     DungeonArenaNextStagePacket, EncyclopediaDeckBuffUsePacket, EncyclopediaLoadPacket,
     EncyclopediaReceiveRewardItemPacket, FriendConnectPacket, GameConnectionPacket, GameBattleOffPacket, GameBattleOnPacket,
     GameHpRatePacket, GameInitialInfoPacket, GameLevelUpPacket, GameHealUpPacket, GameRequest,
+    encode_evo_unit_28, DigimonArchiveListPacket,
     GameTingPacket, GameEmoticonPacket, GameStartMessagePacket, GameDiedAlreadyPacket,
     SvrChannelInfoPacket, BuddyAddPacket, BuddyBanPacket, BuddyNotFoundPacket, BuddyOffPacket,
     BuddyChangeNamePacket, ItemScanNoticePacket, MultiSellEntry, MultiSellResultPacket,

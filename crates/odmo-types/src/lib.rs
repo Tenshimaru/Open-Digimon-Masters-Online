@@ -642,6 +642,33 @@ impl Default for PartnerSlotSnapshot {
     }
 }
 
+/// Converts a 1-based persisted partner roster slot into its 1-based wire Tactics backup index.
+///
+/// The active partner is serialized separately ahead of the Tactics backup array, so backup
+/// partners pack densely without leaving an empty slot at `active_slot`.
+pub fn roster_slot_to_wire_tactics_slot(active_slot: u8, roster_slot: u8) -> Option<u8> {
+    if roster_slot == 0 || roster_slot == active_slot {
+        return None;
+    }
+    if active_slot == 0 || roster_slot < active_slot {
+        Some(roster_slot)
+    } else {
+        Some(roster_slot - 1)
+    }
+}
+
+/// Converts a 1-based wire Tactics backup index back into its persisted partner roster slot.
+pub fn wire_tactics_slot_to_roster_slot(active_slot: u8, wire_slot: u8) -> Option<u8> {
+    if wire_slot == 0 {
+        return None;
+    }
+    if active_slot == 0 || wire_slot < active_slot {
+        Some(wire_slot)
+    } else {
+        wire_slot.checked_add(1)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MobSummary {
@@ -1540,5 +1567,27 @@ impl Default for SeasonPassState {
             claimed_mission_ids: Vec::new(),
             claimed_season_levels: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tactics_wire_slot_mapping_is_bijective_around_active_slot() {
+        for active_slot in [1_u8, 2, 3] {
+            assert_eq!(roster_slot_to_wire_tactics_slot(active_slot, active_slot), None);
+            assert_eq!(wire_tactics_slot_to_roster_slot(active_slot, 0), None);
+            for wire in 1_u8..=5 {
+                let roster = wire_tactics_slot_to_roster_slot(active_slot, wire).unwrap();
+                assert_ne!(roster, active_slot);
+                assert_eq!(roster_slot_to_wire_tactics_slot(active_slot, roster), Some(wire));
+            }
+        }
+        assert_eq!(roster_slot_to_wire_tactics_slot(1, 2), Some(1));
+        assert_eq!(roster_slot_to_wire_tactics_slot(1, 3), Some(2));
+        assert_eq!(wire_tactics_slot_to_roster_slot(1, 1), Some(2));
+        assert_eq!(wire_tactics_slot_to_roster_slot(1, 2), Some(3));
     }
 }

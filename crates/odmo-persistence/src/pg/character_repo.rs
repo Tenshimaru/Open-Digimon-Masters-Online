@@ -3,9 +3,9 @@ use odmo_application::character::{CharacterAccountRepository, CharacterRepositor
 use odmo_types::{
     Account, AccountId, ActiveBuffSnapshot, AttendanceStatus, ChannelAvailability,
     CharacterSummary, DEFAULT_START_MAP_ID, DEFAULT_START_X, DEFAULT_START_Y, DailyRewardStatus,
-    DigiviceItemSnapshot, DigiviceSnapshot, EncyclopediaSnapshot, GuildSnapshot, InventorySnapshot,
-    ItemRecord, PartnerSlotSnapshot, QuestProgressSnapshot, RelationEntry, SealListSnapshot,
-    UnionHackSlotRow, XaiSnapshot,
+    DigimonArchiveEntry, DigiviceItemSnapshot, DigiviceSnapshot, EncyclopediaSnapshot,
+    GuildSnapshot, HatchState, InventorySnapshot, ItemRecord, PartnerSlotSnapshot,
+    QuestProgressSnapshot, RelationEntry, SealListSnapshot, UnionHackSlotRow, XaiSnapshot,
 };
 
 use super::PgRepository;
@@ -68,6 +68,8 @@ pub(crate) struct CharacterDb {
     pub current_experience: i64,
     pub partner_exp: i64,
     pub partner_transcendence_exp: i64,
+    pub hatch_state: serde_json::Value,
+    pub digimon_archive: serde_json::Value,
 }
 
 const SELECT_COLS: &str = "\
@@ -83,7 +85,8 @@ const SELECT_COLS: &str = "\
     available_channels, encyclopedia, union_hack_slots, deck_buff_id, \
     server_experience, premium, silk, membership_seconds, \
     quest_progress, npc_repurchase_log, \
-    current_experience, partner_exp, partner_transcendence_exp";
+    current_experience, partner_exp, partner_transcendence_exp, \
+    hatch_state, digimon_archive";
 
 pub(crate) fn row_to_character(row: CharacterDb) -> CharacterSummary {
     let inventory: InventorySnapshot = serde_json::from_value(row.inventory).unwrap_or_default();
@@ -122,6 +125,9 @@ pub(crate) fn row_to_character(row: CharacterDb) -> CharacterSummary {
         serde_json::from_value(row.quest_progress).unwrap_or_default();
     let npc_repurchase_log: Vec<ItemRecord> =
         serde_json::from_value(row.npc_repurchase_log).unwrap_or_default();
+    let hatch_state: HatchState = serde_json::from_value(row.hatch_state).unwrap_or_default();
+    let digimon_archive: Vec<DigimonArchiveEntry> =
+        serde_json::from_value(row.digimon_archive).unwrap_or_default();
     let mut partner_slots: Vec<PartnerSlotSnapshot> =
         serde_json::from_value(row.partner_slots).unwrap_or_default();
     let available_channels: Vec<ChannelAvailability> =
@@ -237,6 +243,8 @@ pub(crate) fn row_to_character(row: CharacterDb) -> CharacterSummary {
         union_hack_slots,
         quest_progress,
         npc_repurchase_log,
+        hatch_state,
+        digimon_archive,
         ..CharacterSummary::default()
     };
 
@@ -565,29 +573,37 @@ impl CharacterRepository for PgRepository {
             return Ok(None);
         };
 
-        if character.partner_current_slot == slot {
-            return Ok(Some(character));
+        let current_slot = character.partner_current_slot;
+        if current_slot == slot {
+            return Ok(None);
         }
 
-        if let Some(current_index) = character
+        let Some(current_index) = character
             .partner_slots
             .iter()
-            .position(|partner| partner.slot == character.partner_current_slot)
-        {
-            character.partner_slots[current_index] = active_partner_snapshot(&character);
-        }
-
-        let Some(target_partner) = character
-            .partner_slots
-            .iter()
-            .find(|partner| partner.slot == slot)
-            .cloned()
+            .position(|partner| partner.slot == current_slot)
         else {
             return Ok(None);
         };
 
-        apply_partner_snapshot(&mut character, &target_partner);
-        character.partner_current_slot = slot;
+        let Some(target_index) = character
+            .partner_slots
+            .iter()
+            .position(|partner| partner.slot == slot)
+        else {
+            return Ok(None);
+        };
+
+        let mut previous_active = active_partner_snapshot(&character);
+        previous_active.slot = slot;
+
+        let mut next_active = character.partner_slots[target_index].clone();
+        next_active.slot = current_slot;
+
+        character.partner_slots[current_index] = next_active.clone();
+        character.partner_slots[target_index] = previous_active;
+        apply_partner_snapshot(&mut character, &next_active);
+        character.partner_current_slot = current_slot;
 
         let partner_slots_json = serde_json::to_value(&character.partner_slots)?;
         let pool = self.pool().clone();
@@ -1007,6 +1023,69 @@ impl CharacterRepository for PgRepository {
             .bind(tamer_exp.max(0))
             .bind(i16::from(partner_level.max(1)))
             .bind(partner_exp.max(0))
+            .bind(&partner_slots_json)
+            .bind(character_id as i64)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    fn update_digimon_archive(
+        &self,
+        character_id: u64,
+        archive: Vec<DigimonArchiveEntry>,
+    ) -> anyhow::Result<()> {
+        let archive_json = serde_json::to_value(&archive)?;
+        let pool = self.pool().clone();
+        self.block_on(async move {
+            sqlx::query("UPDATE characters SET digimon_archive = $1 WHERE id = $2")
+                .bind(&archive_json)
+                .bind(character_id as i64)
+                .execute(&pool)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn update_hatch_state(&self, character_id: u64, state: HatchState) -> anyhow::Result<()> {
+        let hatch_json = serde_json::to_value(&state)?;
+        let pool = self.pool().clone();
+        self.block_on(async move {
+            sqlx::query("UPDATE characters SET hatch_state = $1 WHERE id = $2")
+                .bind(&hatch_json)
+                .bind(character_id as i64)
+                .execute(&pool)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn update_partner_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
+        let trimmed = new_name.to_string();
+        let pool = self.pool().clone();
+        self.block_on(async move {
+            let current: Option<(i16, serde_json::Value)> = sqlx::query_as(
+                "SELECT partner_current_slot, partner_slots FROM characters WHERE id = $1",
+            )
+            .bind(character_id as i64)
+            .fetch_optional(&pool)
+            .await?;
+
+            let mut partner_slots: Vec<PartnerSlotSnapshot> = current
+                .as_ref()
+                .and_then(|(_, raw)| serde_json::from_value(raw.clone()).ok())
+                .unwrap_or_default();
+            let active_slot = current.map_or(1u8, |(s, _)| s as u8);
+            if let Some(slot) = partner_slots.iter_mut().find(|p| p.slot == active_slot) {
+                slot.name = trimmed.clone();
+            }
+            let partner_slots_json = serde_json::to_value(&partner_slots)?;
+
+            sqlx::query(
+                "UPDATE characters SET partner_name = $1, partner_slots = $2 WHERE id = $3",
+            )
+            .bind(&trimmed)
             .bind(&partner_slots_json)
             .bind(character_id as i64)
             .execute(&pool)

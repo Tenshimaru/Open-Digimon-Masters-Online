@@ -901,24 +901,40 @@ mod tests {
             let mut guard = self.characters_by_account.write().expect("repo poisoned");
             for characters in guard.values_mut() {
                 if let Some(character) = characters.iter_mut().find(|c| c.id == character_id) {
-                    let Some(target) = character
+                    let current_slot = character.partner_current_slot;
+                    if current_slot == slot {
+                        return Ok(None);
+                    }
+                    let Some(current_idx) = character
                         .partner_slots
                         .iter()
-                        .find(|partner| partner.slot == slot)
-                        .cloned()
+                        .position(|partner| partner.slot == current_slot)
                     else {
                         return Ok(None);
                     };
-                    character.partner_current_slot = slot;
-                    character.partner_current_type = target.digimon_type;
-                    character.partner_model = target.model;
-                    character.partner_name = target.name.clone();
-                    character.partner_level = target.level;
-                    character.partner_hp = target.hp;
-                    character.partner_ds = target.ds;
-                    character.partner_current_hp = target.current_hp;
-                    character.partner_current_ds = target.current_ds;
-                    character.partner_active_buffs = target.active_buffs.clone();
+                    let Some(target_idx) = character
+                        .partner_slots
+                        .iter()
+                        .position(|partner| partner.slot == slot)
+                    else {
+                        return Ok(None);
+                    };
+                    let mut previous = character.partner_slots[current_idx].clone();
+                    previous.slot = slot;
+                    let mut next = character.partner_slots[target_idx].clone();
+                    next.slot = current_slot;
+                    character.partner_slots[current_idx] = next.clone();
+                    character.partner_slots[target_idx] = previous;
+                    character.partner_current_slot = current_slot;
+                    character.partner_current_type = next.digimon_type;
+                    character.partner_model = next.model;
+                    character.partner_name = next.name;
+                    character.partner_level = next.level;
+                    character.partner_hp = next.hp;
+                    character.partner_ds = next.ds;
+                    character.partner_current_hp = next.current_hp;
+                    character.partner_current_ds = next.current_ds;
+                    character.partner_active_buffs = next.active_buffs;
                     return Ok(Some(character.clone()));
                 }
             }
