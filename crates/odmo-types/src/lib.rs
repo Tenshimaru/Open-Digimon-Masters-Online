@@ -623,7 +623,8 @@ impl Default for PartnerSlotSnapshot {
             ht: 0,
             ar: 0,
             bl: 0,
-            clone_level: 0,
+            // Wire enchant level stores display_level + 1 so clients show 0/75 at base.
+            clone_level: 1,
             clone_at_value: 0,
             clone_bl_value: 0,
             clone_ct_value: 0,
@@ -813,6 +814,7 @@ pub struct CharacterSummary {
     pub silk: i32,
     pub membership_seconds: u32,
     pub available_channels: Vec<ChannelAvailability>,
+    pub user_settings: Vec<UserSettingEntry>,
     pub friends: Vec<RelationEntry>,
     pub foes: Vec<RelationEntry>,
     pub friended_character_ids: Vec<CharacterId>,
@@ -953,7 +955,7 @@ impl Default for CharacterSummary {
             },
             digimon_slots: 7,
             current_title: 0,
-            map_region: vec![0; 255],
+            map_region: vec![0; 319],
             archive_slots: 7,
             deck_buff_id: 0,
             equipment: vec![0; 16 * 69],
@@ -968,10 +970,21 @@ impl Default for CharacterSummary {
             premium: 0,
             silk: 0,
             membership_seconds: 0,
-            available_channels: vec![ChannelAvailability {
-                channel: 0,
-                load: 1,
-            }],
+            available_channels: vec![
+                ChannelAvailability {
+                    channel: 0,
+                    load: 1,
+                },
+                ChannelAvailability {
+                    channel: 1,
+                    load: 1,
+                },
+                ChannelAvailability {
+                    channel: 2,
+                    load: 1,
+                },
+            ],
+            user_settings: Vec::new(),
             friends: Vec::new(),
             foes: Vec::new(),
             friended_character_ids: Vec::new(),
@@ -1009,7 +1022,8 @@ impl Default for CharacterSummary {
             partner_ht: 0,
             partner_ar: 0,
             partner_bl: 0,
-            partner_clone_level: 0,
+            // Wire enchant level stores display_level + 1 so clients show 0/75 at base.
+            partner_clone_level: 1,
             partner_clone_at_value: 0,
             partner_clone_bl_value: 0,
             partner_clone_ct_value: 0,
@@ -1507,6 +1521,39 @@ pub struct TradeSideState {
     pub money: i64,
     pub locked: bool,
     pub final_confirmed: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Persisted user settings and mailbox state
+// ---------------------------------------------------------------------------
+
+/// One persisted client preference entry pushed on world entry and saved via `UserSettingChange`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserSettingEntry {
+    pub prefix: u16,
+    pub value: String,
+}
+
+/// Default mail type code for player-sent mailbox entries.
+pub const MAIL_TYPE_PLAYER: u16 = 101;
+
+/// Persisted mailbox entry holding sender metadata, text, attached bits, and full item records.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailRecord {
+    pub id: u64,
+    pub recipient_character_id: CharacterId,
+    pub sender_name: String,
+    pub mail_type: u16,
+    pub is_read: bool,
+    pub has_withdrawn: bool,
+    pub title: String,
+    pub message: String,
+    pub bits: u64,
+    pub items: Vec<ItemRecord>,
+    pub created_at_unix: u32,
+    pub expires_at_unix: u32,
 }
 
 // ---------------------------------------------------------------------------

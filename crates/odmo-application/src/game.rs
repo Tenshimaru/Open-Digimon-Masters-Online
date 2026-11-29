@@ -18,6 +18,7 @@ use odmo_protocol::{
     AvailableChannelsPacket, BuddyAddPacket, BuddyNotFoundPacket, CashShopBuyResponsePacket,
     CashShopCoinsPacket, CashShopCropResponsePacket, CashShopWarehousePacket,
     CashTradeTimeoutPacket, ChangeLimitedAttributePacket, ChangeTamerModelPacket,
+    ChannelSwitchConfirmPacket,
     CountedWordNoticePacket, DailyCheckEventInfoPacket, DailyCheckEventInfoRow,
     DailyCheckEventItemResultPacket, DetailStatPair, DigiSummonPurchaseResponsePacket,
     DigiSummonSyncResponsePacket, DigimonArchiveListPacket, DigimonEvolutionFailPacket,
@@ -36,22 +37,23 @@ use odmo_protocol::{
     ItemSocketInPacket, ItemSocketOutPacket, ItemStoragePacket, JumpBoosterResultPacket,
     KillOnHitPacket, KillOnSkillPacket,
     LevelUpPacket, LoadBuffsPacket, LoadDropsPacket, LoadInventoryPacket, LoadMobBuffsPacket,
-    LoadMobsPacket, LoadTamerPacket, LocalMapSwapPacket, MailListPacket, MapSwapPacket,
-    MembershipPacket, MissHitPacket, MonsterRespawnTimerPacket, MultiSellEntry,
-    MultiSellResultPacket, NpcPurchaseResultPacket, NpcPurchaseRow, NpcRepurchaseBuyPacket,
-    NpcRepurchaseListPacket, NpcSellResultPacket, NpcSellRow, OtherTamerDetailInfoPacket,
-    PartnerSkillErrorPacket, PartnerSwitchFailurePacket, PartnerSwitchPacket,
-    PartyChangeLootTypePacket, PartyCreatedPacket, PartyInvitePacket, PartyInviteResultPacket,
-    PartyJoinPacket, PartyKickPacket, PartyLeaderChangedPacket, PartyLeavePacket,
-    PartyMemberBuffChangePacket, PartyMemberBuffEntry, PartyMemberDisconnectedPacket,
-    PartyMemberInfoPacket, PartyMemberListEntry, PartyMemberListPacket,
-    PartyMemberMapChangePacket, PartyMemberPositionPacket, PickBitsPacket, PickItemFailPacket,
-    PickItemFailReason, PickItemPacket, QuestCompletePacket, QuestCompleteRewardRow,
-    QuestGoalUpdatePacket, RandomBoxListEntry, RandomBoxListResponsePacket,
-    RandomBoxPurchaseResponsePacket, ReceiveExpPacket, RecompenseGainPacket, RemoveBuffPacket,
-    RepurchaseBuyRow, SealUnsealPacket, SealsPacket, SerializedItemRow, ServerExperiencePacket,
-    SkillApplyAroundBody, SkillApplyAroundPacket, SkillStatRow, SpiritToDigimonResultPacket,
-    SplitItemPacket, SyncChatLine, SyncChatRecord, SyncMegaphoneLine, SyncNamedLine,
+    LoadMobsPacket, LoadTamerPacket, LocalMapSwapPacket, MailInfoRow, MailListPacket,
+    MailRecvPacket, MapSwapPacket, MembershipPacket, MissHitPacket, MonsterRespawnTimerPacket,
+    MultiSellEntry, MultiSellResultPacket, NpcPurchaseResultPacket, NpcPurchaseRow,
+    NpcRepurchaseBuyPacket, NpcRepurchaseListPacket, NpcSellResultPacket, NpcSellRow,
+    OtherTamerDetailInfoPacket, PartnerSkillErrorPacket, PartnerSwitchFailurePacket,
+    PartnerSwitchPacket, PartyChangeLootTypePacket, PartyCreatedPacket, PartyInvitePacket,
+    PartyInviteResultPacket, PartyJoinPacket, PartyKickPacket, PartyLeaderChangedPacket,
+    PartyLeavePacket, PartyMemberBuffChangePacket, PartyMemberBuffEntry,
+    PartyMemberDisconnectedPacket, PartyMemberInfoPacket, PartyMemberListEntry,
+    PartyMemberListPacket, PartyMemberMapChangePacket, PartyMemberPositionPacket, PickBitsPacket,
+    PickItemFailPacket, PickItemFailReason, PickItemPacket, QuestCompletePacket,
+    QuestCompleteRewardRow, QuestGoalUpdatePacket, RandomBoxListEntry,
+    RandomBoxListResponsePacket, RandomBoxPurchaseResponsePacket, RawNoticeBody, RawNoticePacket,
+    ReceiveExpPacket, RecompenseGainPacket, RemoveBuffPacket, RepurchaseBuyRow, SealUnsealPacket,
+    SealsPacket, SerializedItemRow, ServerExperiencePacket, SkillApplyAroundBody,
+    SkillApplyAroundPacket, SkillStatRow, SpiritToDigimonResultPacket, SplitItemPacket,
+    SvrSelectPortalFailurePacket, SyncChatLine, SyncChatRecord, SyncMegaphoneLine, SyncNamedLine,
     SyncWhisperLine, TamerAttendancePacket, TamerChangeNamePacket, TamerEquipItemPacket,
     TamerRelationsPacket, TamerSkillSuccessPacket, TamerWalkPacket, TamerXaiResourcesPacket,
     TimeRewardPacket, TradeAcceptPacket, TradeAddItemPacket, TradeAddMoneyPacket,
@@ -63,13 +65,13 @@ use odmo_protocol::{
     XaiInfoPacket,
     game::{
         CombineResultResponsePacket, CombineSyncResponsePacket, FriendConnectPacket, GuildRankPacket,
-        MailDeleteResultPacket, MailDeleteRun, MailDetailPacket, MailSendPacket, MailWithdrawPacket,
-        SkillUpdateCooldownPacket, UserSettingDataPacket,
+        ItemInfoRow, MailDeleteResultPacket, MailDeleteRun, MailDetailPacket, MailSendPacket,
+        MailWithdrawPacket, SkillUpdateCooldownPacket, UserSettingDataPacket,
     },
 };
 use odmo_types::{
     AccountId, CombineCeilingEntry, CombineItemRef, DigiCombineCatalog, DigiCombineReward,
-    ItemRecord, RandomBoxReward, UnionCombineCatalog,
+    ItemRecord, MailRecord, RandomBoxReward, UnionCombineCatalog, UserSettingEntry, MAIL_TYPE_PLAYER,
 };
 
 use crate::{
@@ -281,13 +283,65 @@ impl GuildRuntimeState {
         self.next_guild_id = self.next_guild_id.saturating_add(1);
         id
     }
+
+    fn insert_snapshot(&mut self, guild: odmo_types::GuildSnapshot) {
+        if guild.id == 0 {
+            return;
+        }
+        self.next_guild_id = self.next_guild_id.max(guild.id.saturating_add(1));
+        if let Some(existing) = self.guilds.get(&guild.id) {
+            for member in &existing.members {
+                self.guild_by_member.remove(&member.character_id);
+            }
+        }
+        let leader_id = guild
+            .members
+            .iter()
+            .find(|m| m.authority == 1)
+            .or_else(|| guild.members.first())
+            .map(|m| m.character_id)
+            .unwrap_or(0);
+        let members: Vec<GuildRoomMember> = guild
+            .members
+            .iter()
+            .map(|m| GuildRoomMember {
+                character_id: m.character_id,
+                authority: m.authority,
+                contribution: m.contribution,
+                name: m.character_name.clone(),
+            })
+            .collect();
+        for member in &members {
+            self.guild_by_member.insert(member.character_id, guild.id);
+        }
+        self.guilds.insert(
+            guild.id,
+            GuildRoom {
+                id: guild.id,
+                name: guild.name,
+                level: guild.level,
+                current_experience: guild.current_experience,
+                notice: guild.notice,
+                extra_slots: guild.extra_slots,
+                rank_position: guild.rank_position,
+                leader_id,
+                authorities: guild.authorities,
+                members,
+                historic: guild.historic,
+            },
+        );
+    }
 }
 
 #[derive(Debug, Clone)]
 struct GuildRoom {
     id: u32,
     name: String,
+    level: u8,
+    current_experience: i32,
     notice: String,
+    extra_slots: i32,
+    rank_position: i16,
     leader_id: u64,
     authorities: Vec<odmo_types::GuildAuthoritySnapshot>,
     members: Vec<GuildRoomMember>,
@@ -298,6 +352,7 @@ struct GuildRoom {
 struct GuildRoomMember {
     character_id: u64,
     authority: u8,
+    contribution: i32,
     name: String,
 }
 
@@ -417,7 +472,7 @@ pub enum DropCollectionResult {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PortalDefinition {
     pub id: i32,
     pub is_local: bool,
@@ -493,6 +548,38 @@ pub trait RandomBoxRepository: Send + Sync {
     fn random_box_rewards(&self) -> anyhow::Result<Vec<RandomBoxReward>>;
 }
 
+pub trait MailRepository: Send + Sync {
+    fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>>;
+
+    fn mail_by_id(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>>;
+
+    fn create_mail(&self, mail: MailRecord) -> anyhow::Result<MailRecord>;
+
+    fn mark_mail_read(&self, character_id: u64, mail_id: u64)
+        -> anyhow::Result<Option<MailRecord>>;
+
+    /// Clears attached bits/items and sets `has_withdrawn = true`, returning
+    /// the pre-withdrawal mail record when unclaimed attachments existed.
+    fn withdraw_mail_attachments(
+        &self,
+        character_id: u64,
+        mail_id: u64,
+    ) -> anyhow::Result<Option<MailRecord>>;
+
+    /// Deletes requested mails that have no unclaimed attachments; returns `(removed, failed)`.
+    fn delete_mails(&self, character_id: u64, mail_ids: &[u64])
+        -> anyhow::Result<(Vec<u64>, Vec<u64>)>;
+
+    /// Removes expired mails (`expires_at_unix > 0 && <= now_unix`) and returns their ids.
+    fn purge_expired_mails(&self, character_id: u64, now_unix: u32) -> anyhow::Result<Vec<u64>>;
+}
+
+pub trait GuildRepository: Send + Sync {
+    fn load_guilds(&self) -> anyhow::Result<Vec<odmo_types::GuildSnapshot>>;
+    fn save_guild(&self, guild: &odmo_types::GuildSnapshot) -> anyhow::Result<()>;
+    fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()>;
+}
+
 pub trait GameRepository:
     CharacterRepository
     + CharacterAccountRepository
@@ -508,6 +595,8 @@ pub trait GameRepository:
     + DigiCombineRepository
     + UnionCombineRepository
     + RandomBoxRepository
+    + MailRepository
+    + GuildRepository
 {
 }
 
@@ -526,6 +615,8 @@ impl<T> GameRepository for T where
         + DigiCombineRepository
         + UnionCombineRepository
         + RandomBoxRepository
+        + MailRepository
+        + GuildRepository
 {
 }
 
@@ -545,12 +636,18 @@ impl GameApplication {
     pub fn new(config: GameServiceConfig, repository: Arc<dyn GameRepository>) -> Self {
         let portal_bridge = PortalBridge::from_json(config.portal_state_dir)
             .expect("portal bridge should initialize");
+        let mut guild_runtime = GuildRuntimeState::default();
+        if let Ok(guilds) = repository.load_guilds() {
+            for guild in guilds {
+                guild_runtime.insert_snapshot(guild);
+            }
+        }
         Self {
             portal_bridge,
             repository,
             broadcast: None,
             party_runtime: Arc::new(RwLock::new(PartyRuntimeState::default())),
-            guild_runtime: Arc::new(RwLock::new(GuildRuntimeState::default())),
+            guild_runtime: Arc::new(RwLock::new(guild_runtime)),
             trade_runtime: Arc::new(RwLock::new(TradeRuntimeState::default())),
             game_server_address: "127.0.0.1".to_string(),
             game_server_port: 7003,
@@ -671,7 +768,7 @@ impl GameApplication {
                     }
                     .encode(),
                     UserSettingDataPacket {
-                        entries: Vec::new(),
+                        entries: character.user_settings.clone(),
                     }
                     .encode(),
                     CashShopCoinsPacket {
@@ -747,6 +844,7 @@ impl GameApplication {
                 }
 
                 if let Some(guild) = &character.guild {
+                    let guild = self.sync_and_snapshot_guild(guild);
                     responses.push(
                         GuildInformationPacket {
                             guild: guild.clone(),
@@ -767,6 +865,29 @@ impl GameApplication {
                             }
                             .encode(),
                         );
+                    }
+                }
+
+                let now_unix = current_unix_timestamp() as u32;
+                if let Ok(expired_ids) = self.repository.purge_expired_mails(character_id, now_unix) {
+                    for mail_id in expired_ids {
+                        responses.push(
+                            RawNoticePacket {
+                                opcode: game_opcode::NOTICE_16055,
+                                body: RawNoticeBody::DoubleWord(mail_id),
+                            }
+                            .encode(),
+                        );
+                    }
+                }
+                if let Ok(mails) = self.repository.list_mails_by_character(character_id) {
+                    let unread_rows: Vec<MailInfoRow> = mails
+                        .iter()
+                        .filter(|mail| !mail.is_read)
+                        .map(mail_record_to_info_row)
+                        .collect();
+                    if !unread_rows.is_empty() {
+                        responses.push(MailRecvPacket { rows: unread_rows }.encode());
                     }
                 }
 
@@ -2220,9 +2341,21 @@ impl GameApplication {
                 }
             }
             GameRequest::DigiSummonSyncRequest => self.handle_digi_summon_sync(session),
-            // ChannelInfo — client echoes back the channel info sent during ComplementarInformation.
-            // No second response needed.
-            GameRequest::ChannelInfo => Ok(vec![]),
+            // ChannelInfo — reply with the character's current available channel list.
+            GameRequest::ChannelInfo => {
+                let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                let character = self
+                    .repository
+                    .character_by_id(character_id)
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?
+                    .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+                Ok(vec![
+                    AvailableChannelsPacket {
+                        channels: character.available_channels,
+                    }
+                    .encode(),
+                ])
+            }
             // Membership — client requests active status and Unix expiration timestamp on world entry.
             GameRequest::Membership => {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
@@ -3089,7 +3222,7 @@ impl GameApplication {
             }
             // ----- Channel switch ------------------------------------------------
             GameRequest::ChangeChannel { channel } => self.handle_change_channel(session, channel),
-            GameRequest::ChannelSwitchConfirm => Ok(Vec::new()),
+            GameRequest::ChannelSwitchConfirm => Ok(vec![ChannelSwitchConfirmPacket.encode()]),
             // ----- Personal shop browser ----------------------------------------
             GameRequest::TamerShopList => self.handle_tamer_shop_list(session),
             GameRequest::ConsignedWarehouse => self.handle_consigned_warehouse(session),
@@ -3144,7 +3277,9 @@ impl GameApplication {
             GameRequest::PartyMemberDisconnect => Ok(Vec::new()),
             // ----- Combat misc ---------------------------------------------------
             GameRequest::MonsterRespawnTimer => self.handle_monster_respawn_timer(session),
-            GameRequest::JumpBooster { .. } => self.handle_jump_booster(session),
+            GameRequest::JumpBooster { vip, slot, order } => {
+                self.handle_jump_booster(session, vip, slot, order)
+            }
             GameRequest::SkillLevelUp {
                 uid,
                 evo_unit_idx,
@@ -3211,61 +3346,22 @@ impl GameApplication {
                 }
                 .encode(),
             ]),
-            GameRequest::MailList => Ok(vec![
-                MailListPacket {
-                    value: 0,
-                    rows: Vec::new(),
-                    update_view: 0,
-                }
-                .encode(),
-            ]),
-            GameRequest::MailDetail { mail_id } => Ok(vec![
-                MailDetailPacket {
-                    result: 0,
-                    mail_id,
-                    mail_type: 0,
-                    title: String::new(),
-                    field_value: 0,
-                    items: Vec::new(),
-                }
-                .encode(),
-            ]),
-            GameRequest::MailSend { .. } => Ok(vec![
-                MailSendPacket {
-                    result: 0,
-                    money: 0,
-                    refs: Vec::new(),
-                }
-                .encode(),
-            ]),
-            GameRequest::MailWithdraw { mail_id } => Ok(vec![
-                MailWithdrawPacket {
-                    value: 0,
-                    gold: mail_id,
-                    first_wide: 0,
-                    second_wide: 0,
-                    items: Vec::new(),
-                }
-                .encode(),
-            ]),
-            GameRequest::MailDelete { mail_ids } => {
-                let entries = mail_ids
-                    .into_iter()
-                    .map(|id| (id as u32, (id >> 32) as u32))
-                    .collect();
-                Ok(vec![
-                    MailDeleteResultPacket {
-                        first: MailDeleteRun { entries },
-                        second: MailDeleteRun {
-                            entries: Vec::new(),
-                        },
-                    }
-                    .encode(),
-                ])
+            GameRequest::MailList => self.handle_mail_list(session),
+            GameRequest::MailDetail { mail_id } => self.handle_mail_detail(session, mail_id),
+            GameRequest::MailSend {
+                recipient,
+                title,
+                body,
+                money,
+                items,
+            } => self.handle_mail_send(session, &recipient, &title, &body, money, &items),
+            GameRequest::MailWithdraw { mail_id } => self.handle_mail_withdraw(session, mail_id),
+            GameRequest::MailDelete { mail_ids } => self.handle_mail_delete(session, &mail_ids),
+            GameRequest::MacroQuestion { .. } => Ok(Vec::new()),
+            GameRequest::MacroAnswer { .. } => Ok(Vec::new()),
+            GameRequest::UserSettingChange { entries } => {
+                self.handle_user_setting_change(session, &entries)
             }
-            GameRequest::MacroQuestion { .. }
-            | GameRequest::MacroAnswer { .. }
-            | GameRequest::UserSettingChange { .. } => Ok(Vec::new()),
         }?;
 
         responses.extend(request_responses);
@@ -3898,10 +3994,56 @@ impl GameApplication {
 
     // ----- Channel switching ----------------------------------------------------------
 
+    fn transition_character_map(
+        &self,
+        session: &mut GameSession,
+        character: &odmo_types::CharacterSummary,
+        dest_map_id: i16,
+        dest_x: i32,
+        dest_y: i32,
+        new_channel: Option<u8>,
+        unlock_region: bool,
+    ) -> Result<odmo_types::CharacterSummary, GameFlowError> {
+        self.portal_bridge
+            .remove_map_presence(character.map_id, character.channel, character.id)
+            .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
+
+        if let Some(channel) = new_channel {
+            self.repository
+                .update_character_channel(character.id, channel)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
+        self.repository
+            .update_character_map(character.id, dest_map_id, dest_x, dest_y)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        self.repository
+            .update_partner_position(character.id, dest_x, dest_y, 0.0)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        if unlock_region {
+            let _ = self
+                .repository
+                .update_character_map_region(character.id, dest_map_id, true);
+        }
+
+        let updated = self
+            .repository
+            .character_by_id(character.id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character.id))?;
+        self.broadcast_party_member_map_change(&updated);
+
+        session.registered_map_presence = false;
+        session.viewed_characters.clear();
+        session.viewed_mobs.clear();
+        session.viewed_drops.clear();
+
+        Ok(updated)
+    }
+
     fn handle_change_channel(
         &self,
-        session: &GameSession,
-        _channel: u32,
+        session: &mut GameSession,
+        channel: u32,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
@@ -3910,15 +4052,33 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        // The character row carries no channel column yet, so only the map and
-        // position are re-written. 1050 travels client to server only: the modern
-        // client has no reader for it, so the switch is confirmed by the channel's
-        // own sync traffic.
-        self.repository
-            .update_character_map(character_id, character.map_id, character.x, character.y)
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let target_channel = u8::try_from(channel)
+            .ok()
+            .filter(|ch| character.available_channels.iter().any(|entry| entry.channel == *ch));
+        let Some(target_channel) = target_channel else {
+            return Ok(vec![SvrSelectPortalFailurePacket { skipped: 0 }.encode()]);
+        };
 
-        Ok(Vec::new())
+        let updated = self.transition_character_map(
+            session,
+            &character,
+            character.map_id,
+            character.x,
+            character.y,
+            Some(target_channel),
+            false,
+        )?;
+
+        Ok(vec![
+            MapSwapPacket {
+                address: self.game_server_address.clone(),
+                port: self.game_server_port,
+                map_id: i32::from(updated.map_id),
+                x: updated.x,
+                y: updated.y,
+            }
+            .encode(),
+        ])
     }
 
     // ----- Spirit / DigiSummon --------------------------------------------------------
@@ -4848,22 +5008,541 @@ impl GameApplication {
         ])
     }
 
-    fn handle_jump_booster(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    fn handle_jump_booster(
+        &self,
+        session: &mut GameSession,
+        vip: u32,
+        slot: u16,
+        order: u16,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut character = self
+            .repository
+            .character_by_id(character_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let fail = |result: u32| {
+            Ok(vec![
+                JumpBoosterResultPacket {
+                    result,
+                    map_id: u32::from(order),
+                    x: character.x,
+                    y: character.y,
+                }
+                .encode(),
+            ])
+        };
+
+        let dest_map_id = order as i16;
+        let Some((dest_x, dest_y)) = crate::jump_booster::jump_destination_coords(dest_map_id)
+        else {
+            return fail(3);
+        };
+
+        let mut consumed_inventory = false;
+        if vip != 0 {
+            if character.membership_seconds == 0 {
+                return fail(1);
+            }
+            match crate::jump_booster::check_jump_booster_item(
+                crate::jump_booster::VIP_JUMP_BOOSTER_ITEM_ID,
+                dest_map_id,
+            ) {
+                Some(true) => {}
+                Some(false) | None => return fail(3),
+            }
+        } else {
+            let slot_idx = usize::from(slot);
+            let Some(item_id) = character
+                .inventory
+                .items
+                .get(slot_idx)
+                .filter(|item| item.item_id > 0 && item.amount > 0)
+                .map(|item| item.item_id)
+            else {
+                return fail(1);
+            };
+            match crate::jump_booster::check_jump_booster_item(item_id, dest_map_id) {
+                Some(true) => {}
+                Some(false) => return fail(3),
+                None => return fail(1),
+            }
+            if consume_inventory_item_at(&mut character.inventory, slot_idx, 1).is_none() {
+                return fail(1);
+            }
+            self.repository
+                .update_inventory(character_id, character.inventory.clone())
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+            consumed_inventory = true;
+        }
+
+        let same_map = dest_map_id == character.map_id;
+        let updated = self.transition_character_map(
+            session,
+            &character,
+            dest_map_id,
+            dest_x,
+            dest_y,
+            None,
+            true,
+        )?;
+
+        let mut responses = vec![
+            JumpBoosterResultPacket {
+                result: 0,
+                map_id: u32::from(order),
+                x: dest_x,
+                y: dest_y,
+            }
+            .encode(),
+        ];
+        if consumed_inventory {
+            responses.push(
+                LoadInventoryPacket {
+                    inventory: character.inventory,
+                    inventory_type: InventoryType::Inventory,
+                }
+                .encode(),
+            );
+        }
+        if same_map {
+            responses.push(
+                LocalMapSwapPacket {
+                    tamer_handler: updated.general_handler as i32,
+                    partner_handler: updated.partner_handler as i32,
+                    x: dest_x,
+                    y: dest_y,
+                }
+                .encode(),
+            );
+        } else {
+            responses.push(
+                MapSwapPacket {
+                    address: self.game_server_address.clone(),
+                    port: self.game_server_port,
+                    map_id: i32::from(dest_map_id),
+                    x: dest_x,
+                    y: dest_y,
+                }
+                .encode(),
+            );
+        }
+        Ok(responses)
+    }
+
+    fn handle_mail_list(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let now_unix = current_unix_timestamp() as u32;
+        let mut responses = Vec::new();
+        let expired_ids = self
+            .repository
+            .purge_expired_mails(character_id, now_unix)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        for mail_id in expired_ids {
+            responses.push(
+                RawNoticePacket {
+                    opcode: game_opcode::NOTICE_16055,
+                    body: RawNoticeBody::DoubleWord(mail_id),
+                }
+                .encode(),
+            );
+        }
+        let mails = self
+            .repository
+            .list_mails_by_character(character_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let rows = mails.iter().map(mail_record_to_info_row).collect();
+        responses.push(
+            MailListPacket {
+                value: 0,
+                rows,
+                update_view: 1,
+            }
+            .encode(),
+        );
+        Ok(responses)
+    }
+
+    fn handle_mail_detail(
+        &self,
+        session: &GameSession,
+        mail_id: u64,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mail = self
+            .repository
+            .mark_mail_read(character_id, mail_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let packet = match mail {
+            Some(mail) => {
+                let (field_value, items) = if mail.has_withdrawn {
+                    (0, Vec::new())
+                } else {
+                    (
+                        mail.bits,
+                        mail.items
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, item)| SerializedItemRow::from_item_record(idx as u16, item))
+                            .collect(),
+                    )
+                };
+                MailDetailPacket {
+                    result: 0,
+                    mail_id: mail.id,
+                    mail_type: mail.mail_type,
+                    title: mail.message,
+                    field_value,
+                    items,
+                }
+            }
+            None => MailDetailPacket {
+                result: 1,
+                mail_id,
+                mail_type: 0,
+                title: String::new(),
+                field_value: 0,
+                items: Vec::new(),
+            },
+        };
+        Ok(vec![packet.encode()])
+    }
+
+    fn handle_mail_send(
+        &self,
+        session: &GameSession,
+        recipient: &str,
+        title: &str,
+        body: &str,
+        money: u64,
+        items: &[(u32, u16, u16)],
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut sender = self
+            .repository
+            .character_by_id(character_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let current_bits = sender.inventory_bits.max(0) as u64;
+        let trimmed_recipient = recipient.trim();
+        let trimmed_title = title.trim();
+        if trimmed_recipient.is_empty() || trimmed_title.is_empty() || items.len() > 3 {
+            return Ok(vec![
+                MailSendPacket {
+                    result: 3,
+                    money: current_bits,
+                    refs: Vec::new(),
+                }
+                .encode(),
+            ]);
+        }
+
+        let Some(recipient_char) = self
+            .repository
+            .character_by_name(trimmed_recipient)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        else {
+            return Ok(vec![
+                MailSendPacket {
+                    result: 1,
+                    money: current_bits,
+                    refs: Vec::new(),
+                }
+                .encode(),
+            ]);
+        };
+
+        if money > current_bits {
+            return Ok(vec![
+                MailSendPacket {
+                    result: 2,
+                    money: current_bits,
+                    refs: Vec::new(),
+                }
+                .encode(),
+            ]);
+        }
+
+        let mut next_inventory = sender.inventory.clone();
+        let mut refs = Vec::with_capacity(items.len());
+        let mut attached_items = Vec::with_capacity(items.len());
+
+        for &(item_id, arg_a, arg_b) in items {
+            let expected_id = item_id as i32;
+            let resolved = resolve_mail_send_slot(&next_inventory, expected_id, arg_a, arg_b);
+            let Some((slot_idx, count)) = resolved else {
+                return Ok(vec![
+                    MailSendPacket {
+                        result: 3,
+                        money: current_bits,
+                        refs: Vec::new(),
+                    }
+                    .encode(),
+                ]);
+            };
+
+            let mut attached = next_inventory.items[slot_idx].clone();
+            attached.amount = count;
+            attached.sync_record();
+            if consume_inventory_item_at(&mut next_inventory, slot_idx, count).is_none() {
+                return Ok(vec![
+                    MailSendPacket {
+                        result: 3,
+                        money: current_bits,
+                        refs: Vec::new(),
+                    }
+                    .encode(),
+                ]);
+            }
+            refs.push(ItemInfoRow {
+                id: item_id,
+                first_word: slot_idx as u16,
+                second_word: count as u16,
+            });
+            attached_items.push(attached);
+        }
+
+        let remaining_bits = (sender.inventory_bits - money as i64).max(0);
+        next_inventory.bits = remaining_bits;
+        sender.inventory = next_inventory.clone();
+        sender.inventory_bits = remaining_bits;
+
+        self.repository
+            .update_inventory(character_id, next_inventory.clone())
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        self.repository
+            .update_inventory_bits(character_id, remaining_bits)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        let now_unix = current_unix_timestamp() as u32;
+        let saved = self
+            .repository
+            .create_mail(MailRecord {
+                id: 0,
+                recipient_character_id: recipient_char.id,
+                sender_name: sender.name.clone(),
+                mail_type: MAIL_TYPE_PLAYER,
+                is_read: false,
+                has_withdrawn: false,
+                title: trimmed_title.to_string(),
+                message: body.to_string(),
+                bits: money,
+                items: attached_items,
+                created_at_unix: now_unix,
+                expires_at_unix: now_unix.saturating_add(30 * 86_400),
+            })
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        let recv_frame = MailRecvPacket {
+            rows: vec![mail_record_to_info_row(&saved)],
+        }
+        .encode();
+
+        let mut responses = vec![
+            MailSendPacket {
+                result: 0,
+                money: remaining_bits as u64,
+                refs,
+            }
+            .encode(),
+            LoadInventoryPacket {
+                inventory: next_inventory,
+                inventory_type: InventoryType::Inventory,
+            }
+            .encode(),
+        ];
+
+        if recipient_char.id == character_id {
+            responses.push(recv_frame);
+        } else if let Some(broadcast) = &self.broadcast
+            && broadcast.is_online(recipient_char.id)
+        {
+            let _ = broadcast.send_to(recipient_char.id, &recv_frame);
+        }
+
+        Ok(responses)
+    }
+
+    fn handle_mail_withdraw(
+        &self,
+        session: &GameSession,
+        mail_id: u64,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
             .character_by_id(character_id)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let current_bits = character.inventory_bits.max(0) as u64;
+        let Some(mail) = self
+            .repository
+            .mail_by_id(character_id, mail_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        else {
+            return Ok(vec![
+                MailWithdrawPacket {
+                    value: 1,
+                    gold: mail_id,
+                    first_wide: 0,
+                    second_wide: current_bits,
+                    items: Vec::new(),
+                }
+                .encode(),
+            ]);
+        };
+
+        if mail.has_withdrawn || (mail.bits == 0 && mail.items.is_empty()) {
+            return Ok(vec![
+                MailWithdrawPacket {
+                    value: 1,
+                    gold: mail_id,
+                    first_wide: 0,
+                    second_wide: current_bits,
+                    items: Vec::new(),
+                }
+                .encode(),
+            ]);
+        }
+
+        let mut next_inventory = character.inventory.clone();
+        let item_assets = self
+            .repository
+            .item_assets()
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let mut withdrawn_rows = Vec::with_capacity(mail.items.len());
+
+        for item in &mail.items {
+            if let Some(slot_idx) = place_exact_item_record(&mut next_inventory, item.clone()) {
+                withdrawn_rows.push(SerializedItemRow::from_item_record(slot_idx as u16, item));
+                continue;
+            }
+            if !record_has_custom_attrs(item) {
+                let overlap = max_overlap_for_item(&item_assets, item.item_id);
+                if let Some(changes) =
+                    place_item_delta(&mut next_inventory, item.item_id, item.amount, overlap)
+                    && let Some((slot_idx, _)) = changes.first()
+                {
+                    withdrawn_rows
+                        .push(SerializedItemRow::from_item_record(*slot_idx as u16, item));
+                    continue;
+                }
+            }
+            return Ok(vec![
+                MailWithdrawPacket {
+                    value: 1,
+                    gold: mail_id,
+                    first_wide: 0,
+                    second_wide: current_bits,
+                    items: Vec::new(),
+                }
+                .encode(),
+            ]);
+        }
+
+        let Some(withdrawn) = self
+            .repository
+            .withdraw_mail_attachments(character_id, mail_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        else {
+            return Ok(vec![
+                MailWithdrawPacket {
+                    value: 1,
+                    gold: mail_id,
+                    first_wide: 0,
+                    second_wide: current_bits,
+                    items: Vec::new(),
+                }
+                .encode(),
+            ]);
+        };
+
+        let new_bits = character
+            .inventory_bits
+            .saturating_add(withdrawn.bits.min(i64::MAX as u64) as i64)
+            .max(0);
+        next_inventory.bits = new_bits;
+
+        self.repository
+            .update_inventory(character_id, next_inventory.clone())
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        self.repository
+            .update_inventory_bits(character_id, new_bits)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
         Ok(vec![
-            JumpBoosterResultPacket {
-                result: 0,
-                map_id: character.map_id.max(0) as u32,
-                x: character.x,
-                y: character.y,
+            MailWithdrawPacket {
+                value: 0,
+                gold: mail_id,
+                first_wide: withdrawn.bits,
+                second_wide: new_bits as u64,
+                items: withdrawn_rows,
+            }
+            .encode(),
+            LoadInventoryPacket {
+                inventory: next_inventory,
+                inventory_type: InventoryType::Inventory,
             }
             .encode(),
         ])
+    }
+
+    fn handle_mail_delete(
+        &self,
+        session: &GameSession,
+        mail_ids: &[u64],
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let (removed, failed) = self
+            .repository
+            .delete_mails(character_id, mail_ids)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let to_pairs = |ids: Vec<u64>| {
+            ids.into_iter()
+                .map(|id| (id as u32, (id >> 32) as u32))
+                .collect::<Vec<_>>()
+        };
+        Ok(vec![
+            MailDeleteResultPacket {
+                first: MailDeleteRun {
+                    entries: to_pairs(removed),
+                },
+                second: MailDeleteRun {
+                    entries: to_pairs(failed),
+                },
+            }
+            .encode(),
+        ])
+    }
+
+    fn handle_user_setting_change(
+        &self,
+        session: &GameSession,
+        entries: &[UserSettingEntry],
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let mut merged = character.user_settings;
+        for entry in entries {
+            if let Some(existing) = merged.iter_mut().find(|item| item.prefix == entry.prefix) {
+                existing.value = entry.value.clone();
+            } else {
+                merged.push(entry.clone());
+            }
+        }
+        self.repository
+            .update_user_settings(character_id, merged)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        Ok(Vec::new())
     }
 
     fn handle_skill_level_up(
@@ -6465,14 +7144,17 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        // The map_region bitmap is 255 bytes; each bit = one region.
-        let region = region_idx.max(0) as usize;
-        if region >= character.map_region.len() * 8 {
+        if !(0..319).contains(&character.map_id) || !(0..7).contains(&region_idx) {
             return Ok(Vec::new());
         }
 
         self.repository
-            .update_character_map_region(character_id, region_idx, true)
+            .update_character_map_region_bit(
+                character_id,
+                character.map_id,
+                region_idx as u8,
+                true,
+            )
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(Vec::new())
@@ -10498,24 +11180,30 @@ impl GameApplication {
         let creator_member = GuildRoomMember {
             character_id: character.id,
             authority: 1, // Master
+            contribution: 0,
             name: character.name.clone(),
         };
         let historic_entry = odmo_types::GuildHistoricEntry {
-            historic_type: 1, // GuildCreate
+            historic_type: 100, // Create
             date_utc_seconds: current_unix_timestamp() as u32,
             master_class: 1,
             master_name: character.name.clone(),
             member_class: 1,
             member_name: character.name.clone(),
         };
+        let defaults = odmo_types::GuildSnapshot::default();
         runtime.guilds.insert(
             guild_id,
             GuildRoom {
                 id: guild_id,
                 name: trimmed.clone(),
-                notice: String::new(),
+                level: defaults.level,
+                current_experience: defaults.current_experience,
+                notice: defaults.notice,
+                extra_slots: defaults.extra_slots,
+                rank_position: defaults.rank_position,
                 leader_id: character.id,
-                authorities: odmo_types::GuildSnapshot::default().authorities,
+                authorities: defaults.authorities,
                 members: vec![creator_member],
                 historic: vec![historic_entry],
             },
@@ -10523,6 +11211,12 @@ impl GameApplication {
         runtime.guild_by_member.insert(character.id, guild_id);
         let guild_snapshot = self.snapshot_guild(&runtime, guild_id);
         drop(runtime);
+
+        if let Some(ref guild) = guild_snapshot {
+            self.repository
+                .save_guild(guild)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
 
         let success = GuildCreateSuccessPacket {
             leader_name: character.name.clone(),
@@ -10557,7 +11251,7 @@ impl GameApplication {
 
     fn handle_guild_delete(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let (guild_name, member_ids) = {
+        let (guild_id, guild_name, member_ids) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
@@ -10578,8 +11272,12 @@ impl GameApplication {
             for member_id in &member_ids {
                 runtime.guild_by_member.remove(member_id);
             }
-            (guild.name, member_ids)
+            (guild_id, guild.name, member_ids)
         };
+
+        self.repository
+            .delete_guild(guild_id, &member_ids)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let packet = GuildDeletePacket { guild_name }.encode();
         if let Some(broadcast) = &self.broadcast {
@@ -10738,7 +11436,7 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let (member_packets, guild_snapshot, target_guild_id) = {
+        let (member_packets, guild_snapshot, guild_name) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(pending) = runtime.pending_invites.remove(&character.id) else {
                 return Ok(vec![]);
@@ -10760,6 +11458,7 @@ impl GameApplication {
                 guild.members.push(GuildRoomMember {
                     character_id: character.id,
                     authority: 5, // NewMember
+                    contribution: 0,
                     name: character.name.clone(),
                 });
                 let master_name = guild
@@ -10769,7 +11468,7 @@ impl GameApplication {
                     .map(|m| m.name.clone())
                     .unwrap_or_default();
                 guild.historic.push(odmo_types::GuildHistoricEntry {
-                    historic_type: 2, // GuildJoin
+                    historic_type: 101, // Join
                     date_utc_seconds: current_unix_timestamp() as u32,
                     master_class: 1,
                     master_name,
@@ -10794,7 +11493,6 @@ impl GameApplication {
                     .collect();
                 (guild.name.clone(), mem_packet, recipients)
             };
-            let _ = guild_name;
             runtime
                 .guild_by_member
                 .insert(character.id, target_guild_id);
@@ -10805,10 +11503,15 @@ impl GameApplication {
                     .map(|id| (id, mem_packet.clone()))
                     .collect::<Vec<_>>(),
                 snapshot,
-                target_guild_id,
+                guild_name,
             )
         };
-        let _ = target_guild_id;
+
+        if let Some(ref guild) = guild_snapshot {
+            self.repository
+                .save_guild(guild)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
 
         if let Some(broadcast) = &self.broadcast {
             for (member_id, packet) in &member_packets {
@@ -10816,6 +11519,22 @@ impl GameApplication {
                     let _ = broadcast.send_to(*member_id, packet);
                 }
             }
+            let tag_packet = GuildInviteAcceptPacket {
+                authority: 0,
+                member_model: 0,
+                character_name: character.name.clone(),
+                level: 0,
+                map_id: 0,
+                channel: 0,
+                guild_name,
+            }
+            .encode();
+            let _ = broadcast.send_to_visible(
+                character.map_id,
+                character.channel,
+                character.id,
+                &tag_packet,
+            );
         }
 
         let mut responses = Vec::new();
@@ -10883,7 +11602,7 @@ impl GameApplication {
         };
         let target_id = target.id;
 
-        let (target_name, member_ids, guild_name) = {
+        let (target_name, member_ids, guild_name, guild_snapshot) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
@@ -10903,14 +11622,36 @@ impl GameApplication {
                 else {
                     return Ok(vec![]);
                 };
+                let master_name = guild
+                    .members
+                    .iter()
+                    .find(|m| m.character_id == guild.leader_id)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default();
+                let target_authority = guild.members[idx].authority;
                 let target_name = guild.members[idx].name.clone();
                 guild.members.remove(idx);
+                guild.historic.push(odmo_types::GuildHistoricEntry {
+                    historic_type: 103, // Kick
+                    date_utc_seconds: current_unix_timestamp() as u32,
+                    master_class: 1,
+                    master_name,
+                    member_class: target_authority,
+                    member_name: target_name.clone(),
+                });
                 let member_ids: Vec<u64> = guild.members.iter().map(|m| m.character_id).collect();
                 (target_name, member_ids, guild.name.clone())
             };
             runtime.guild_by_member.remove(&target_id);
-            (target_name, member_ids, guild_name)
+            let snapshot = self.snapshot_guild(&runtime, guild_id);
+            (target_name, member_ids, guild_name, snapshot)
         };
+
+        if let Some(ref guild) = guild_snapshot {
+            self.repository
+                .save_guild(guild)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
 
         let packet = GuildMemberKickPacket {
             target_name: target_name.clone(),
@@ -10943,27 +11684,56 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let (member_ids, guild_name) = {
+        let (guild_id, member_ids, guild_name, guild_snapshot) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
             };
-            let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
-                return Ok(vec![]);
+            let (leftover, name) = {
+                let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
+                    return Ok(vec![]);
+                };
+                if guild.leader_id == character_id && guild.members.len() > 1 {
+                    // Leader cannot leave a non-empty guild without transferring authority.
+                    return Ok(vec![]);
+                }
+                let member_authority = guild
+                    .members
+                    .iter()
+                    .find(|m| m.character_id == character_id)
+                    .map(|m| m.authority)
+                    .unwrap_or(5);
+                guild.historic.push(odmo_types::GuildHistoricEntry {
+                    historic_type: 102, // Leave
+                    date_utc_seconds: current_unix_timestamp() as u32,
+                    master_class: member_authority,
+                    master_name: character.name.clone(),
+                    member_class: member_authority,
+                    member_name: character.name.clone(),
+                });
+                guild.members.retain(|m| m.character_id != character_id);
+                let leftover: Vec<u64> = guild.members.iter().map(|m| m.character_id).collect();
+                (leftover, guild.name.clone())
             };
-            if guild.leader_id == character_id && guild.members.len() > 1 {
-                // Leader cannot leave a non-empty guild without transferring authority.
-                return Ok(vec![]);
-            }
-            guild.members.retain(|m| m.character_id != character_id);
-            let leftover: Vec<u64> = guild.members.iter().map(|m| m.character_id).collect();
-            let name = guild.name.clone();
             runtime.guild_by_member.remove(&character_id);
-            if leftover.is_empty() {
+            let snapshot = if leftover.is_empty() {
                 runtime.guilds.remove(&guild_id);
-            }
-            (leftover, name)
+                None
+            } else {
+                self.snapshot_guild(&runtime, guild_id)
+            };
+            (guild_id, leftover, name, snapshot)
         };
+
+        if let Some(ref guild) = guild_snapshot {
+            self.repository
+                .save_guild(guild)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        } else {
+            self.repository
+                .delete_guild(guild_id, &[character_id])
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
 
         let packet = GuildMemberQuitPacket {
             target_name: character.name.clone(),
@@ -11025,27 +11795,44 @@ impl GameApplication {
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
 
-        let member_ids: Vec<u64> = {
+        let (member_ids, guild_snapshot) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
             };
-            let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
-                return Ok(vec![]);
+            let allowed = {
+                let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
+                    return Ok(vec![]);
+                };
+                // Only Master/SubMaster can change notice.
+                let allowed = guild
+                    .members
+                    .iter()
+                    .find(|m| m.character_id == character_id)
+                    .map(|m| m.authority <= 2)
+                    .unwrap_or(false);
+                if allowed {
+                    guild.notice = notice.clone();
+                }
+                allowed
             };
-            // Only Master/SubMaster can change notice.
-            let allowed = guild
-                .members
-                .iter()
-                .find(|m| m.character_id == character_id)
-                .map(|m| m.authority <= 2)
-                .unwrap_or(false);
             if !allowed {
                 return Ok(vec![]);
             }
-            guild.notice = notice.clone();
-            guild.members.iter().map(|m| m.character_id).collect()
+            let member_ids: Vec<u64> = runtime
+                .guilds
+                .get(&guild_id)
+                .map(|guild| guild.members.iter().map(|m| m.character_id).collect())
+                .unwrap_or_default();
+            let snapshot = self.snapshot_guild(&runtime, guild_id);
+            (member_ids, snapshot)
         };
+
+        if let Some(ref guild) = guild_snapshot {
+            self.repository
+                .save_guild(guild)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
 
         let packet = GuildNoticeUpdatePacket { notice }.encode();
         if let Some(broadcast) = &self.broadcast {
@@ -11081,35 +11868,54 @@ impl GameApplication {
         duty: String,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        // The class selects one of the five rank labels, so an out-of-range
-        // value cannot be forwarded as a u8 on the broadcast.
+        // Rank classes span 1 (Master) through 5 (NewMember).
         let authority_class =
-            u8::try_from(authority_class).ok().filter(|class| *class < 5);
+            u8::try_from(authority_class).ok().filter(|class| (1..=5).contains(class));
         let Some(authority_class) = authority_class else {
             return Ok(vec![]);
         };
-        let member_ids = {
+        let (member_ids, guild_snapshot) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
             };
-            let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
-                return Ok(vec![]);
+            let member_ids = {
+                let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
+                    return Ok(vec![]);
+                };
+                if guild.leader_id != character_id {
+                    return Ok(vec![]);
+                }
+                if let Some(auth) = guild
+                    .authorities
+                    .iter_mut()
+                    .find(|a| a.class == authority_class)
+                {
+                    auth.title = title.clone();
+                    auth.duty = duty.clone();
+                } else {
+                    guild.authorities.push(odmo_types::GuildAuthoritySnapshot {
+                        class: authority_class,
+                        title: title.clone(),
+                        duty: duty.clone(),
+                    });
+                }
+                guild
+                    .members
+                    .iter()
+                    .map(|m| m.character_id)
+                    .collect::<Vec<_>>()
             };
-            if let Some(auth) = guild
-                .authorities
-                .iter_mut()
-                .find(|a| a.class == authority_class)
-            {
-                auth.title = title.clone();
-                auth.duty = duty.clone();
-            }
-            guild
-                .members
-                .iter()
-                .map(|m| m.character_id)
-                .collect::<Vec<_>>()
+            let snapshot = self.snapshot_guild(&runtime, guild_id);
+            (member_ids, snapshot)
         };
+
+        if let Some(ref guild) = guild_snapshot {
+            self.repository
+                .save_guild(guild)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
+
         let packet = GuildAuthorityUpdatePacket {
             authority_class,
             title,
@@ -11133,6 +11939,9 @@ impl GameApplication {
         new_authority: u8,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        if !(1..=5).contains(&new_authority) {
+            return Ok(vec![]);
+        }
 
         let target = self
             .repository
@@ -11143,44 +11952,72 @@ impl GameApplication {
         };
         let target_id = target.id;
 
-        let (member_ids, member_name, opcode) = {
+        let (member_ids, member_name, opcode, guild_snapshot) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
             };
-            let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
-                return Ok(vec![]);
-            };
-            // Only the leader can promote/demote.
-            if guild.leader_id != character_id {
-                return Ok(vec![]);
-            }
-            let Some(target_member) = guild
-                .members
-                .iter_mut()
-                .find(|m| m.character_id == target_id)
-            else {
-                return Ok(vec![]);
-            };
-            target_member.authority = new_authority;
-            let name = target_member.name.clone();
-            let opcode = match new_authority {
-                1 => odmo_protocol::opcode::game::GUILD_AUTHORITY_MASTER,
-                2 => odmo_protocol::opcode::game::GUILD_AUTHORITY_SUBMASTER,
-                3 => odmo_protocol::opcode::game::GUILD_AUTHORITY_DATS,
-                4 => odmo_protocol::opcode::game::GUILD_AUTHORITY_MEMBER,
-                _ => odmo_protocol::opcode::game::GUILD_AUTHORITY_NEW_MEMBER,
-            };
-            (
-                guild
+            let (member_ids, name, opcode) = {
+                let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
+                    return Ok(vec![]);
+                };
+                // Only the leader can promote/demote.
+                if guild.leader_id != character_id {
+                    return Ok(vec![]);
+                }
+                if !guild.members.iter().any(|m| m.character_id == target_id) {
+                    return Ok(vec![]);
+                }
+                let actor_name = guild
                     .members
                     .iter()
-                    .map(|m| m.character_id)
-                    .collect::<Vec<_>>(),
-                name,
-                opcode,
-            )
+                    .find(|m| m.character_id == character_id)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default();
+                if new_authority == 1 && target_id != character_id {
+                    if let Some(old_leader) = guild
+                        .members
+                        .iter_mut()
+                        .find(|m| m.character_id == character_id)
+                    {
+                        old_leader.authority = 2;
+                    }
+                    guild.leader_id = target_id;
+                }
+                let target_member = guild
+                    .members
+                    .iter_mut()
+                    .find(|m| m.character_id == target_id)
+                    .expect("target checked above");
+                target_member.authority = new_authority;
+                let name = target_member.name.clone();
+                guild.historic.push(odmo_types::GuildHistoricEntry {
+                    historic_type: new_authority,
+                    date_utc_seconds: current_unix_timestamp() as u32,
+                    master_class: 1,
+                    master_name: actor_name,
+                    member_class: new_authority,
+                    member_name: name.clone(),
+                });
+                let opcode = match new_authority {
+                    1 => odmo_protocol::opcode::game::GUILD_AUTHORITY_MASTER,
+                    2 => odmo_protocol::opcode::game::GUILD_AUTHORITY_SUBMASTER,
+                    3 => odmo_protocol::opcode::game::GUILD_AUTHORITY_DATS,
+                    4 => odmo_protocol::opcode::game::GUILD_AUTHORITY_MEMBER,
+                    _ => odmo_protocol::opcode::game::GUILD_AUTHORITY_NEW_MEMBER,
+                };
+                let member_ids: Vec<u64> = guild.members.iter().map(|m| m.character_id).collect();
+                (member_ids, name, opcode)
+            };
+            let snapshot = self.snapshot_guild(&runtime, guild_id);
+            (member_ids, name, opcode, snapshot)
         };
+
+        if let Some(ref guild) = guild_snapshot {
+            self.repository
+                .save_guild(guild)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
 
         let packet = GuildPromotionDemotionPacket {
             opcode,
@@ -11206,30 +12043,61 @@ impl GameApplication {
         let members = guild
             .members
             .iter()
-            .map(|member| odmo_types::GuildMemberSnapshot {
-                character_id: member.character_id,
-                authority: member.authority,
-                contribution: 0,
-                character_name: member.name.clone(),
-                character_level: 1,
-                character_model: odmo_types::DEFAULT_TAMER_MODEL_ID,
-                map_id: odmo_types::DEFAULT_START_MAP_ID,
-                channel: 0,
-                state: odmo_types::CharacterConnectionState::Disconnected,
+            .map(|member| {
+                let stored = self
+                    .repository
+                    .character_by_id(member.character_id)
+                    .ok()
+                    .flatten();
+                let is_online = self
+                    .broadcast
+                    .as_ref()
+                    .is_some_and(|b| b.is_online(member.character_id));
+                odmo_types::GuildMemberSnapshot {
+                    character_id: member.character_id,
+                    authority: member.authority,
+                    contribution: member.contribution,
+                    character_name: member.name.clone(),
+                    character_level: stored.as_ref().map_or(1, |c| c.level),
+                    character_model: stored
+                        .as_ref()
+                        .map_or(odmo_types::DEFAULT_TAMER_MODEL_ID, |c| c.model),
+                    map_id: stored
+                        .as_ref()
+                        .map_or(odmo_types::DEFAULT_START_MAP_ID, |c| c.map_id),
+                    channel: stored.as_ref().map_or(0, |c| c.channel),
+                    state: if is_online {
+                        odmo_types::CharacterConnectionState::Ready
+                    } else {
+                        odmo_types::CharacterConnectionState::Disconnected
+                    },
+                }
             })
             .collect();
         Some(odmo_types::GuildSnapshot {
             id: guild.id,
             name: guild.name.clone(),
-            level: 1,
-            current_experience: 0,
+            level: guild.level,
+            current_experience: guild.current_experience,
             notice: guild.notice.clone(),
-            extra_slots: 0,
+            extra_slots: guild.extra_slots,
             authorities: guild.authorities.clone(),
             members,
             historic: guild.historic.clone(),
-            rank_position: 0,
+            rank_position: guild.rank_position,
         })
+    }
+
+    fn sync_and_snapshot_guild(
+        &self,
+        persisted: &odmo_types::GuildSnapshot,
+    ) -> odmo_types::GuildSnapshot {
+        let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
+        if persisted.id != 0 && !runtime.guilds.contains_key(&persisted.id) {
+            runtime.insert_snapshot(persisted.clone());
+        }
+        self.snapshot_guild(&runtime, persisted.id)
+            .unwrap_or_else(|| persisted.clone())
     }
 }
 
@@ -12140,6 +13008,43 @@ fn place_exact_item_record(
     Some(idx)
 }
 
+fn mail_record_to_info_row(mail: &MailRecord) -> MailInfoRow {
+    let has_attachments = !mail.has_withdrawn && (mail.bits > 0 || !mail.items.is_empty());
+    let has_items = !mail.has_withdrawn && !mail.items.is_empty();
+    MailInfoRow {
+        mailbox: mail.id,
+        first_word: mail.mail_type,
+        first_flag: u8::from(mail.is_read),
+        second_flag: u8::from(has_attachments),
+        third_flag: u8::from(has_items),
+        sender: mail.sender_name.clone(),
+        title: mail.title.clone(),
+        first_word_tail: mail.created_at_unix,
+        second_word_tail: mail.expires_at_unix,
+    }
+}
+
+fn resolve_mail_send_slot(
+    inventory: &odmo_types::InventorySnapshot,
+    expected_item_id: i32,
+    arg_a: u16,
+    arg_b: u16,
+) -> Option<(usize, i32)> {
+    let valid = |slot_idx: usize, count: i32| -> Option<(usize, i32)> {
+        if count <= 0 {
+            return None;
+        }
+        let slot = inventory.items.get(slot_idx)?;
+        if slot.item_id == expected_item_id && slot.amount >= count {
+            Some((slot_idx, count))
+        } else {
+            None
+        }
+    };
+    valid(usize::from(arg_a), i32::from(arg_b))
+        .or_else(|| valid(usize::from(arg_b), i32::from(arg_a)))
+}
+
 fn consume_item_across_inventory(
     inventory: &mut odmo_types::InventorySnapshot,
     item_id: i32,
@@ -12637,6 +13542,9 @@ mod tests {
         union_combine_catalog: odmo_types::UnionCombineCatalog,
         random_box_rewards: Vec<odmo_types::RandomBoxReward>,
         npc_shops: Vec<NpcShopDefinition>,
+        mails: RwLock<Vec<MailRecord>>,
+        next_mail_id: RwLock<u64>,
+        guilds: RwLock<HashMap<u32, GuildSnapshot>>,
     }
 
     #[derive(Debug, Default)]
@@ -13245,6 +14153,9 @@ mod tests {
                 union_combine_catalog: demo_combine_catalog(),
                 random_box_rewards: demo_random_box_rewards(),
                 npc_shops: Vec::new(),
+                mails: RwLock::new(Vec::new()),
+                next_mail_id: RwLock::new(1),
+                guilds: RwLock::new(HashMap::new()),
             }
         }
     }
@@ -13513,10 +14424,52 @@ mod tests {
         }
         fn update_character_map_region(
             &self,
-            _character_id: u64,
-            _map_id: i16,
-            _unlocked: bool,
+            character_id: u64,
+            map_id: i16,
+            unlocked: bool,
         ) -> anyhow::Result<()> {
+            self.update_character_map_region_bit(character_id, map_id, 0, unlocked)
+        }
+        fn update_character_map_region_bit(
+            &self,
+            character_id: u64,
+            map_id: i16,
+            region_idx: u8,
+            unlocked: bool,
+        ) -> anyhow::Result<()> {
+            let mut characters = self.characters.write().expect("repo poisoned");
+            if let Some(character) = characters.get_mut(&character_id) {
+                if character.map_region.len() < 319 {
+                    character.map_region.resize(319, 0);
+                }
+                if let (Ok(idx), true) = (usize::try_from(map_id), region_idx < 8)
+                    && idx < character.map_region.len()
+                {
+                    if unlocked {
+                        character.map_region[idx] |= 1 << region_idx;
+                    } else {
+                        character.map_region[idx] &= !(1 << region_idx);
+                    }
+                }
+            }
+            Ok(())
+        }
+        fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
+            let mut characters = self.characters.write().expect("repo poisoned");
+            if let Some(character) = characters.get_mut(&character_id) {
+                character.channel = channel;
+            }
+            Ok(())
+        }
+        fn update_user_settings(
+            &self,
+            character_id: u64,
+            settings: Vec<odmo_types::UserSettingEntry>,
+        ) -> anyhow::Result<()> {
+            let mut characters = self.characters.write().expect("repo poisoned");
+            if let Some(character) = characters.get_mut(&character_id) {
+                character.user_settings = settings;
+            }
             Ok(())
         }
         fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
@@ -13724,19 +14677,75 @@ mod tests {
     impl PortalRepository for InMemoryCharacterRepository {
         fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
             Ok(match portal_id {
+                3004 => Some(PortalDefinition {
+                    id: 3004,
+                    is_local: false,
+                    destination_map_id: 105,
+                    destination_x: 46_521,
+                    destination_y: 3_374,
+                }),
+                4001 => Some(PortalDefinition {
+                    id: 4001,
+                    is_local: false,
+                    destination_map_id: 105,
+                    destination_x: 39_375,
+                    destination_y: 30_935,
+                }),
                 10001 => Some(PortalDefinition {
                     id: 10001,
                     is_local: false,
                     destination_map_id: 102,
-                    destination_x: 32615,
-                    destination_y: 14930,
+                    destination_x: 32_615,
+                    destination_y: 14_930,
                 }),
                 10002 => Some(PortalDefinition {
                     id: 10002,
                     is_local: false,
                     destination_map_id: 3,
-                    destination_x: 18086,
-                    destination_y: 18874,
+                    destination_x: 18_086,
+                    destination_y: 18_874,
+                }),
+                20001 => Some(PortalDefinition {
+                    id: 20001,
+                    is_local: false,
+                    destination_map_id: 1303,
+                    destination_x: 68_321,
+                    destination_y: 39_426,
+                }),
+                20002 => Some(PortalDefinition {
+                    id: 20002,
+                    is_local: false,
+                    destination_map_id: 1303,
+                    destination_x: 68_321,
+                    destination_y: 39_426,
+                }),
+                105001 => Some(PortalDefinition {
+                    id: 105001,
+                    is_local: false,
+                    destination_map_id: 3,
+                    destination_x: 19_981,
+                    destination_y: 14_501,
+                }),
+                105002 => Some(PortalDefinition {
+                    id: 105002,
+                    is_local: false,
+                    destination_map_id: 110,
+                    destination_x: 8_802,
+                    destination_y: 20_706,
+                }),
+                110001 => Some(PortalDefinition {
+                    id: 110001,
+                    is_local: false,
+                    destination_map_id: 105,
+                    destination_x: 20_241,
+                    destination_y: 35_120,
+                }),
+                200002 => Some(PortalDefinition {
+                    id: 200002,
+                    is_local: false,
+                    destination_map_id: 105,
+                    destination_x: 14_776,
+                    destination_y: 9_719,
                 }),
                 _ => None,
             })
@@ -13932,6 +14941,166 @@ mod tests {
             drop.handler = next_handler;
             entries.push(drop.clone());
             Ok(drop)
+        }
+    }
+
+    impl MailRepository for InMemoryCharacterRepository {
+        fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>> {
+            let mut result: Vec<MailRecord> = self
+                .mails
+                .read()
+                .expect("mail repo poisoned")
+                .iter()
+                .filter(|m| m.recipient_character_id == character_id)
+                .cloned()
+                .collect();
+            result.sort_by(|a, b| b.created_at_unix.cmp(&a.created_at_unix).then_with(|| b.id.cmp(&a.id)));
+            Ok(result)
+        }
+
+        fn mail_by_id(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>> {
+            Ok(self
+                .mails
+                .read()
+                .expect("mail repo poisoned")
+                .iter()
+                .find(|m| m.id == mail_id && m.recipient_character_id == character_id)
+                .cloned())
+        }
+
+        fn create_mail(&self, mut mail: MailRecord) -> anyhow::Result<MailRecord> {
+            let mut next = self.next_mail_id.write().expect("mail seq poisoned");
+            if *next == 0 {
+                *next = 1;
+            }
+            mail.id = *next;
+            *next = next.saturating_add(1);
+            self.mails.write().expect("mail repo poisoned").push(mail.clone());
+            Ok(mail)
+        }
+
+        fn mark_mail_read(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>> {
+            let mut guard = self.mails.write().expect("mail repo poisoned");
+            if let Some(mail) = guard
+                .iter_mut()
+                .find(|m| m.id == mail_id && m.recipient_character_id == character_id)
+            {
+                mail.is_read = true;
+                return Ok(Some(mail.clone()));
+            }
+            Ok(None)
+        }
+
+        fn withdraw_mail_attachments(
+            &self,
+            character_id: u64,
+            mail_id: u64,
+        ) -> anyhow::Result<Option<MailRecord>> {
+            let mut guard = self.mails.write().expect("mail repo poisoned");
+            let Some(mail) = guard
+                .iter_mut()
+                .find(|m| m.id == mail_id && m.recipient_character_id == character_id)
+            else {
+                return Ok(None);
+            };
+            if mail.has_withdrawn || (mail.bits == 0 && mail.items.is_empty()) {
+                return Ok(None);
+            }
+            let pre = mail.clone();
+            mail.has_withdrawn = true;
+            mail.bits = 0;
+            mail.items.clear();
+            Ok(Some(pre))
+        }
+
+        fn delete_mails(
+            &self,
+            character_id: u64,
+            mail_ids: &[u64],
+        ) -> anyhow::Result<(Vec<u64>, Vec<u64>)> {
+            let mut guard = self.mails.write().expect("mail repo poisoned");
+            let mut removed = Vec::new();
+            let mut failed = Vec::new();
+            for &mail_id in mail_ids {
+                if let Some(pos) = guard
+                    .iter()
+                    .position(|m| m.id == mail_id && m.recipient_character_id == character_id)
+                {
+                    let rec = &guard[pos];
+                    if !rec.has_withdrawn && (rec.bits > 0 || !rec.items.is_empty()) {
+                        failed.push(mail_id);
+                    } else {
+                        guard.remove(pos);
+                        removed.push(mail_id);
+                    }
+                } else {
+                    failed.push(mail_id);
+                }
+            }
+            Ok((removed, failed))
+        }
+
+        fn purge_expired_mails(&self, character_id: u64, now_unix: u32) -> anyhow::Result<Vec<u64>> {
+            let mut guard = self.mails.write().expect("mail repo poisoned");
+            let mut expired = Vec::new();
+            guard.retain(|m| {
+                let drop = m.recipient_character_id == character_id
+                    && m.expires_at_unix > 0
+                    && m.expires_at_unix <= now_unix;
+                if drop {
+                    expired.push(m.id);
+                }
+                !drop
+            });
+            Ok(expired)
+        }
+    }
+
+    impl GuildRepository for InMemoryCharacterRepository {
+        fn load_guilds(&self) -> anyhow::Result<Vec<GuildSnapshot>> {
+            let mut guilds: Vec<GuildSnapshot> = self
+                .guilds
+                .read()
+                .expect("guild repo poisoned")
+                .values()
+                .cloned()
+                .collect();
+            guilds.sort_by_key(|g| g.id);
+            Ok(guilds)
+        }
+
+        fn save_guild(&self, guild: &GuildSnapshot) -> anyhow::Result<()> {
+            self.guilds
+                .write()
+                .expect("guild repo poisoned")
+                .insert(guild.id, guild.clone());
+            let member_ids: std::collections::HashSet<u64> =
+                guild.members.iter().map(|m| m.character_id).collect();
+            let mut characters = self.characters.write().expect("repo poisoned");
+            for character in characters.values_mut() {
+                if member_ids.contains(&character.id) {
+                    character.guild = Some(guild.clone());
+                } else if character.guild.as_ref().is_some_and(|g| g.id == guild.id) {
+                    character.guild = None;
+                }
+            }
+            Ok(())
+        }
+
+        fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()> {
+            self.guilds
+                .write()
+                .expect("guild repo poisoned")
+                .remove(&guild_id);
+            let mut characters = self.characters.write().expect("repo poisoned");
+            for character in characters.values_mut() {
+                if character.guild.as_ref().is_some_and(|g| g.id == guild_id)
+                    || member_ids.contains(&character.id)
+                {
+                    character.guild = None;
+                }
+            }
+            Ok(())
         }
     }
 
@@ -18976,5 +20145,601 @@ mod tests {
             &list_raw.payload[list_raw.payload.len() - 4..],
             &odmo_protocol::game::DIGIMON_ARCHIVE_END_SENTINEL.to_le_bytes()
         );
+    }
+
+    #[test]
+    fn mail_send_list_detail_withdraw_delete_and_expire_roundtrip() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("mail-roundtrip"),
+            },
+            repo.clone(),
+        )
+        .with_broadcast(broadcast.clone());
+
+        {
+            let mut chars = repo.characters.write().expect("repo");
+            let sender = chars.get_mut(&100).expect("sender");
+            sender.inventory.items[0] = odmo_types::ItemRecord::new(5101, 5);
+            sender.inventory.bits = 10_000;
+            sender.inventory_bits = 10_000;
+            let recipient = chars.get_mut(&200).expect("recipient");
+            recipient.inventory.size = 30;
+            recipient.inventory.bits = 500;
+            recipient.inventory_bits = 500;
+        }
+
+        let mut sender_session = GameSession::new(1);
+        sender_session.character_id = Some(100);
+        let send_frames = app
+            .handle_request(
+                &mut sender_session,
+                GameRequest::MailSend {
+                    recipient: "Matt".to_string(),
+                    title: "Gift".to_string(),
+                    body: "Take this item and bits.".to_string(),
+                    money: 1_500,
+                    items: vec![(5101, 0, 2)],
+                },
+            )
+            .expect("mail send");
+        assert!(send_frames.len() >= 2);
+        let send_reader = PacketReader::from_frame(&send_frames[0]).expect("send frame");
+        assert_eq!(send_reader.packet_type, odmo_protocol::opcode::game::RES_MAIL_SEND);
+        let mut payload = PacketReader::new(send_reader.payload);
+        assert_eq!(payload.read_u32().unwrap(), 0);
+        assert_eq!(payload.read_u64().unwrap(), 8_500);
+        assert_eq!(payload.read_u16().unwrap(), 1);
+        assert_eq!(payload.read_u32().unwrap(), 5101);
+
+        let sender_after = repo.character_by_id(100).unwrap().unwrap();
+        assert_eq!(sender_after.inventory_bits, 8_500);
+        assert_eq!(sender_after.inventory.items[0].amount, 3);
+
+        let pushed = frames_of_type(&broadcast, 200, odmo_protocol::opcode::game::NTF_MAIL_RECV);
+        assert_eq!(pushed.len(), 1, "online recipient receives live 16049 push");
+
+        let mut recipient_session = GameSession::new(2);
+        recipient_session.character_id = Some(200);
+        let list_frames = app
+            .handle_request(&mut recipient_session, GameRequest::MailList)
+            .expect("mail list");
+        let list_raw = PacketReader::from_frame(&list_frames[0]).expect("list frame");
+        assert_eq!(list_raw.packet_type, odmo_protocol::opcode::game::RES_MAIL_LIST);
+        assert_eq!(*list_raw.payload.last().unwrap(), 1u8, "update_view = 1");
+        let mut lr = PacketReader::new(list_raw.payload);
+        assert_eq!(lr.read_u32().unwrap(), 0);
+        assert_eq!(lr.read_u16().unwrap(), 1);
+        let mail_id = lr.read_u64().unwrap();
+        assert_eq!(lr.read_u16().unwrap(), odmo_types::MAIL_TYPE_PLAYER);
+        assert_eq!(lr.read_u8().unwrap(), 0); // unread
+        assert_eq!(lr.read_u8().unwrap(), 1); // has attachments
+        assert_eq!(lr.read_u8().unwrap(), 1); // has items
+
+        let detail_frames = app
+            .handle_request(&mut recipient_session, GameRequest::MailDetail { mail_id })
+            .expect("mail detail");
+        let detail_raw = PacketReader::from_frame(&detail_frames[0]).expect("detail frame");
+        assert_eq!(detail_raw.packet_type, odmo_protocol::opcode::game::RES_MAIL_DETAIL);
+        let mut dr = PacketReader::new(detail_raw.payload);
+        assert_eq!(dr.read_u32().unwrap(), 0);
+        assert_eq!(dr.read_u64().unwrap(), mail_id);
+        assert_eq!(dr.read_u16().unwrap(), odmo_types::MAIL_TYPE_PLAYER);
+        assert_eq!(dr.read_modern_utf8_string().unwrap(), "Take this item and bits.");
+        assert_eq!(dr.read_u64().unwrap(), 1_500);
+        assert_eq!(dr.read_u16().unwrap(), 1);
+        assert!(repo.mail_by_id(200, mail_id).unwrap().unwrap().is_read);
+
+        // Delete is refused while attachments remain unclaimed.
+        let denied_del = app
+            .handle_request(
+                &mut recipient_session,
+                GameRequest::MailDelete {
+                    mail_ids: vec![mail_id],
+                },
+            )
+            .expect("delete with unclaimed attachments");
+        let del_raw = PacketReader::from_frame(&denied_del[0]).expect("del frame");
+        let mut delr = PacketReader::new(del_raw.payload);
+        assert_eq!(delr.read_u16().unwrap(), 0, "removed run empty");
+        assert_eq!(delr.read_u16().unwrap(), 1, "failed run contains mail");
+        assert_eq!(delr.read_u64().unwrap(), mail_id);
+
+        // Withdraw items and bits, then delete succeeds.
+        let withdraw_frames = app
+            .handle_request(&mut recipient_session, GameRequest::MailWithdraw { mail_id })
+            .expect("mail withdraw");
+        assert_eq!(withdraw_frames.len(), 2);
+        let wraw = PacketReader::from_frame(&withdraw_frames[0]).expect("withdraw frame");
+        assert_eq!(wraw.packet_type, odmo_protocol::opcode::game::RES_MAIL_WITHDRAW);
+        let mut wr = PacketReader::new(wraw.payload);
+        assert_eq!(wr.read_u32().unwrap(), 0);
+        assert_eq!(wr.read_u64().unwrap(), mail_id);
+        assert_eq!(wr.read_u64().unwrap(), 1_500);
+        assert_eq!(wr.read_u64().unwrap(), 2_000);
+        assert_eq!(wr.read_u16().unwrap(), 1);
+        let recipient_after = repo.character_by_id(200).unwrap().unwrap();
+        assert_eq!(recipient_after.inventory_bits, 2_000);
+        assert!(recipient_after
+            .inventory
+            .items
+            .iter()
+            .any(|item| item.item_id == 5101 && item.amount == 2));
+
+        let ok_del = app
+            .handle_request(
+                &mut recipient_session,
+                GameRequest::MailDelete {
+                    mail_ids: vec![mail_id],
+                },
+            )
+            .expect("delete after withdraw");
+        let mut ok_delr = PacketReader::new(PacketReader::from_frame(&ok_del[0]).unwrap().payload);
+        assert_eq!(ok_delr.read_u16().unwrap(), 1);
+        assert_eq!(ok_delr.read_u64().unwrap(), mail_id);
+        assert_eq!(ok_delr.read_u16().unwrap(), 0);
+
+        // Seed an expired mail and an unread valid mail -> ComplementarInformation emits 16055 + 16049.
+        let expired = repo
+            .create_mail(odmo_types::MailRecord {
+                id: 0,
+                recipient_character_id: 200,
+                sender_name: "System".to_string(),
+                mail_type: odmo_types::MAIL_TYPE_PLAYER,
+                is_read: false,
+                has_withdrawn: false,
+                title: "Expired".to_string(),
+                message: "Gone".to_string(),
+                bits: 0,
+                items: Vec::new(),
+                created_at_unix: 1,
+                expires_at_unix: 2,
+            })
+            .unwrap();
+        let _unread = repo
+            .create_mail(odmo_types::MailRecord {
+                id: 0,
+                recipient_character_id: 200,
+                sender_name: "System".to_string(),
+                mail_type: odmo_types::MAIL_TYPE_PLAYER,
+                is_read: false,
+                has_withdrawn: false,
+                title: "Pending".to_string(),
+                message: "Unread".to_string(),
+                bits: 0,
+                items: Vec::new(),
+                created_at_unix: current_unix_timestamp() as u32,
+                expires_at_unix: (current_unix_timestamp() as u32).saturating_add(3600),
+            })
+            .unwrap();
+        let enter_frames = app
+            .handle_request(&mut recipient_session, GameRequest::ComplementarInformation)
+            .expect("enter world mail notifications");
+        let opcodes: Vec<i16> = enter_frames
+            .iter()
+            .filter_map(|f| PacketReader::from_frame(f).ok().map(|r| r.packet_type))
+            .collect();
+        assert!(opcodes.contains(&odmo_protocol::opcode::game::NOTICE_16055));
+        assert!(opcodes.contains(&odmo_protocol::opcode::game::NTF_MAIL_RECV));
+        assert!(repo.mail_by_id(200, expired.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn user_settings_upsert_persists_and_emits_on_enter_world() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("user-settings"),
+            },
+            repo.clone(),
+        );
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+
+        app.handle_request(
+            &mut session,
+            GameRequest::UserSettingChange {
+                entries: vec![
+                    UserSettingEntry {
+                        prefix: 10,
+                        value: "alpha".to_string(),
+                    },
+                    UserSettingEntry {
+                        prefix: 20,
+                        value: "beta".to_string(),
+                    },
+                ],
+            },
+        )
+        .expect("initial settings");
+        app.handle_request(
+            &mut session,
+            GameRequest::UserSettingChange {
+                entries: vec![
+                    UserSettingEntry {
+                        prefix: 10,
+                        value: "omega".to_string(),
+                    },
+                    UserSettingEntry {
+                        prefix: 30,
+                        value: "gamma".to_string(),
+                    },
+                ],
+            },
+        )
+        .expect("upsert settings");
+
+        let frames = app
+            .handle_request(&mut session, GameRequest::ComplementarInformation)
+            .expect("enter world");
+        let setting_frame = frames
+            .into_iter()
+            .find(|f| {
+                PacketReader::from_frame(f)
+                    .map(|r| r.packet_type == odmo_protocol::opcode::game::USER_SETTING_DATA)
+                    .unwrap_or(false)
+            })
+            .expect("60001 emitted");
+        let raw = PacketReader::from_frame(&setting_frame).unwrap();
+        let mut reader = PacketReader::new(raw.payload);
+        assert_eq!(reader.read_u16().unwrap(), 3);
+        assert_eq!(reader.read_u16().unwrap(), 10);
+        assert_eq!(reader.read_modern_utf8_string().unwrap(), "omega");
+        assert_eq!(reader.read_u16().unwrap(), 20);
+        assert_eq!(reader.read_modern_utf8_string().unwrap(), "beta");
+        assert_eq!(reader.read_u16().unwrap(), 30);
+        assert_eq!(reader.read_modern_utf8_string().unwrap(), "gamma");
+    }
+
+    #[test]
+    fn channel_switch_validates_target_and_emits_map_swap_or_failure() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("channel-switch"),
+            },
+            repo.clone(),
+        );
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+        app.handle_request(&mut session, GameRequest::ComplementarInformation)
+            .expect("enter world");
+        assert!(session.registered_map_presence);
+
+        let info_frames = app
+            .handle_request(&mut session, GameRequest::ChannelInfo)
+            .expect("channel info query");
+        assert_eq!(info_frames.len(), 1);
+        let raw_info = PacketReader::from_frame(&info_frames[0]).unwrap();
+        assert_eq!(
+            raw_info.packet_type,
+            odmo_protocol::opcode::game::AVAILABLE_CHANNELS
+        );
+        assert_eq!(raw_info.payload, vec![0, 1, 1, 1, 2, 1, u8::MAX]);
+
+        let ok_frames = app
+            .handle_request(&mut session, GameRequest::ChangeChannel { channel: 1 })
+            .expect("valid channel switch");
+        assert_eq!(ok_frames.len(), 1);
+        let raw_ok = PacketReader::from_frame(&ok_frames[0]).unwrap();
+        assert_eq!(raw_ok.packet_type, odmo_protocol::opcode::game::WARP_GATE);
+        assert!(!session.registered_map_presence);
+        assert_eq!(repo.character_by_id(100).unwrap().unwrap().channel, 1);
+
+        let confirm_frames = app
+            .handle_request(&mut session, GameRequest::ChannelSwitchConfirm)
+            .expect("channel switch confirm");
+        assert_eq!(confirm_frames.len(), 1);
+        let raw_confirm = PacketReader::from_frame(&confirm_frames[0]).unwrap();
+        assert_eq!(
+            raw_confirm.packet_type,
+            odmo_protocol::opcode::game::CHANNEL_SWITCH_CONFIRM
+        );
+        assert!(raw_confirm.payload.is_empty());
+
+        let bad_frames = app
+            .handle_request(&mut session, GameRequest::ChangeChannel { channel: 9 })
+            .expect("invalid channel failure packet");
+        assert_eq!(bad_frames.len(), 1);
+        let raw_bad = PacketReader::from_frame(&bad_frames[0]).unwrap();
+        assert_eq!(
+            raw_bad.packet_type,
+            odmo_protocol::opcode::game::SVR_SELECT_PORTAL_FAILURE
+        );
+        assert_eq!(repo.character_by_id(100).unwrap().unwrap().channel, 1);
+    }
+
+    #[test]
+    fn jump_booster_consumes_item_validates_maps_and_handles_vip() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("jump-booster"),
+            },
+            repo.clone(),
+        );
+        {
+            let mut chars = repo.characters.write().expect("repo");
+            let c = chars.get_mut(&100).expect("char 100");
+            c.inventory.items[0] = odmo_types::ItemRecord::new(5005, 2); // Western Booster
+            c.membership_seconds = 0;
+        }
+
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+
+        // Disallowed destination for 5005 -> result 3, item preserved.
+        let disallowed = app
+            .handle_request(
+                &mut session,
+                GameRequest::JumpBooster {
+                    vip: 0,
+                    slot: 0,
+                    order: 2100,
+                },
+            )
+            .expect("disallowed map");
+        let mut r = PacketReader::new(PacketReader::from_frame(&disallowed[0]).unwrap().payload);
+        assert_eq!(r.read_u32().unwrap(), 3);
+        assert_eq!(repo.character_by_id(100).unwrap().unwrap().inventory.items[0].amount, 2);
+
+        // Allowed cross-map jump from 105 to Map 3 -> result 0, LoadInventory, 1709 MapSwap, map_region[3] bit 0 set.
+        let cross = app
+            .handle_request(
+                &mut session,
+                GameRequest::JumpBooster {
+                    vip: 0,
+                    slot: 0,
+                    order: 3,
+                },
+            )
+            .expect("cross-map jump");
+        let cross_ops: Vec<i16> = cross
+            .iter()
+            .map(|f| PacketReader::from_frame(f).unwrap().packet_type)
+            .collect();
+        assert_eq!(
+            cross_ops,
+            vec![
+                odmo_protocol::opcode::game::JUMP_BOOSTER,
+                odmo_protocol::opcode::game::LOAD_INVENTORY,
+                odmo_protocol::opcode::game::WARP_GATE,
+            ]
+        );
+        let mut jr = PacketReader::new(PacketReader::from_frame(&cross[0]).unwrap().payload);
+        assert_eq!(jr.read_u32().unwrap(), 0);
+        assert_eq!(jr.read_u32().unwrap(), 3);
+        assert_eq!(jr.read_i32().unwrap(), 19_981);
+        assert_eq!(jr.read_i32().unwrap(), 14_501);
+        let ch = repo.character_by_id(100).unwrap().unwrap();
+        assert_eq!(ch.map_id, 3);
+        assert_eq!(ch.inventory.items[0].amount, 1);
+        assert_ne!(ch.map_region[3] & 1, 0);
+
+        // Same-map jump to Map 3 emits 1711 LocalMapSwap.
+        let same = app
+            .handle_request(
+                &mut session,
+                GameRequest::JumpBooster {
+                    vip: 0,
+                    slot: 0,
+                    order: 3,
+                },
+            )
+            .expect("same-map jump");
+        let same_ops: Vec<i16> = same
+            .iter()
+            .map(|f| PacketReader::from_frame(f).unwrap().packet_type)
+            .collect();
+        assert_eq!(
+            same_ops,
+            vec![
+                odmo_protocol::opcode::game::JUMP_BOOSTER,
+                odmo_protocol::opcode::game::LOAD_INVENTORY,
+                odmo_protocol::opcode::game::LOCAL_MAP_SWAP,
+            ]
+        );
+
+        // VIP jump fails when membership_seconds == 0, succeeds when active.
+        let vip_denied = app
+            .handle_request(
+                &mut session,
+                GameRequest::JumpBooster {
+                    vip: 1,
+                    slot: 0,
+                    order: 2104,
+                },
+            )
+            .expect("vip without membership");
+        let mut vdr = PacketReader::new(PacketReader::from_frame(&vip_denied[0]).unwrap().payload);
+        assert_eq!(vdr.read_u32().unwrap(), 1);
+
+        repo.characters.write().unwrap().get_mut(&100).unwrap().membership_seconds = 3600;
+        let vip_ok = app
+            .handle_request(
+                &mut session,
+                GameRequest::JumpBooster {
+                    vip: 1,
+                    slot: 0,
+                    order: 2104,
+                },
+            )
+            .expect("vip active jump");
+        let vip_ops: Vec<i16> = vip_ok
+            .iter()
+            .map(|f| PacketReader::from_frame(f).unwrap().packet_type)
+            .collect();
+        assert_eq!(
+            vip_ops,
+            vec![
+                odmo_protocol::opcode::game::JUMP_BOOSTER,
+                odmo_protocol::opcode::game::WARP_GATE,
+            ]
+        );
+    }
+
+    #[test]
+    fn guild_persistence_ranks_visibility_and_historic_codes_hold_across_restart() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("guild-persist"),
+            },
+            repo.clone(),
+        )
+        .with_broadcast(broadcast.clone());
+
+        let mut master = GameSession::new(1);
+        master.character_id = Some(100);
+        app.handle_request(
+            &mut master,
+            GameRequest::GuildCreate {
+                guild_name: "Knights".to_string(),
+                inven_slot: 0,
+                npc_id: 0,
+            },
+        )
+        .expect("create guild");
+
+        // Class 5 (NewMember) rank label update must succeed and persist.
+        app.handle_request(
+            &mut master,
+            GameRequest::GuildSetTitle {
+                authority_class: 5,
+                title: "Squire".to_string(),
+                duty: "Scout".to_string(),
+            },
+        )
+        .expect("set class 5 title");
+
+        app.handle_request(
+            &mut master,
+            GameRequest::GuildInvite {
+                target_name: "Matt".to_string(),
+            },
+        )
+        .expect("invite Matt");
+
+        let mut recruit = GameSession::new(2);
+        recruit.character_id = Some(200);
+        app.handle_request(
+            &mut recruit,
+            GameRequest::GuildInviteAccept {
+                certified_code: 0,
+                target_name: String::new(),
+            },
+        )
+        .expect("accept invite");
+
+        // Visible peers on map received 2108 authority==0 overhead tag push.
+        let visible = broadcast.visible.read().expect("visible");
+        assert!(visible.iter().any(|(_, _, _, frame)| {
+            PacketReader::from_frame(frame)
+                .map(|r| {
+                    r.packet_type == odmo_protocol::opcode::game::GUILD_INVITE_RESPONSE_ACCEPT
+                        && r.payload.first() == Some(&0u8)
+                })
+                .unwrap_or(false)
+        }));
+        drop(visible);
+
+        // Transfer master rank (1) to Matt -> demotes AdminTamer to 2, writes historic 100, 101, 1.
+        app.handle_request(
+            &mut master,
+            GameRequest::GuildAuthorityMaster {
+                target_name: "Matt".to_string(),
+            },
+        )
+        .expect("transfer master");
+
+        // Simulate server restart: new GameApplication hydrates from repository.load_guilds().
+        let restarted = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("guild-restart"),
+            },
+            repo.clone(),
+        );
+        let history_frames = restarted
+            .handle_request(&mut recruit, GameRequest::GuildHistory)
+            .expect("guild history after restart");
+        let hraw = PacketReader::from_frame(&history_frames[0]).unwrap();
+        let mut hr = PacketReader::new(hraw.payload);
+        let mut decoded_types = Vec::new();
+        loop {
+            let kind = hr.read_u8().unwrap();
+            if kind == 0 {
+                break;
+            }
+            let _ts = hr.read_i32().unwrap();
+            let _master_cls = hr.read_u8().unwrap();
+            let _master = hr.read_modern_utf8_string().unwrap();
+            let _member_cls = hr.read_u8().unwrap();
+            let _member = hr.read_modern_utf8_string().unwrap();
+            decoded_types.push(kind);
+        }
+        assert_eq!(decoded_types, vec![100, 101, 1]);
+        let stored_guilds = repo.load_guilds().unwrap();
+        assert_eq!(stored_guilds.len(), 1);
+        assert_eq!(
+            stored_guilds[0]
+                .historic
+                .iter()
+                .map(|h| h.historic_type)
+                .collect::<Vec<_>>(),
+            vec![100, 101, 1]
+        );
+        assert_eq!(
+            stored_guilds[0]
+                .authorities
+                .iter()
+                .find(|a| a.class == 5)
+                .unwrap()
+                .title,
+            "Squire"
+        );
+        assert_eq!(
+            stored_guilds[0]
+                .members
+                .iter()
+                .find(|m| m.character_id == 200)
+                .unwrap()
+                .authority,
+            1
+        );
+        assert_eq!(
+            stored_guilds[0]
+                .members
+                .iter()
+                .find(|m| m.character_id == 100)
+                .unwrap()
+                .authority,
+            2
+        );
+    }
+
+    #[test]
+    fn region_unlock_1051_updates_319b_map_bitmap() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("region-unlock"),
+            },
+            repo.clone(),
+        );
+        repo.update_character_map(100, 105, 39_375, 30_935).unwrap();
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+
+        app.handle_request(&mut session, GameRequest::RegionUnlock { region_idx: 3 })
+            .expect("valid region bit");
+        app.handle_request(&mut session, GameRequest::RegionUnlock { region_idx: 7 })
+            .expect("out-of-range region bit ignored");
+
+        let ch = repo.character_by_id(100).unwrap().unwrap();
+        assert_eq!(ch.map_region.len(), 319);
+        assert_eq!(ch.map_region[105], 1 << 3);
     }
 }

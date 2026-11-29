@@ -10,11 +10,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use odmo_application::character::CharacterRepository;
 use odmo_application::game::{
-    DigiCombineRepository, NpcShopRepository, RandomBoxRepository, UnionCombineRepository,
+    DigiCombineRepository, GuildRepository, MailRepository, NpcShopRepository, PortalRepository,
+    RandomBoxRepository, UnionCombineRepository,
 };
 use odmo_persistence::pg::PgRepository;
 use odmo_persistence::{DEMO_CATALOG_ITEM_A, DEMO_CATALOG_ITEM_B, JsonRepository};
-use odmo_types::{DigiCombineCatalog, RandomBoxReward, UnionCombineCatalog};
+use odmo_types::{
+    DigiCombineCatalog, GuildMemberSnapshot, GuildSnapshot, ItemRecord, MAIL_TYPE_PLAYER,
+    MailRecord, RandomBoxReward, UnionCombineCatalog, UserSettingEntry,
+};
 
 /// Build a `JsonRepository` over a unique temp path so each test seeds a fresh
 /// demo world without colliding with sibling tests.
@@ -237,4 +241,131 @@ fn smoke_tamer_feature08_seed_and_symmetric_partner_switch() {
     assert_eq!(after_second.partner_slots[0].evolutions.len(), 9);
     assert_eq!(after_second.partner_slots[0].evolutions[8].evolution_type, 71_015);
     assert_eq!(after_second.partner_slots[0].evolutions[8].unlocked, 0);
+}
+
+#[test]
+fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let path = std::env::temp_dir()
+        .join("odmo-combine-tests")
+        .join(format!("c10-roundtrip-{nanos}.json"));
+
+    let smoke = {
+        let repo = JsonRepository::open_or_create(path.clone()).expect("seed fresh json");
+        let smoke = repo.character_by_id(300).unwrap().expect("SmokeTamer");
+        assert_eq!(smoke.partner_clone_level, 1);
+        assert_eq!(
+            smoke
+                .available_channels
+                .iter()
+                .map(|c| c.channel)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert_eq!(smoke.map_region.len(), 319);
+        assert_eq!(smoke.inventory.items[3].item_id, 4811);
+        assert_eq!(smoke.inventory.items[3].amount, 5);
+
+        // Verify Map 105 & canonical portals from snapshot.
+        let p3004 = repo.portal_by_id(3004).unwrap().expect("3004");
+        assert_eq!((p3004.destination_map_id, p3004.destination_x, p3004.destination_y), (105, 46_521, 3_374));
+        let p4001 = repo.portal_by_id(4001).unwrap().expect("4001");
+        assert_eq!((p4001.destination_map_id, p4001.destination_x, p4001.destination_y), (105, 39_375, 30_935));
+        let p20001 = repo.portal_by_id(20001).unwrap().expect("20001");
+        assert_eq!((p20001.destination_map_id, p20001.destination_x, p20001.destination_y), (1303, 68_321, 39_426));
+        assert_eq!(repo.portal_by_id(105001).unwrap().unwrap().destination_map_id, 3);
+        assert_eq!(repo.portal_by_id(105002).unwrap().unwrap().destination_map_id, 110);
+        assert_eq!(repo.portal_by_id(110001).unwrap().unwrap().destination_map_id, 105);
+        assert_eq!(repo.portal_by_id(200002).unwrap().unwrap().destination_map_id, 105);
+
+        repo.update_user_settings(
+            300,
+            vec![UserSettingEntry {
+                prefix: 42,
+                value: "volume=70".to_string(),
+            }],
+        )
+        .unwrap();
+        repo.update_character_channel(300, 2).unwrap();
+        repo.update_character_map_region_bit(300, 105, 4, true).unwrap();
+
+        let mail = repo
+            .create_mail(MailRecord {
+                id: 0,
+                recipient_character_id: 300,
+                sender_name: "AdminTamer".to_string(),
+                mail_type: MAIL_TYPE_PLAYER,
+                is_read: false,
+                has_withdrawn: false,
+                title: "Supply".to_string(),
+                message: "Attached bits and item".to_string(),
+                bits: 2_500,
+                items: vec![ItemRecord::new(5101, 3)],
+                created_at_unix: 100,
+                expires_at_unix: 9_999_999_999_u64.min(u32::MAX as u64) as u32,
+            })
+            .unwrap();
+        assert_ne!(mail.id, 0);
+
+        repo.save_guild(&GuildSnapshot {
+            id: 55,
+            name: "Vanguard".to_string(),
+            notice: "Welcome".to_string(),
+            members: vec![GuildMemberSnapshot {
+                character_id: 300,
+                authority: 1,
+                character_name: "SmokeTamer".to_string(),
+                ..GuildMemberSnapshot::default()
+            }],
+            ..GuildSnapshot::default()
+        })
+        .unwrap();
+
+        mail.id
+    };
+
+    // Reopen from disk to prove persistence across restarts.
+    let reopened = JsonRepository::open_or_create(path.clone()).expect("reopen json");
+    let reloaded_smoke = reopened.character_by_id(300).unwrap().unwrap();
+    assert_eq!(reloaded_smoke.channel, 2);
+    assert_eq!(reloaded_smoke.user_settings.len(), 1);
+    assert_eq!(reloaded_smoke.user_settings[0].prefix, 42);
+    assert_eq!(reloaded_smoke.user_settings[0].value, "volume=70");
+    assert_eq!(reloaded_smoke.map_region[105], 1 << 4);
+    assert_eq!(
+        reloaded_smoke.guild.as_ref().map(|g| g.name.as_str()),
+        Some("Vanguard")
+    );
+    assert_eq!(reopened.load_guilds().unwrap().len(), 1);
+
+    let mails = reopened.list_mails_by_character(300).unwrap();
+    assert_eq!(mails.len(), 1);
+    assert_eq!(mails[0].id, smoke);
+    let pre_withdraw = reopened
+        .withdraw_mail_attachments(300, smoke)
+        .unwrap()
+        .expect("attachments");
+    assert_eq!(pre_withdraw.bits, 2_500);
+    assert_eq!(pre_withdraw.items.len(), 1);
+    let (removed, failed) = reopened.delete_mails(300, &[smoke]).unwrap();
+    assert_eq!(removed, vec![smoke]);
+    assert!(failed.is_empty());
+
+    reopened.delete_guild(55, &[300]).unwrap();
+    let reopened2 = JsonRepository::open_or_create(path).expect("reopen after delete");
+    assert!(reopened2.load_guilds().unwrap().is_empty());
+    assert!(reopened2.character_by_id(300).unwrap().unwrap().guild.is_none());
+    assert!(reopened2.list_mails_by_character(300).unwrap().is_empty());
+}
+
+#[test]
+fn pg_repository_implements_c10_persistence_traits() {
+    fn assert_traits<
+        T: CharacterRepository + PortalRepository + MailRepository + GuildRepository,
+    >() {
+    }
+    assert_traits::<PgRepository>();
 }

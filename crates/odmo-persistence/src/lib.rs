@@ -14,20 +14,22 @@ use odmo_application::{
     character::{CharacterAccountRepository, CharacterRepository},
     game::{
         DigiCombineRepository, DigiSummonRepository, DigimonAssetRepository, DropCollectionResult,
-        EvolutionAssetRepository, ExtraEvolutionRepository, GameRepository, ItemAssetRepository,
-        MapDropRepository, MapMobRepository, NpcShopDefinition, NpcShopItem, NpcShopRepository,
-        PortalDefinition, PortalRepository, RandomBoxRepository, UnionCombineRepository,
+        EvolutionAssetRepository, ExtraEvolutionRepository, GameRepository, GuildRepository,
+        ItemAssetRepository, MailRepository, MapDropRepository, MapMobRepository,
+        NpcShopDefinition, NpcShopItem, NpcShopRepository, PortalDefinition, PortalRepository,
+        RandomBoxRepository, UnionCombineRepository,
     },
 };
 use odmo_types::{
-    AccessLevel, Account, AccountId, AccountSuspension, CharacterSummary, CombineCeilingEntry,
-    DEFAULT_GM_PARTNER_MODEL_ID, DEFAULT_GM_TAMER_MODEL_ID, DEFAULT_PARTNER_MODEL_ID,
-    DEFAULT_START_MAP_ID, DEFAULT_START_X, DEFAULT_START_Y, DEFAULT_TAMER_MODEL_ID,
-    DetailEnchantEntry, DetailSkillEntry, DigiCombineCatalog, DigiCombineCeil, DigiCombineGroup,
-    DigiCombineItem, DigiCombineRank, DigiCombineReward, DigiSummonProduct, DigiSummonReward,
-    DigiSummonTicket, DigimonAsset, DropSummary, EvolutionAsset, ExtraEvolutionNpc, ItemAsset,
-    ItemRecord, MobSummary, PartnerSlotSnapshot, RandomBoxReward, ServerDescriptor,
-    UnionCombineCatalog,
+    AccessLevel, Account, AccountId, AccountSuspension, ChannelAvailability, CharacterSummary,
+    CombineCeilingEntry, DEFAULT_GM_PARTNER_MODEL_ID, DEFAULT_GM_TAMER_MODEL_ID,
+    DEFAULT_PARTNER_MODEL_ID, DEFAULT_START_MAP_ID, DEFAULT_START_X, DEFAULT_START_Y,
+    DEFAULT_TAMER_MODEL_ID, DetailEnchantEntry, DetailSkillEntry, DigiCombineCatalog,
+    DigiCombineCeil, DigiCombineGroup, DigiCombineItem, DigiCombineRank, DigiCombineReward,
+    DigiSummonProduct, DigiSummonReward, DigiSummonTicket, DigimonAsset, DropSummary,
+    EvolutionAsset, ExtraEvolutionNpc, GuildSnapshot, ItemAsset, ItemRecord, MailRecord,
+    MobSummary, PartnerSlotSnapshot, RandomBoxReward, ServerDescriptor, UnionCombineCatalog,
+    UserSettingEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -768,11 +770,46 @@ impl CharacterRepository for JsonRepository {
 
     fn update_character_map_region(
         &self,
-        _character_id: u64,
-        _map_id: i16,
-        _unlocked: bool,
+        character_id: u64,
+        map_id: i16,
+        unlocked: bool,
     ) -> anyhow::Result<()> {
-        Ok(())
+        self.update_character_map_region_bit(character_id, map_id, 0, unlocked)
+    }
+
+    fn update_character_map_region_bit(
+        &self,
+        character_id: u64,
+        map_id: i16,
+        region_idx: u8,
+        unlocked: bool,
+    ) -> anyhow::Result<()> {
+        self.mutate_character(character_id, move |c| {
+            if c.map_region.len() < 319 {
+                c.map_region.resize(319, 0);
+            }
+            if let (Ok(idx), true) = (usize::try_from(map_id), region_idx < 8)
+                && idx < c.map_region.len()
+            {
+                if unlocked {
+                    c.map_region[idx] |= 1 << region_idx;
+                } else {
+                    c.map_region[idx] &= !(1 << region_idx);
+                }
+            }
+        })
+    }
+
+    fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
+        self.mutate_character(character_id, move |c| c.channel = channel)
+    }
+
+    fn update_user_settings(
+        &self,
+        character_id: u64,
+        settings: Vec<UserSettingEntry>,
+    ) -> anyhow::Result<()> {
+        self.mutate_character(character_id, move |c| c.user_settings = settings)
     }
     fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
         Ok(())
@@ -1242,63 +1279,268 @@ impl MapDropRepository for JsonRepository {
 
 impl PortalRepository for JsonRepository {
     fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
-        // Workspace-owned portal catalog derived from the game's validated rules.
-        let portals = get_portal_definitions();
+        let state = self.state.read().expect("repository poisoned");
+        let portals = if state.portals.is_empty() {
+            get_portal_definitions()
+        } else {
+            state.portals.clone()
+        };
         Ok(portals.into_iter().find(|p| p.id == portal_id))
     }
 }
 
+impl MailRepository for JsonRepository {
+    fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>> {
+        let state = self.state.read().expect("repository poisoned");
+        let mut mails: Vec<MailRecord> = state
+            .mails
+            .iter()
+            .filter(|m| m.recipient_character_id == character_id)
+            .cloned()
+            .collect();
+        mails.sort_by(|a, b| {
+            b.created_at_unix
+                .cmp(&a.created_at_unix)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        Ok(mails)
+    }
+
+    fn mail_by_id(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>> {
+        let state = self.state.read().expect("repository poisoned");
+        Ok(state
+            .mails
+            .iter()
+            .find(|m| m.id == mail_id && m.recipient_character_id == character_id)
+            .cloned())
+    }
+
+    fn create_mail(&self, mut mail: MailRecord) -> anyhow::Result<MailRecord> {
+        let mut state = self.state.write().expect("repository poisoned");
+        let max_existing = state.mails.iter().map(|m| m.id).max().unwrap_or(0);
+        let next_id = state.next_mail_id.max(max_existing.saturating_add(1)).max(1);
+        mail.id = next_id;
+        state.next_mail_id = next_id.saturating_add(1);
+        state.mails.push(mail.clone());
+        self.persist(&state)?;
+        Ok(mail)
+    }
+
+    fn mark_mail_read(
+        &self,
+        character_id: u64,
+        mail_id: u64,
+    ) -> anyhow::Result<Option<MailRecord>> {
+        let mut state = self.state.write().expect("repository poisoned");
+        let mut found = None;
+        let mut dirty = false;
+        if let Some(mail) = state
+            .mails
+            .iter_mut()
+            .find(|m| m.id == mail_id && m.recipient_character_id == character_id)
+        {
+            if !mail.is_read {
+                mail.is_read = true;
+                dirty = true;
+            }
+            found = Some(mail.clone());
+        }
+        if dirty {
+            self.persist(&state)?;
+        }
+        Ok(found)
+    }
+
+    fn withdraw_mail_attachments(
+        &self,
+        character_id: u64,
+        mail_id: u64,
+    ) -> anyhow::Result<Option<MailRecord>> {
+        let mut state = self.state.write().expect("repository poisoned");
+        let Some(mail) = state
+            .mails
+            .iter_mut()
+            .find(|m| m.id == mail_id && m.recipient_character_id == character_id)
+        else {
+            return Ok(None);
+        };
+        if mail.has_withdrawn || (mail.bits == 0 && mail.items.is_empty()) {
+            return Ok(None);
+        }
+        let pre = mail.clone();
+        mail.has_withdrawn = true;
+        mail.bits = 0;
+        mail.items.clear();
+        self.persist(&state)?;
+        Ok(Some(pre))
+    }
+
+    fn delete_mails(
+        &self,
+        character_id: u64,
+        mail_ids: &[u64],
+    ) -> anyhow::Result<(Vec<u64>, Vec<u64>)> {
+        let mut state = self.state.write().expect("repository poisoned");
+        let mut removed = Vec::new();
+        let mut failed = Vec::new();
+        for &mail_id in mail_ids {
+            if let Some(pos) = state
+                .mails
+                .iter()
+                .position(|m| m.id == mail_id && m.recipient_character_id == character_id)
+            {
+                let rec = &state.mails[pos];
+                if !rec.has_withdrawn && (rec.bits > 0 || !rec.items.is_empty()) {
+                    failed.push(mail_id);
+                } else {
+                    state.mails.remove(pos);
+                    removed.push(mail_id);
+                }
+            } else {
+                failed.push(mail_id);
+            }
+        }
+        if !removed.is_empty() {
+            self.persist(&state)?;
+        }
+        Ok((removed, failed))
+    }
+
+    fn purge_expired_mails(&self, character_id: u64, now_unix: u32) -> anyhow::Result<Vec<u64>> {
+        let mut state = self.state.write().expect("repository poisoned");
+        let mut expired = Vec::new();
+        state.mails.retain(|m| {
+            let drop = m.recipient_character_id == character_id
+                && m.expires_at_unix > 0
+                && m.expires_at_unix <= now_unix;
+            if drop {
+                expired.push(m.id);
+            }
+            !drop
+        });
+        if !expired.is_empty() {
+            self.persist(&state)?;
+        }
+        Ok(expired)
+    }
+}
+
+impl GuildRepository for JsonRepository {
+    fn load_guilds(&self) -> anyhow::Result<Vec<GuildSnapshot>> {
+        let state = self.state.read().expect("repository poisoned");
+        let mut guilds: HashMap<u32, GuildSnapshot> = state.guilds.clone();
+        for character in state.characters_by_account.values().flatten() {
+            if let Some(guild) = &character.guild {
+                guilds.entry(guild.id).or_insert_with(|| guild.clone());
+            }
+        }
+        let mut sorted: Vec<GuildSnapshot> = guilds.into_values().collect();
+        sorted.sort_by_key(|g| g.id);
+        Ok(sorted)
+    }
+
+    fn save_guild(&self, guild: &GuildSnapshot) -> anyhow::Result<()> {
+        let mut state = self.state.write().expect("repository poisoned");
+        state.guilds.insert(guild.id, guild.clone());
+        let member_ids: std::collections::HashSet<u64> =
+            guild.members.iter().map(|m| m.character_id).collect();
+        for character in state.characters_by_account.values_mut().flatten() {
+            if member_ids.contains(&character.id) {
+                character.guild = Some(guild.clone());
+            } else if character.guild.as_ref().is_some_and(|g| g.id == guild.id) {
+                character.guild = None;
+            }
+        }
+        self.persist(&state)?;
+        Ok(())
+    }
+
+    fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()> {
+        let mut state = self.state.write().expect("repository poisoned");
+        state.guilds.remove(&guild_id);
+        for character in state.characters_by_account.values_mut().flatten() {
+            if character.guild.as_ref().is_some_and(|g| g.id == guild_id)
+                || member_ids.contains(&character.id)
+            {
+                character.guild = None;
+            }
+        }
+        self.persist(&state)?;
+        Ok(())
+    }
+}
+
 pub(crate) fn get_portal_definitions() -> Vec<PortalDefinition> {
-    // Demo portals constrained to map ids known by the current client smoke build.
     vec![
+        PortalDefinition {
+            id: 3004,
+            is_local: false,
+            destination_map_id: 105,
+            destination_x: 46_521,
+            destination_y: 3_374,
+        },
+        PortalDefinition {
+            id: 4001,
+            is_local: false,
+            destination_map_id: 105,
+            destination_x: 39_375,
+            destination_y: 30_935,
+        },
         PortalDefinition {
             id: 10001,
             is_local: false,
             destination_map_id: 102,
-            destination_x: 32615,
-            destination_y: 14930,
+            destination_x: 32_615,
+            destination_y: 14_930,
         },
         PortalDefinition {
             id: 10002,
             is_local: false,
             destination_map_id: 3,
-            destination_x: 18086,
-            destination_y: 18874,
+            destination_x: 18_086,
+            destination_y: 18_874,
         },
         PortalDefinition {
             id: 20001,
             is_local: false,
-            destination_map_id: DEFAULT_START_MAP_ID,
-            destination_x: DEFAULT_START_X,
-            destination_y: DEFAULT_START_Y,
+            destination_map_id: 1303,
+            destination_x: 68_321,
+            destination_y: 39_426,
         },
         PortalDefinition {
             id: 20002,
             is_local: false,
-            destination_map_id: DEFAULT_START_MAP_ID,
-            destination_x: DEFAULT_START_X,
-            destination_y: DEFAULT_START_Y,
+            destination_map_id: 1303,
+            destination_x: 68_321,
+            destination_y: 39_426,
         },
         PortalDefinition {
             id: 105001,
             is_local: false,
             destination_map_id: 3,
-            destination_x: 19981,
-            destination_y: 14501,
+            destination_x: 19_981,
+            destination_y: 14_501,
         },
         PortalDefinition {
             id: 105002,
             is_local: false,
             destination_map_id: 110,
-            destination_x: 8802,
-            destination_y: 20706,
+            destination_x: 8_802,
+            destination_y: 20_706,
         },
         PortalDefinition {
-            id: 3004,
+            id: 110001,
             is_local: false,
             destination_map_id: 105,
-            destination_x: 46521,
-            destination_y: 2649,
+            destination_x: 20_241,
+            destination_y: 35_120,
+        },
+        PortalDefinition {
+            id: 200002,
+            is_local: false,
+            destination_map_id: 105,
+            destination_x: 14_776,
+            destination_y: 9_719,
         },
     ]
 }
@@ -1369,6 +1611,7 @@ pub(crate) fn smoke_tamer_inventory() -> odmo_types::InventorySnapshot {
     items[0] = odmo_types::ItemRecord::new(5101, 1);
     items[1] = odmo_types::ItemRecord::new(90_101, 1);
     items[2] = odmo_types::ItemRecord::new(5102, 5);
+    items[3] = odmo_types::ItemRecord::new(4811, 5);
     items[4] = odmo_types::ItemRecord::new(5832, 1);
     let mut costume = odmo_types::ItemRecord::new(79_828, 1);
     // Pre-bind costume so equip choreography skips the client's bind-confirmation modal.
@@ -1561,6 +1804,14 @@ struct WorldSnapshot {
     union_combine_catalog: UnionCombineCatalog,
     random_box_rewards: Vec<RandomBoxReward>,
     resource_hash_hex: Option<String>,
+    #[serde(default)]
+    mails: Vec<MailRecord>,
+    #[serde(default)]
+    next_mail_id: u64,
+    #[serde(default)]
+    guilds: HashMap<u32, GuildSnapshot>,
+    #[serde(default)]
+    portals: Vec<PortalDefinition>,
 }
 
 impl WorldSnapshot {
@@ -1906,6 +2157,10 @@ impl WorldSnapshot {
                 },
             ],
             resource_hash_hex: Some("0123456789ABCDEF".to_string()),
+            mails: Vec::new(),
+            next_mail_id: 1,
+            guilds: HashMap::new(),
+            portals: get_portal_definitions(),
         }
     }
 }
@@ -2005,6 +2260,16 @@ fn normalize_legacy_snapshot(snapshot: &mut WorldSnapshot) -> bool {
         changed = true;
     }
 
+    let expected_portals = get_portal_definitions();
+    if snapshot.portals.is_empty()
+        || expected_portals
+            .iter()
+            .any(|p| snapshot.portals.iter().find(|s| s.id == p.id) != Some(p))
+    {
+        snapshot.portals = expected_portals;
+        changed = true;
+    }
+
     changed
 }
 
@@ -2057,6 +2322,53 @@ fn normalize_legacy_character(character: &mut CharacterSummary, fallback_model: 
 
     if character.partner_handler == 0 {
         character.partner_handler = character.id as u32 + 20_000;
+        changed = true;
+    }
+
+    if character.map_region.len() < 319 {
+        character.map_region.resize(319, 0);
+        changed = true;
+    }
+
+    if character.id <= 300 && character.available_channels.len() < 3 {
+        character.available_channels = vec![
+            ChannelAvailability {
+                channel: 0,
+                load: 1,
+            },
+            ChannelAvailability {
+                channel: 1,
+                load: 1,
+            },
+            ChannelAvailability {
+                channel: 2,
+                load: 1,
+            },
+        ];
+        changed = true;
+    }
+
+    if character.id <= 300 {
+        if character.partner_clone_level == 0 {
+            character.partner_clone_level = 1;
+            changed = true;
+        }
+        for partner in &mut character.partner_slots {
+            if partner.clone_level == 0 {
+                partner.clone_level = 1;
+                changed = true;
+            }
+        }
+    }
+
+    if character.id == 300
+        && character
+            .inventory
+            .items
+            .get(3)
+            .is_some_and(|item| item.item_id == 0)
+    {
+        character.inventory.items[3] = ItemRecord::new(4811, 5);
         changed = true;
     }
 
@@ -2116,4 +2428,50 @@ fn add_inventory_item(items: &mut Vec<ItemRecord>, size: u16, drop: &DropSummary
     let record = ItemRecord::new(drop.item_id, safe_amount);
     items.push(record);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_legacy_character_upgrades_demo_channels_below_three() {
+        for initial_count in 0..3 {
+            let mut demo = CharacterSummary {
+                id: 300,
+                available_channels: (0..initial_count)
+                    .map(|ch| ChannelAvailability {
+                        channel: ch as u8,
+                        load: 1,
+                    })
+                    .collect(),
+                ..CharacterSummary::default()
+            };
+
+            assert!(normalize_legacy_character(&mut demo, DEFAULT_TAMER_MODEL_ID));
+            assert_eq!(
+                demo.available_channels
+                    .iter()
+                    .map(|c| c.channel)
+                    .collect::<Vec<_>>(),
+                vec![0, 1, 2]
+            );
+        }
+
+        let mut custom = CharacterSummary {
+            id: 301,
+            general_handler: 10_301,
+            partner_handler: 20_301,
+            available_channels: vec![ChannelAvailability {
+                channel: 0,
+                load: 1,
+            }],
+            ..CharacterSummary::default()
+        };
+        assert!(!normalize_legacy_character(
+            &mut custom,
+            DEFAULT_TAMER_MODEL_ID
+        ));
+        assert_eq!(custom.available_channels.len(), 1);
+    }
 }
