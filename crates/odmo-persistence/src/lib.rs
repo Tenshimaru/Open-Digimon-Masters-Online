@@ -611,29 +611,35 @@ impl CharacterRepository for JsonRepository {
             if let Some(ch) = characters.iter_mut().find(|c| c.id == character_id) {
                 let current_slot = ch.partner_current_slot;
                 if current_slot == slot {
-                    updated_character = Some(ch.clone());
-                    break;
+                    return Ok(None);
                 }
 
-                if let Some(current_index) = ch
+                let Some(current_index) = ch
                     .partner_slots
                     .iter()
                     .position(|partner| partner.slot == current_slot)
-                {
-                    ch.partner_slots[current_index] = active_partner_snapshot(ch);
-                }
-
-                let Some(target_partner) = ch
-                    .partner_slots
-                    .iter()
-                    .find(|partner| partner.slot == slot)
-                    .cloned()
                 else {
                     return Ok(None);
                 };
 
-                apply_partner_snapshot(ch, &target_partner);
-                ch.partner_current_slot = slot;
+                let Some(target_index) = ch
+                    .partner_slots
+                    .iter()
+                    .position(|partner| partner.slot == slot)
+                else {
+                    return Ok(None);
+                };
+
+                let mut previous_active = active_partner_snapshot(ch);
+                previous_active.slot = slot;
+
+                let mut next_active = ch.partner_slots[target_index].clone();
+                next_active.slot = current_slot;
+
+                ch.partner_slots[current_index] = next_active.clone();
+                ch.partner_slots[target_index] = previous_active;
+                apply_partner_snapshot(ch, &next_active);
+                ch.partner_current_slot = current_slot;
                 updated_character = Some(ch.clone());
                 break;
             }
@@ -1369,6 +1375,11 @@ pub(crate) fn smoke_tamer_inventory() -> odmo_types::InventorySnapshot {
     costume.record[8] = 1;
     items[5] = costume;
     items[6] = odmo_types::ItemRecord::new(5101, 9);
+    items[12] = odmo_types::ItemRecord::new(7001, 2);
+    items[13] = odmo_types::ItemRecord::new(8101, 20);
+    items[14] = odmo_types::ItemRecord::new(41_001, 1);
+    items[15] = odmo_types::ItemRecord::new(41_001, 1);
+    items[16] = odmo_types::ItemRecord::new(5061, 2);
     odmo_types::InventorySnapshot {
         bits: 500_000,
         size: 30,
@@ -1378,11 +1389,69 @@ pub(crate) fn smoke_tamer_inventory() -> odmo_types::InventorySnapshot {
 
 pub(crate) fn smoke_tamer_quest_progress() -> odmo_types::QuestProgressSnapshot {
     let mut progress = odmo_types::QuestProgressSnapshot::default();
-    for quest_id in [4020i32, 4021, 4022, 4023] {
+    for quest_id in [4020i32, 4021, 4022, 4023, 361] {
         let bit_index = (quest_id - 1) as usize;
         progress.completed_data[bit_index / 32] |= 1i32 << (bit_index % 32);
     }
     progress
+}
+
+fn evo_unit(evolution_type: i32, unlocked: u8, with_starter_skills: bool) -> odmo_types::PartnerEvolutionSnapshot {
+    odmo_types::PartnerEvolutionSnapshot {
+        evolution_type,
+        unlocked,
+        skill_points: if with_starter_skills { 5 } else { 0 },
+        skill_levels: if with_starter_skills {
+            vec![1, 1, 1, 0, 0, 0, 0]
+        } else {
+            vec![0; 7]
+        },
+        max_skill_levels: if with_starter_skills {
+            vec![15, 15, 15, 0, 0, 0, 0]
+        } else {
+            vec![0; 7]
+        },
+        ..odmo_types::PartnerEvolutionSnapshot::default()
+    }
+}
+
+pub(crate) fn smoke_tamer_partner_slots() -> Vec<PartnerSlotSnapshot> {
+    vec![
+        PartnerSlotSnapshot {
+            slot: 1,
+            digimon_type: DEFAULT_PARTNER_MODEL_ID,
+            model: DEFAULT_PARTNER_MODEL_ID,
+            level: 11,
+            name: "Agumon".to_string(),
+            evolutions: vec![
+                evo_unit(31_001, 1, true),
+                evo_unit(41_004, 1, true),
+                evo_unit(51_007, 0, false),
+                evo_unit(61_011, 0, false),
+                evo_unit(41_046, 0, false),
+                evo_unit(51_047, 0, false),
+                evo_unit(61_042, 0, false),
+                evo_unit(51_024, 0, false),
+                evo_unit(71_015, 0, false),
+            ],
+            ..PartnerSlotSnapshot::default()
+        },
+        PartnerSlotSnapshot {
+            slot: 2,
+            digimon_type: DEFAULT_GM_PARTNER_MODEL_ID,
+            model: DEFAULT_GM_PARTNER_MODEL_ID,
+            level: 11,
+            name: "Gabumon".to_string(),
+            evolutions: vec![
+                evo_unit(31_002, 1, true),
+                evo_unit(41_005, 1, true),
+                evo_unit(51_009, 0, false),
+                evo_unit(61_013, 0, false),
+                evo_unit(31_041, 0, false),
+            ],
+            ..PartnerSlotSnapshot::default()
+        },
+    ]
 }
 
 fn shop_item(item_id: i32, buy_price: i32, sell_price: i32) -> NpcShopItem {
@@ -1650,14 +1719,9 @@ impl WorldSnapshot {
                         name: "SmokeTamer".to_string(),
                         partner_current_slot: 1,
                         partner_current_type: DEFAULT_PARTNER_MODEL_ID,
+                        partner_level: 11,
                         partner_name: "Agumon".to_string(),
-                        partner_slots: vec![PartnerSlotSnapshot {
-                            slot: 1,
-                            digimon_type: DEFAULT_PARTNER_MODEL_ID,
-                            model: DEFAULT_PARTNER_MODEL_ID,
-                            name: "Agumon".to_string(),
-                            ..PartnerSlotSnapshot::default()
-                        }],
+                        partner_slots: smoke_tamer_partner_slots(),
                         general_handler: 13_000,
                         partner_handler: 23_000,
                         model: DEFAULT_TAMER_MODEL_ID,
@@ -1686,8 +1750,8 @@ impl WorldSnapshot {
                         y: DEFAULT_START_Y + 125,
                         previous_x: DEFAULT_START_X + 205,
                         previous_y: DEFAULT_START_Y + 105,
-                        current_hp: 300,
-                        max_hp: 300,
+                        current_hp: 3_000,
+                        max_hp: 3_000,
                         ..MobSummary::default()
                     },
                     MobSummary {

@@ -246,24 +246,12 @@ impl PgRepository {
 
         // Smoke account character (account 4 = "ODMO"), bound to Agumon so the
         // native auto-login + direct-character-select smoke gate passes.
-        let smoke_partner_slots = serde_json::json!([
-            {
-                "slot": 1, "digimon_type": DEFAULT_PARTNER_MODEL_ID, "model": DEFAULT_PARTNER_MODEL_ID,
-                "level": 1, "name": "Agumon", "size": 12000, "hatch_grade": 3,
-                "hp": 1000, "ds": 1000, "current_hp": 1000, "current_ds": 1000,
-                "de": 100, "at": 100, "fs": 100, "ev": 0, "cc": 0, "ms": 250, "as_value": 1000,
-                "ht": 0, "ar": 0, "bl": 0, "clone_level": 0,
-                "clone_at_value": 0, "clone_bl_value": 0, "clone_ct_value": 0, "clone_ev_value": 0, "clone_hp_value": 0,
-                "clone_at_level": 0, "clone_bl_level": 0, "clone_ct_level": 0, "clone_ev_level": 0, "clone_hp_level": 0,
-                "active_buffs": []
-            }
-        ]);
-
+        let smoke_partner_slots = serde_json::to_value(crate::smoke_tamer_partner_slots())?;
         let smoke_inv = serde_json::to_value(crate::smoke_tamer_inventory())?;
         let smoke_quests = serde_json::to_value(crate::smoke_tamer_quest_progress())?;
 
         sqlx::query(
-            "INSERT INTO characters (id, account_id, slot, name, model, level, current_x, current_y, current_map_id, partner_current_x, partner_current_y, partner_current_slot, general_handler, partner_handler, partner_name, partner_model, bits, inventory, warehouse, extra_inventory, account_warehouse, seal_list, available_channels, partner_slots, encyclopedia, deck_buff_id, quest_progress) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)",
+            "INSERT INTO characters (id, account_id, slot, name, model, level, current_x, current_y, current_map_id, partner_current_x, partner_current_y, partner_current_slot, general_handler, partner_handler, partner_name, partner_model, partner_level, bits, inventory, warehouse, extra_inventory, account_warehouse, seal_list, available_channels, partner_slots, encyclopedia, deck_buff_id, quest_progress) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)",
         )
         .bind(300i64)
         .bind(4i64)
@@ -281,6 +269,7 @@ impl PgRepository {
         .bind(23000i32)
         .bind("Agumon")
         .bind(DEFAULT_PARTNER_MODEL_ID)
+        .bind(11i16)
         .bind(500_000i64)
         .bind(&smoke_inv)
         .bind(&default_warehouse)
@@ -314,8 +303,8 @@ impl PgRepository {
         .bind(DEFAULT_START_Y + 125)
         .bind(DEFAULT_START_X + 205)
         .bind(DEFAULT_START_Y + 105)
-        .bind(300i32)
-        .bind(300i32)
+        .bind(3000i32)
+        .bind(3000i32)
         .execute(&self.pool)
         .await?;
 

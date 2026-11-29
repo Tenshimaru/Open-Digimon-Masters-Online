@@ -20,8 +20,8 @@ use odmo_protocol::{
     CashTradeTimeoutPacket, ChangeLimitedAttributePacket, ChangeTamerModelPacket,
     CountedWordNoticePacket, DailyCheckEventInfoPacket, DailyCheckEventInfoRow,
     DailyCheckEventItemResultPacket, DetailStatPair, DigiSummonPurchaseResponsePacket,
-    DigiSummonSyncResponsePacket, DigimonEvolutionFailPacket, DigimonEvolutionSuccessPacket,
-    DigimonSkillLevelUpPacket, DigimonToSpiritResultPacket,
+    DigiSummonSyncResponsePacket, DigimonArchiveListPacket, DigimonEvolutionFailPacket,
+    DigimonEvolutionSuccessPacket, DigimonSkillLevelUpPacket, DigimonToSpiritResultPacket,
     DigimonWalkPacket, DungeonArenaNextStagePacket, EncyclopediaDeckBuffUsePacket,
     EncyclopediaLoadPacket, EncyclopediaReceiveRewardItemPacket, ExtraInventorySortPacket,
     GameBattleOffPacket, GameBattleOnPacket, GameConnectionPacket, GameHpRatePacket,
@@ -2459,16 +2459,19 @@ impl GameApplication {
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
                 let old_partner_type = character.partner_current_type;
+                let Some(roster_slot) = odmo_types::wire_tactics_slot_to_roster_slot(
+                    character.partner_current_slot,
+                    slot,
+                ) else {
+                    return Ok(vec![PartnerSwitchFailurePacket.encode()]);
+                };
                 let Some(updated_character) = self
                     .repository
-                    .switch_partner(character_id, slot)
+                    .switch_partner(character_id, roster_slot)
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                 else {
                     return Ok(vec![PartnerSwitchFailurePacket.encode()]);
                 };
-                if updated_character.partner_current_slot == character.partner_current_slot {
-                    return Ok(vec![PartnerSwitchFailurePacket.encode()]);
-                }
 
                 let active_partner = updated_character
                     .partner_slots
@@ -7827,13 +7830,55 @@ impl GameApplication {
         };
 
         let hatch_level = character.hatch_state.increase_level.clamp(1, 5) as u8;
+        let digimon_type = match character.hatch_state.egg_item_id {
+            7001 => 31_049,
+            _ => odmo_types::DEFAULT_PARTNER_MODEL_ID,
+        };
+        let evolutions = self
+            .repository
+            .evolution_assets()
+            .ok()
+            .and_then(|assets| assets.into_iter().find(|asset| asset.base_type == digimon_type))
+            .map(|asset| {
+                asset
+                    .lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, line)| {
+                        let base_unlocked = idx == 0
+                            || (line.enabled != 0
+                                && line.unlock_level <= 1
+                                && line.unlock_quest_id == 0
+                                && line.unlock_item_section == 0
+                                && line.open_qualification == 0);
+                        odmo_types::PartnerEvolutionSnapshot {
+                            evolution_type: line.type_id,
+                            unlocked: u8::from(base_unlocked),
+                            skill_points: if idx == 0 { 5 } else { 0 },
+                            skill_levels: if idx == 0 {
+                                vec![1, 1, 1, 0, 0, 0, 0]
+                            } else {
+                                vec![0; 7]
+                            },
+                            max_skill_levels: if idx == 0 {
+                                vec![15, 15, 15, 0, 0, 0, 0]
+                            } else {
+                                vec![0; 7]
+                            },
+                            ..odmo_types::PartnerEvolutionSnapshot::default()
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let new_partner = odmo_types::PartnerSlotSnapshot {
             slot,
-            digimon_type: odmo_types::DEFAULT_PARTNER_MODEL_ID,
-            model: odmo_types::DEFAULT_PARTNER_MODEL_ID,
+            digimon_type,
+            model: digimon_type,
             level: 1,
             name: name.clone(),
             hatch_grade: hatch_level,
+            evolutions,
             ..odmo_types::PartnerSlotSnapshot::default()
         };
         partner_slots.push(new_partner.clone());
@@ -7852,11 +7897,14 @@ impl GameApplication {
             .update_partner_roster(character_id, character.partner_current_slot, partner_slots)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
+        let wire_slot =
+            odmo_types::roster_slot_to_wire_tactics_slot(character.partner_current_slot, slot)
+                .unwrap_or(slot);
         let mut writer =
             odmo_protocol::writer::PacketWriter::new(odmo_protocol::opcode::game::HATCH_FINISH);
-        writer.write_u32(slot as u32);
+        writer.write_u32(u32::from(wire_slot));
+        writer.write_u32(0);
         writer.write_i32(new_partner.digimon_type);
-        writer.write_u32(1);
         writer.write_modern_utf8_string(&new_partner.name);
         writer.write_i16(new_partner.size);
         writer.write_i64(0);
@@ -7890,18 +7938,7 @@ impl GameApplication {
         let evo_cnt = new_partner.evolutions.len().min(18);
         writer.write_u8(evo_cnt as u8);
         for evo in new_partner.evolutions.iter().take(evo_cnt) {
-            writer.write_i32(evo.evolution_type);
-            writer.write_u8(evo.unlocked);
-            writer.write_u8(evo.skill_points);
-            writer.write_u8(0);
-            writer.write_u8(0);
-            for &lv in &evo.skill_levels {
-                writer.write_u8(lv);
-            }
-            for &max_lv in &evo.max_skill_levels {
-                writer.write_u8(max_lv);
-            }
-            writer.write_bytes(&[0u8; 10]);
+            writer.write_bytes(&odmo_protocol::encode_evo_unit_28(evo));
         }
         writer.write_u16(new_partner.clone_level);
         writer.write_bytes(&[0u8; 14]);
@@ -7992,43 +8029,79 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        // Slot1 is the source (digivice slot if positive, archive slot if negative).
-        // Slot2 is the destination. We perform a simple move between roster and archive
-        // by serializing the partner snapshot.
+        fn resolve_archive_move_slots(slot1: i32, slot2: i32) -> Option<(u8, u8, i32, i32)> {
+            if (1..=6).contains(&slot1) && slot2 >= 1000 {
+                let archive = (slot2 - 1000).clamp(0, i32::from(u8::MAX)) as u8;
+                Some((slot1 as u8, archive, slot1, slot2))
+            } else if slot1 >= 1000 && (1..=6).contains(&slot2) {
+                let archive = (slot1 - 1000).clamp(0, i32::from(u8::MAX)) as u8;
+                Some((slot2 as u8, archive, slot2, slot1))
+            } else if (1..=6).contains(&slot1) && slot2 < 0 {
+                let archive = (-slot2).clamp(0, i32::from(u8::MAX)) as u8;
+                Some((slot1 as u8, archive, slot1, slot2))
+            } else if slot1 < 0 && (1..=6).contains(&slot2) {
+                let archive = (-slot1).clamp(0, i32::from(u8::MAX)) as u8;
+                Some((slot2 as u8, archive, slot1, slot2))
+            } else {
+                None
+            }
+        }
+
         let mut archive = character.digimon_archive.clone();
         let mut roster = character.partner_slots.clone();
-
-        // Source roster -> archive
-        if slot1 > 0 && slot2 < 0 {
-            let src_slot = slot1 as u8;
-            let dst_archive = (-slot2) as u8;
-            if let Some(pos) = roster.iter().position(|p| p.slot == src_slot) {
-                let partner = roster.remove(pos);
-                archive.push(odmo_types::DigimonArchiveEntry {
-                    archive_slot: dst_archive,
-                    partner,
-                });
+        let (out_slot1, out_slot2) = match resolve_archive_move_slots(slot1, slot2) {
+            Some((tactics_wire, archive_slot, out1, out2)) => {
+                if let Some(roster_slot) = odmo_types::wire_tactics_slot_to_roster_slot(
+                    character.partner_current_slot,
+                    tactics_wire,
+                ) {
+                    let roster_pos = roster.iter().position(|p| p.slot == roster_slot);
+                    let archive_pos = archive.iter().position(|e| e.archive_slot == archive_slot);
+                    match (roster_pos, archive_pos) {
+                        (Some(r_idx), Some(a_idx)) => {
+                            let out_partner = roster.remove(r_idx);
+                            let mut in_entry = archive.remove(a_idx);
+                            in_entry.partner.slot = roster_slot;
+                            roster.push(in_entry.partner);
+                            archive.push(odmo_types::DigimonArchiveEntry {
+                                archive_slot,
+                                partner: out_partner,
+                            });
+                        }
+                        (Some(r_idx), None) => {
+                            let partner = roster.remove(r_idx);
+                            archive.push(odmo_types::DigimonArchiveEntry {
+                                archive_slot,
+                                partner,
+                            });
+                        }
+                        (None, Some(a_idx)) => {
+                            let mut entry = archive.remove(a_idx);
+                            entry.partner.slot = roster_slot;
+                            roster.push(entry.partner);
+                        }
+                        (None, None) => {}
+                    }
+                }
+                (out1, out2)
             }
-        }
-        // Source archive -> roster
-        else if slot1 < 0 && slot2 > 0 {
-            let src_archive = (-slot1) as u8;
-            let dst_slot = slot2 as u8;
-            if let Some(pos) = archive.iter().position(|e| e.archive_slot == src_archive) {
-                let mut entry = archive.remove(pos);
-                entry.partner.slot = dst_slot;
-                roster.push(entry.partner);
-            }
-        }
+            None => (slot1, slot2),
+        };
 
         self.repository
             .update_digimon_archive(character_id, archive)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        self.repository
+            .update_partner_roster(character_id, character.partner_current_slot, roster)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-        // Persist the updated roster only if changed; partner_slots persistence is
-        // covered by the JSON helper via `update_partner_type` callbacks elsewhere.
-        let _ = roster;
-        Ok(Vec::new())
+        let mut writer = odmo_protocol::writer::PacketWriter::new(
+            odmo_protocol::opcode::game::DIGIMON_ARCHIVE_MOVE,
+        );
+        writer.write_i32(out_slot1);
+        writer.write_i32(out_slot2);
+        writer.write_u32(0);
+        Ok(vec![writer.finalize()])
     }
 
     fn handle_digimon_archive_list(
@@ -8042,20 +8115,13 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        // Emit a custom payload mirroring the legacy DigimonArchiveLoadPacket which
-        // is not yet defined in the Rust protocol crate. We write a minimal envelope
-        // with count + per-entry partner type/level/name.
-        let mut writer = odmo_protocol::writer::PacketWriter::new(
-            odmo_protocol::opcode::game::DIGIMON_ARCHIVE_LIST,
-        );
-        writer.write_u16(character.digimon_archive.len().min(u16::MAX as usize) as u16);
-        for entry in &character.digimon_archive {
-            writer.write_u8(entry.archive_slot);
-            writer.write_i32(entry.partner.digimon_type);
-            writer.write_u8(entry.partner.level);
-            writer.write_string(&entry.partner.name);
-        }
-        Ok(vec![writer.finalize()])
+        Ok(vec![
+            DigimonArchiveListPacket {
+                archive_slots: character.archive_slots,
+                entries: character.digimon_archive,
+            }
+            .encode(),
+        ])
     }
 
     fn handle_digimon_archive_swap(
@@ -8091,7 +8157,13 @@ impl GameApplication {
         self.repository
             .update_digimon_archive(character_id, archive)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        Ok(Vec::new())
+
+        let mut writer = odmo_protocol::writer::PacketWriter::new(
+            odmo_protocol::opcode::game::DIGIMON_ARCHIVE_SWAP,
+        );
+        writer.write_u32(u32::from(src_arr));
+        writer.write_u32(u32::from(dst_arr));
+        Ok(vec![writer.finalize()])
     }
 
     // ----- Ride mode + partner rename ------------------------------------------------
@@ -8473,9 +8545,9 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
+        let original_inventory = character.inventory.clone();
         let mut consumed_items = Vec::new();
         if !requested_items.is_empty() {
-            let original_inventory = character.inventory.clone();
             for requested in requested_items {
                 if requested.item_id == 0 || requested.item_count == 0 {
                     character.inventory = original_inventory;
@@ -8510,6 +8582,21 @@ impl GameApplication {
             }
         }
 
+        let updated_rows: Vec<(u16, odmo_types::ItemRecord)> = character
+            .inventory
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, after)| {
+                let before = original_inventory.items.get(idx)?;
+                if before != after {
+                    Some((idx as u16, after.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
         character.partner_slots[active_slot_index].evolutions[evo_index].unlocked |= 0x01;
         self.repository
             .update_inventory(character_id, character.inventory.clone())
@@ -8524,7 +8611,10 @@ impl GameApplication {
 
         let mut writer =
             odmo_protocol::writer::PacketWriter::new(odmo_protocol::opcode::game::EVOLUTION_UNLOCK);
-        writer.write_u16(0);
+        writer.write_u16(updated_rows.len().min(u16::MAX as usize) as u16);
+        for (slot_idx, record) in &updated_rows {
+            SerializedItemRow::from_item_record(*slot_idx, record).encode_into(&mut writer);
+        }
         writer.write_i32(evolution_index);
         writer.write_u32(1);
         Ok(vec![
@@ -13259,18 +13349,70 @@ mod tests {
             let Some(character) = characters.get_mut(&character_id) else {
                 return Ok(None);
             };
-            let Some(target) = character
+            let current_slot = character.partner_current_slot;
+            if current_slot == slot {
+                return Ok(None);
+            }
+            let Some(current_idx) = character
                 .partner_slots
                 .iter()
-                .find(|partner| partner.slot == slot)
-                .cloned()
+                .position(|partner| partner.slot == current_slot)
             else {
                 return Ok(None);
             };
-            if character.partner_current_slot == slot {
-                return Ok(Some(character.clone()));
-            }
-            character.partner_current_slot = slot;
+            let Some(target_idx) = character
+                .partner_slots
+                .iter()
+                .position(|partner| partner.slot == slot)
+            else {
+                return Ok(None);
+            };
+
+            let mut previous = odmo_types::PartnerSlotSnapshot {
+                slot,
+                digimon_type: character.partner_current_type,
+                model: character.partner_model,
+                level: character.partner_level,
+                name: character.partner_name.clone(),
+                size: character.partner_size,
+                hatch_grade: character.partner_hatch_grade,
+                hp: character.partner_hp,
+                ds: character.partner_ds,
+                current_hp: character.partner_current_hp,
+                current_ds: character.partner_current_ds,
+                de: character.partner_de,
+                at: character.partner_at,
+                fs: character.partner_fs,
+                ev: character.partner_ev,
+                cc: character.partner_cc,
+                ms: character.partner_ms,
+                as_value: character.partner_as,
+                ht: character.partner_ht,
+                ar: character.partner_ar,
+                bl: character.partner_bl,
+                clone_level: character.partner_clone_level,
+                clone_at_value: character.partner_clone_at_value,
+                clone_bl_value: character.partner_clone_bl_value,
+                clone_ct_value: character.partner_clone_ct_value,
+                clone_ev_value: character.partner_clone_ev_value,
+                clone_hp_value: character.partner_clone_hp_value,
+                clone_at_level: character.partner_clone_at_level,
+                clone_bl_level: character.partner_clone_bl_level,
+                clone_ct_level: character.partner_clone_ct_level,
+                clone_ev_level: character.partner_clone_ev_level,
+                clone_hp_level: character.partner_clone_hp_level,
+                active_buffs: character.partner_active_buffs.clone(),
+                evolutions: character.partner_slots[current_idx].evolutions.clone(),
+                ..character.partner_slots[current_idx].clone()
+            };
+            previous.slot = slot;
+
+            let mut target = character.partner_slots[target_idx].clone();
+            target.slot = current_slot;
+
+            character.partner_slots[current_idx] = target.clone();
+            character.partner_slots[target_idx] = previous;
+            character.partner_current_slot = current_slot;
             character.partner_current_type = target.digimon_type;
             character.partner_model = target.model;
             character.partner_name = target.name;
@@ -13507,6 +13649,43 @@ mod tests {
             let mut guard = self.characters.write().expect("repo poisoned");
             if let Some(character) = guard.get_mut(&character_id) {
                 character.partner_memory_skills = skills;
+            }
+            Ok(())
+        }
+        fn update_digimon_archive(
+            &self,
+            character_id: u64,
+            archive: Vec<odmo_types::DigimonArchiveEntry>,
+        ) -> anyhow::Result<()> {
+            let mut guard = self.characters.write().expect("repo poisoned");
+            if let Some(character) = guard.get_mut(&character_id) {
+                character.digimon_archive = archive;
+            }
+            Ok(())
+        }
+        fn update_hatch_state(
+            &self,
+            character_id: u64,
+            state: odmo_types::HatchState,
+        ) -> anyhow::Result<()> {
+            let mut guard = self.characters.write().expect("repo poisoned");
+            if let Some(character) = guard.get_mut(&character_id) {
+                character.hatch_state = state;
+            }
+            Ok(())
+        }
+        fn update_partner_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
+            let mut guard = self.characters.write().expect("repo poisoned");
+            if let Some(character) = guard.get_mut(&character_id) {
+                character.partner_name = new_name.to_string();
+                let active_slot = character.partner_current_slot;
+                if let Some(slot) = character
+                    .partner_slots
+                    .iter_mut()
+                    .find(|p| p.slot == active_slot)
+                {
+                    slot.name = new_name.to_string();
+                }
             }
             Ok(())
         }
@@ -15518,7 +15697,7 @@ mod tests {
         let mut leader_session = GameSession::new(1);
         leader_session.character_id = Some(100);
         let responses = app
-            .handle_request(&mut leader_session, GameRequest::PartnerSwitch { slot: 2 })
+            .handle_request(&mut leader_session, GameRequest::PartnerSwitch { slot: 1 })
             .expect("partner switch should succeed");
 
         assert!(
@@ -18585,6 +18764,217 @@ mod tests {
             )
             .unwrap()
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn partner_switch_toggles_slot_symmetrically_with_22_byte_header() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let broadcast = Arc::new(RecordingBroadcast::with_online([100]));
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("partner-switch-symmetric"),
+            },
+            repo.clone(),
+        )
+        .with_broadcast(broadcast.clone());
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+
+        let first = app
+            .handle_request(&mut session, GameRequest::PartnerSwitch { slot: 1 })
+            .expect("first switch");
+        assert_eq!(
+            PacketReader::from_frame(&first[0]).expect("status").packet_type,
+            odmo_protocol::opcode::game::UPDATE_STATUS
+        );
+        let packets = broadcast.packets_for(100);
+        let first_raw = PacketReader::from_frame(&packets[0]).expect("1041 frame");
+        assert_eq!(
+            first_raw.packet_type,
+            odmo_protocol::opcode::game::PARTNER_SWITCH_RESPONSE
+        );
+        let mut reader = PacketReader::new(first_raw.payload.clone());
+        let _handle = reader.read_u32().expect("handle");
+        assert_eq!(reader.read_i32().expect("prev"), 31_001);
+        assert_eq!(reader.read_u8().expect("slot"), 1);
+        let switched_type = reader.read_i32().expect("new_type");
+        assert_eq!(switched_type, 31_002);
+        let _lv = reader.read_u8().expect("lv");
+        let name = reader.read_modern_utf8_string().expect("name");
+        let after_name = 16 + name.len();
+        let buff_cnt = u16::from_le_bytes([
+            first_raw.payload[after_name + 22],
+            first_raw.payload[after_name + 23],
+        ]);
+        assert_eq!(
+            first_raw.payload.len(),
+            after_name + 24 + usize::from(buff_cnt) * 12 + 144
+        );
+
+        let _second = app
+            .handle_request(&mut session, GameRequest::PartnerSwitch { slot: 1 })
+            .expect("second switch back");
+        let packets2 = broadcast.packets_for(100);
+        let second_switch_frame = packets2
+            .iter()
+            .skip(1)
+            .find(|frame| {
+                PacketReader::from_frame(frame)
+                    .map(|p| p.packet_type == odmo_protocol::opcode::game::PARTNER_SWITCH_RESPONSE)
+                    .unwrap_or(false)
+            })
+            .expect("second 1041 broadcast");
+        let second_raw = PacketReader::from_frame(second_switch_frame).expect("frame");
+        let mut reader2 = PacketReader::new(second_raw.payload);
+        let _ = reader2.read_u32().expect("handle");
+        assert_eq!(reader2.read_i32().expect("prev"), 31_002);
+        assert_eq!(reader2.read_u8().expect("slot"), 1);
+        assert_eq!(reader2.read_i32().expect("restored_type"), 31_001);
+    }
+
+    #[test]
+    fn hatch_finish_emits_28_byte_evounits_and_maps_egg_species() {
+        let mut repo = InMemoryCharacterRepository::demo();
+        repo.evolution_assets.push(odmo_types::EvolutionAsset {
+            base_type: 31_049,
+            lines: vec![
+                odmo_types::EvolutionLineAsset {
+                    type_id: 31_049,
+                    enabled: 1,
+                    unlock_level: 1,
+                    ..odmo_types::EvolutionLineAsset::default()
+                },
+                odmo_types::EvolutionLineAsset {
+                    type_id: 41_058,
+                    enabled: 1,
+                    unlock_level: 11,
+                    ..odmo_types::EvolutionLineAsset::default()
+                },
+            ],
+        });
+        let mut inv = repo.character_by_id(100).unwrap().unwrap().inventory;
+        if inv.items.len() < 15 {
+            inv.items.resize(15, ItemRecord::default());
+        }
+        inv.items[12] = ItemRecord::new(7001, 1);
+        repo.update_inventory(100, inv).unwrap();
+        let repo = Arc::new(repo);
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("hatch-finish-28b"),
+            },
+            repo.clone(),
+        );
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+
+        app.handle_request(
+            &mut session,
+            GameRequest::HatchInsertEgg {
+                vip: 0,
+                inven_slot: 12,
+                npc_idx: 91_203,
+            },
+        )
+        .expect("insert egg");
+        app.handle_request(
+            &mut session,
+            GameRequest::HatchIncrease {
+                vip: 0,
+                npc_idx: 91_203,
+                data_level: 1,
+            },
+        )
+        .expect("increase");
+        let frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::HatchFinish {
+                    flag: 1,
+                    portable_pos: 0,
+                    name: "Mercenary".to_string(),
+                    npc_idx: 91_203,
+                },
+            )
+            .expect("hatch finish");
+        let raw = PacketReader::from_frame(&frames[0]).expect("frame");
+        assert_eq!(raw.packet_type, odmo_protocol::opcode::game::HATCH_FINISH);
+        let mut reader = PacketReader::new(raw.payload);
+        // Active=1, Backup=2 -> new slot 3 encodes as Tactics wire slot 2.
+        assert_eq!(reader.read_u32().expect("slot"), 2);
+        assert_eq!(reader.read_u32().expect("uid"), 0);
+        assert_eq!(reader.read_i32().expect("species"), 31_049);
+        assert_eq!(reader.read_modern_utf8_string().expect("name"), "Mercenary");
+        let _scale = reader.read_i16().expect("scale");
+        let _exp = reader.read_u64().expect("exp");
+        let _tr = reader.read_u64().expect("tr");
+        let _lv = reader.read_u16().expect("lv");
+        let _stats = reader.read_bytes(144).expect("stats");
+        assert_eq!(reader.read_u8().expect("grade"), 1);
+        assert_eq!(reader.read_i32().expect("model"), 31_049);
+        let evo_cnt = reader.read_u8().expect("evo_cnt");
+        assert_eq!(evo_cnt, 2);
+        let _evos = reader.read_bytes(usize::from(evo_cnt) * 28).expect("28B units");
+        let _clone = reader.read_u16().expect("clone");
+        let _e1 = reader.read_bytes(14).expect("ench1");
+        let _e2 = reader.read_bytes(14).expect("ench2");
+        assert_eq!(reader.remaining_len(), 0);
+    }
+
+    #[test]
+    fn digimon_archive_move_and_list_emit_protocol_frames() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("archive-move-list"),
+            },
+            repo.clone(),
+        );
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+
+        let moved = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigimonArchiveMove {
+                    vip: 0,
+                    slot1: 1,
+                    slot2: 1000,
+                    npc_type: 91_204,
+                },
+            )
+            .expect("archive move");
+        let move_raw = PacketReader::from_frame(&moved[0]).expect("frame");
+        assert_eq!(
+            move_raw.packet_type,
+            odmo_protocol::opcode::game::DIGIMON_ARCHIVE_MOVE
+        );
+        assert_eq!(move_raw.payload.len(), 12);
+        let after_move = repo.character_by_id(100).unwrap().unwrap();
+        assert_eq!(after_move.partner_slots.len(), 1);
+        assert_eq!(after_move.digimon_archive.len(), 1);
+        assert_eq!(after_move.digimon_archive[0].archive_slot, 0);
+        assert_eq!(after_move.digimon_archive[0].partner.digimon_type, 31_002);
+
+        let listed = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigimonArchiveList {
+                    vip: 0,
+                    inven_idx: 0,
+                    npc_type: 91_204,
+                },
+            )
+            .expect("archive list");
+        let list_raw = PacketReader::from_frame(&listed[0]).expect("frame");
+        assert_eq!(
+            list_raw.packet_type,
+            odmo_protocol::opcode::game::DIGIMON_ARCHIVE_LIST
+        );
+        assert_eq!(
+            &list_raw.payload[list_raw.payload.len() - 4..],
+            &odmo_protocol::game::DIGIMON_ARCHIVE_END_SENTINEL.to_le_bytes()
         );
     }
 }

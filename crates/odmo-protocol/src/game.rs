@@ -917,6 +917,116 @@ impl GameConnectionPacket {
     }
 }
 
+/// Encode a single 28-byte evolution unit entry matching the client wire contract.
+pub fn encode_evo_unit_28(evo: &odmo_types::PartnerEvolutionSnapshot) -> [u8; 28] {
+    let mut bytes = [0u8; 28];
+    let packed_exp = evo.skill_experience.max(0) as u32 & 0x03FF_FFFF;
+    let packed_flags =
+        (u32::from(evo.unlocked) & 0x0F) | ((u32::from(evo.skill_mastery) & 0xFF) << 4);
+    bytes[0..4].copy_from_slice(&packed_exp.to_le_bytes());
+    bytes[4..8].copy_from_slice(&packed_flags.to_le_bytes());
+    bytes[8] = evo.skill_points;
+    let skill_len = evo.skill_levels.len().min(7);
+    bytes[9..9 + skill_len].copy_from_slice(&evo.skill_levels[..skill_len]);
+    let max_len = evo.max_skill_levels.len().min(7);
+    bytes[16..16 + max_len].copy_from_slice(&evo.max_skill_levels[..max_len]);
+    bytes
+}
+
+fn write_partner_stats_144(writer: &mut PacketWriter, partner: &odmo_types::PartnerSlotSnapshot) {
+    let stats: [i32; 18] = [
+        partner.hp,
+        partner.ds,
+        partner.de,
+        partner.at,
+        partner.current_hp,
+        partner.current_ds,
+        partner.fs,
+        0,
+        partner.ev,
+        partner.cc,
+        partner.ms,
+        partner.as_value,
+        0,
+        partner.ht,
+        0,
+        0,
+        partner.ar,
+        partner.bl,
+    ];
+    for stat in stats {
+        writer.write_u64(stat.max(0) as u64);
+    }
+}
+
+fn write_partner_enchant_arrays(
+    writer: &mut PacketWriter,
+    at_val: u16,
+    bl_val: u16,
+    ct_val: u16,
+    ev_val: u16,
+    hp_val: u16,
+    at_lv: u16,
+    bl_lv: u16,
+    ct_lv: u16,
+    ev_lv: u16,
+    hp_lv: u16,
+) {
+    for val in [at_val, bl_val, ct_val, ev_val, hp_val, 0, 0] {
+        writer.write_u16(val);
+    }
+    for lv in [at_lv, bl_lv, ct_lv, ev_lv, hp_lv, 0, 0] {
+        writer.write_u16(lv);
+    }
+}
+
+fn write_tactics_partner_entry(
+    writer: &mut PacketWriter,
+    partner: &odmo_types::PartnerSlotSnapshot,
+    wire_slot: u8,
+    base_partner_handler: i32,
+) {
+    writer.write_u8(wire_slot);
+    writer.write_i32(0);
+    writer.write_i32(partner.digimon_type);
+    writer.write_modern_utf8_string(&partner.name);
+    writer.write_u8(partner.hatch_grade);
+    writer.write_i16(partner.size);
+    writer.write_i64(0);
+    writer.write_i64(0);
+    writer.write_u16(partner.level as u16);
+    write_partner_stats_144(writer, partner);
+    let base_type = if partner.model > 0 {
+        partner.model
+    } else {
+        partner.digimon_type
+    };
+    writer.write_i32(base_type);
+    let evo_cnt = partner.evolutions.len().min(18);
+    writer.write_u8(evo_cnt as u8);
+    for evo in partner.evolutions.iter().take(evo_cnt) {
+        writer.write_bytes(&encode_evo_unit_28(evo));
+    }
+    writer.write_u16(partner.clone_level);
+    write_partner_enchant_arrays(
+        writer,
+        partner.clone_at_value,
+        partner.clone_bl_value,
+        partner.clone_ct_value,
+        partner.clone_ev_value,
+        partner.clone_hp_value,
+        partner.clone_at_level,
+        partner.clone_bl_level,
+        partner.clone_ct_level,
+        partner.clone_ev_level,
+        partner.clone_hp_level,
+    );
+    write_zero_i16s(writer, 3);
+    write_zero_i16s(writer, 10);
+    writer.write_i32(base_partner_handler.saturating_add(i32::from(wire_slot)));
+    writer.write_u8(0);
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameInitialInfoPacket {
     pub character: CharacterSummary,
@@ -956,11 +1066,17 @@ impl GameInitialInfoPacket {
         writer.write_bytes(&encode_quest_snapshot(&self.character.quest_progress));
         writer.write_u16(0);
         writer.write_u8(self.character.digimon_slots);
-        writer.write_i32(non_zero_handler(
+        let active_partner_handler = non_zero_handler(
             self.character.partner_handler,
             self.character.id.saturating_add(10_000),
-        ));
-        writer.write_i32(self.character.partner_model);
+        );
+        writer.write_i32(active_partner_handler);
+        let active_digimon_type = if self.character.partner_current_type > 0 {
+            self.character.partner_current_type
+        } else {
+            self.character.partner_model
+        };
+        writer.write_i32(active_digimon_type);
         writer.write_modern_utf8_string(&self.character.partner_name);
         writer.write_u8(self.character.partner_hatch_grade);
         writer.write_i16(self.character.partner_size);
@@ -996,18 +1112,53 @@ impl GameInitialInfoPacket {
             writer.write_i32(bonus);
         }
         writer.write_i32(self.character.partner_model);
-        writer.write_u8(0);
-        writer.write_u16(0);
-        writer.write_zeroes(14);
-        writer.write_zeroes(14);
+        let active_evos = self
+            .character
+            .partner_slots
+            .iter()
+            .find(|slot| slot.slot == self.character.partner_current_slot)
+            .map(|slot| slot.evolutions.as_slice())
+            .unwrap_or(&[]);
+        let active_evo_cnt = active_evos.len().min(18);
+        writer.write_u8(active_evo_cnt as u8);
+        for evo in active_evos.iter().take(active_evo_cnt) {
+            writer.write_bytes(&encode_evo_unit_28(evo));
+        }
+        writer.write_u16(self.character.partner_clone_level);
+        write_partner_enchant_arrays(
+            &mut writer,
+            self.character.partner_clone_at_value,
+            self.character.partner_clone_bl_value,
+            self.character.partner_clone_ct_value,
+            self.character.partner_clone_ev_value,
+            self.character.partner_clone_hp_value,
+            self.character.partner_clone_at_level,
+            self.character.partner_clone_bl_level,
+            self.character.partner_clone_ct_level,
+            self.character.partner_clone_ev_level,
+            self.character.partner_clone_hp_level,
+        );
         writer.write_u16(0);
         write_zero_i16s(&mut writer, 3);
         write_zero_i16s(&mut writer, 10);
-        writer.write_i32(non_zero_handler(
-            self.character.partner_handler,
-            self.character.id.saturating_add(10_000),
-        ));
+        writer.write_i32(active_partner_handler);
         writer.write_u8(0);
+        let mut tactics_backups: Vec<(u8, &odmo_types::PartnerSlotSnapshot)> = self
+            .character
+            .partner_slots
+            .iter()
+            .filter_map(|partner| {
+                let wire_slot = odmo_types::roster_slot_to_wire_tactics_slot(
+                    self.character.partner_current_slot,
+                    partner.slot,
+                )?;
+                (1..=6).contains(&wire_slot).then_some((wire_slot, partner))
+            })
+            .collect();
+        tactics_backups.sort_by_key(|(wire_slot, _)| *wire_slot);
+        for (wire_slot, partner) in tactics_backups {
+            write_tactics_partner_entry(&mut writer, partner, wire_slot, active_partner_handler);
+        }
         writer.write_u8(99);
         writer.write_i32(0);
         writer.write_i32(self.character.channel as i32);
@@ -11942,21 +12093,15 @@ impl PartnerSwitchPacket {
         writer.write_u8(self.partner.level);
         writer.write_modern_utf8_string(&self.partner.name);
         writer.write_i16(self.partner.size);
+        writer.write_u32(0);
         writer.write_u16(self.partner.clone_level);
-        writer.write_u16(self.partner.clone_at_value);
-        writer.write_u16(self.partner.clone_bl_value);
-        writer.write_u16(self.partner.clone_ct_value);
-        writer.write_u16(0);
-        writer.write_u16(self.partner.clone_ev_value);
-        writer.write_u16(0);
-        writer.write_u16(self.partner.clone_hp_value);
         writer.write_u16(self.partner.clone_at_level);
         writer.write_u16(self.partner.clone_bl_level);
         writer.write_u16(self.partner.clone_ct_level);
-        writer.write_u16(0);
         writer.write_u16(self.partner.clone_ev_level);
-        writer.write_u16(0);
         writer.write_u16(self.partner.clone_hp_level);
+        writer.write_u16(0);
+        writer.write_u16(0);
         writer.write_u16(self.partner.active_buffs.len() as u16);
         for buff in &self.partner.active_buffs {
             writer.write_u16(buff.buff_id);
@@ -11982,6 +12127,80 @@ impl PartnerSwitchPacket {
         writer.write_u64(0);
         writer.write_u64(0);
         writer.write_u64(self.partner.bl.max(0) as u64);
+        writer.finalize()
+    }
+}
+
+/// Sentinel terminating the Digimon Archive load loop.
+pub const DIGIMON_ARCHIVE_END_SENTINEL: u32 = 1888;
+
+/// Digimon Archive list snapshot (`DIGIMON_ARCHIVE_LIST`, opcode 3204).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DigimonArchiveListPacket {
+    pub archive_slots: i32,
+    pub entries: Vec<odmo_types::DigimonArchiveEntry>,
+}
+
+impl DigimonArchiveListPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::DIGIMON_ARCHIVE_LIST);
+        writer.write_u32(0);
+        writer.write_u16(self.archive_slots.clamp(0, u16::MAX as i32) as u16);
+        writer.write_u32(0);
+        writer.write_u32(0);
+        writer.write_u32(0);
+
+        for entry in &self.entries {
+            let slot = u32::from(entry.archive_slot);
+            if slot == DIGIMON_ARCHIVE_END_SENTINEL || slot == 1999 {
+                continue;
+            }
+            let partner = &entry.partner;
+            writer.write_u32(slot);
+            writer.write_i32(0);
+            writer.write_i32(partner.digimon_type);
+            writer.write_modern_utf8_string(&partner.name);
+            writer.write_i16(partner.size);
+            writer.write_i64(0);
+            writer.write_u64(0);
+            writer.write_u16(partner.level as u16);
+            write_partner_stats_144(&mut writer, partner);
+            writer.write_u8(partner.hatch_grade);
+            let base_type = if partner.model > 0 {
+                partner.model
+            } else {
+                partner.digimon_type
+            };
+            writer.write_i32(base_type);
+            let evo_cnt = partner.evolutions.len().min(18);
+            writer.write_u8(evo_cnt as u8);
+            for evo in partner.evolutions.iter().take(evo_cnt) {
+                writer.write_bytes(&encode_evo_unit_28(evo));
+            }
+            writer.write_u16(partner.clone_level);
+            write_partner_enchant_arrays(
+                &mut writer,
+                partner.clone_at_value,
+                partner.clone_bl_value,
+                partner.clone_ct_value,
+                partner.clone_ev_value,
+                partner.clone_hp_value,
+                partner.clone_at_level,
+                partner.clone_bl_level,
+                partner.clone_ct_level,
+                partner.clone_ev_level,
+                partner.clone_hp_level,
+            );
+            write_zero_i16s(&mut writer, 3);
+            write_zero_i16s(&mut writer, 10);
+            writer.write_u32(0);
+            writer.write_u8(0);
+            writer.write_u16(0);
+            writer.write_u32(0);
+            writer.write_u32(0);
+        }
+
+        writer.write_u32(DIGIMON_ARCHIVE_END_SENTINEL);
         writer.finalize()
     }
 }
@@ -21245,6 +21464,112 @@ mod tests {
         .encode();
         let raw = PacketReader::from_frame(&packet).expect("frame should decode");
         assert_eq!(raw.packet_type, game::PARTNER_SWITCH_RESPONSE);
+        let mut reader = PacketReader::new(raw.payload.clone());
+        assert_eq!(reader.read_u32().expect("handler"), 21_000);
+        assert_eq!(reader.read_i32().expect("prev"), 31_001);
+        assert_eq!(reader.read_u8().expect("slot"), 2);
+        assert_eq!(reader.read_i32().expect("type"), 31_002);
+        assert_eq!(reader.read_u8().expect("lv"), 11);
+        let name = reader.read_modern_utf8_string().expect("name");
+        assert_eq!(name, "Greymon");
+        let _scale = reader.read_u16().expect("scale");
+        assert_eq!(reader.read_u32().expect("expire"), 0);
+        for _ in 0..8 {
+            let _ = reader.read_u16().expect("clone word");
+        }
+        let buff_cnt = reader.read_u16().expect("buff_cnt");
+        assert_eq!(buff_cnt, 1);
+        assert_eq!(
+            raw.payload.len(),
+            16 + name.len() + 24 + usize::from(buff_cnt) * 12 + 144
+        );
+    }
+
+    #[test]
+    fn initial_info_packet_encodes_active_evolutions_and_tactics_backups() {
+        let character = CharacterSummary {
+            id: 300,
+            account_id: 4,
+            name: "SmokeTamer".to_string(),
+            partner_current_slot: 1,
+            partner_current_type: 31_001,
+            partner_model: 31_001,
+            partner_name: "Agumon".to_string(),
+            partner_level: 11,
+            partner_slots: vec![
+                odmo_types::PartnerSlotSnapshot {
+                    slot: 1,
+                    digimon_type: 31_001,
+                    model: 31_001,
+                    level: 11,
+                    name: "Agumon".to_string(),
+                    evolutions: vec![odmo_types::PartnerEvolutionSnapshot {
+                        evolution_type: 31_001,
+                        unlocked: 1,
+                        skill_points: 5,
+                        skill_levels: vec![1, 1, 1, 0, 0],
+                        max_skill_levels: vec![15, 15, 15, 0, 0],
+                        ..odmo_types::PartnerEvolutionSnapshot::default()
+                    }],
+                    ..odmo_types::PartnerSlotSnapshot::default()
+                },
+                odmo_types::PartnerSlotSnapshot {
+                    slot: 2,
+                    digimon_type: 31_002,
+                    model: 31_002,
+                    level: 11,
+                    name: "Gabumon".to_string(),
+                    evolutions: vec![odmo_types::PartnerEvolutionSnapshot {
+                        evolution_type: 31_002,
+                        unlocked: 1,
+                        ..odmo_types::PartnerEvolutionSnapshot::default()
+                    }],
+                    ..odmo_types::PartnerSlotSnapshot::default()
+                },
+            ],
+            ..CharacterSummary::default()
+        };
+        let without_backups = GameInitialInfoPacket {
+            character: CharacterSummary {
+                partner_slots: vec![character.partner_slots[0].clone()],
+                ..character.clone()
+            },
+        }
+        .encode();
+        let with_backup = GameInitialInfoPacket { character }.encode();
+        assert!(with_backup.len() > without_backups.len() + 200);
+        assert!(with_backup.windows(7).any(|w| w == b"Gabumon"));
+        // Backup Gabumon (internal slot 2) packs at wire slot 1 ahead of its 0u32 uid + 31002 type.
+        let mut expected_head = Vec::with_capacity(9);
+        expected_head.push(1u8);
+        expected_head.extend_from_slice(&0i32.to_le_bytes());
+        expected_head.extend_from_slice(&31_002i32.to_le_bytes());
+        assert!(with_backup.windows(expected_head.len()).any(|w| w == expected_head));
+    }
+
+    #[test]
+    fn digimon_archive_list_packet_terminates_with_sentinel() {
+        let packet = DigimonArchiveListPacket {
+            archive_slots: 7,
+            entries: vec![odmo_types::DigimonArchiveEntry {
+                archive_slot: 1,
+                partner: odmo_types::PartnerSlotSnapshot {
+                    slot: 1,
+                    digimon_type: 31_003,
+                    model: 31_003,
+                    level: 5,
+                    name: "Lalamon".to_string(),
+                    ..odmo_types::PartnerSlotSnapshot::default()
+                },
+            }],
+        }
+        .encode();
+        let raw = PacketReader::from_frame(&packet).expect("frame should decode");
+        assert_eq!(raw.packet_type, game::DIGIMON_ARCHIVE_LIST);
+        assert_eq!(
+            &raw.payload[raw.payload.len() - 4..],
+            &DIGIMON_ARCHIVE_END_SENTINEL.to_le_bytes()
+        );
     }
 
     #[test]

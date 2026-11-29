@@ -168,3 +168,73 @@ const _: fn() = || {
     assert_impl::<PgRepository>();
     assert_impl::<JsonRepository>();
 };
+
+#[test]
+fn smoke_tamer_feature08_seed_and_symmetric_partner_switch() {
+    let repo = fresh_json_repository();
+    let smoke = repo
+        .character_by_id(300)
+        .expect("load smoke tamer")
+        .expect("SmokeTamer must exist");
+
+    assert_eq!(smoke.inventory_bits, 500_000);
+    assert_eq!(smoke.partner_current_slot, 1);
+    assert_eq!(smoke.partner_level, 11);
+    assert_eq!(smoke.inventory.items[12].item_id, 7001);
+    assert_eq!(smoke.inventory.items[12].amount, 2);
+    assert_eq!(smoke.inventory.items[13].item_id, 8101);
+    assert_eq!(smoke.inventory.items[13].amount, 20);
+    assert_eq!(smoke.inventory.items[14].item_id, 41_001);
+    assert_eq!(smoke.inventory.items[14].amount, 1);
+    assert_eq!(smoke.inventory.items[15].item_id, 41_001);
+    assert_eq!(smoke.inventory.items[15].amount, 1);
+    assert_eq!(smoke.inventory.items[16].item_id, 5061);
+    assert_eq!(smoke.inventory.items[16].amount, 2);
+
+    // Quest 361 bit must be set alongside Map 105 progression quests 4020..=4023.
+    let q361 = 360usize;
+    assert_ne!(
+        smoke.quest_progress.completed_data[q361 / 32] & (1i32 << (q361 % 32)),
+        0
+    );
+
+    // Same-slot switch is rejected; slot 2 swaps symmetrically Active <-> backup.
+    assert!(repo.switch_partner(300, 1).expect("same slot").is_none());
+
+    let after_first = repo
+        .switch_partner(300, 2)
+        .expect("first switch")
+        .expect("slot 2 exists");
+    assert_eq!(after_first.partner_current_slot, 1);
+    assert_eq!(after_first.partner_current_type, 31_002);
+    assert_eq!(after_first.partner_name, "Gabumon");
+    assert_eq!(
+        after_first
+            .partner_slots
+            .iter()
+            .find(|p| p.slot == 1)
+            .expect("active slot")
+            .digimon_type,
+        31_002
+    );
+    assert_eq!(
+        after_first
+            .partner_slots
+            .iter()
+            .find(|p| p.slot == 2)
+            .expect("backup slot")
+            .digimon_type,
+        31_001
+    );
+
+    let after_second = repo
+        .switch_partner(300, 2)
+        .expect("second switch")
+        .expect("slot 2 swaps back");
+    assert_eq!(after_second.partner_current_slot, 1);
+    assert_eq!(after_second.partner_current_type, 31_001);
+    assert_eq!(after_second.partner_name, "Agumon");
+    assert_eq!(after_second.partner_slots[0].evolutions.len(), 9);
+    assert_eq!(after_second.partner_slots[0].evolutions[8].evolution_type, 71_015);
+    assert_eq!(after_second.partner_slots[0].evolutions[8].unlocked, 0);
+}
