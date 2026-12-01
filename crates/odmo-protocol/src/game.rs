@@ -7734,6 +7734,8 @@ impl DungeonMatchStatePacket {
             writer.write_u32(first);
             writer.write_u16(second);
         }
+        writer.write_u32(0);
+        writer.write_u8(0);
         writer.finalize()
     }
 }
@@ -7840,6 +7842,7 @@ impl RankingPlayProgressPacket {
         writer.write_u16(self.fixed[3] as u16);
         writer.write_u32(self.fixed[4]);
         writer.write_u16(self.fixed[5] as u16);
+        writer.write_u32(0);
         assert!(
             self.stages.len() <= u16::MAX as usize,
             "ranking stages overflow u2"
@@ -17563,7 +17566,7 @@ mod tests {
         .encode();
         let raw = PacketReader::from_frame(&state).expect("frame should decode");
         assert_eq!(raw.packet_type, game::MSG_DUNGEON_MATCH_STATE);
-        assert_eq!(raw.payload, [2, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 4, 0]);
+        assert_eq!(raw.payload, [2, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0]);
 
         let result = DungeonMatchResultPacket {
             value: 6,
@@ -17619,6 +17622,7 @@ mod tests {
                 13, 0, // u2
                 15, 0, 0, 0, // u4
                 17, 0, // u2
+                0, 0, 0, 0, // 8th header u4
                 1, 0, // stage count
                 1, 0, 2, 0, 3, 0, 0, 0, // stage row
             ]
