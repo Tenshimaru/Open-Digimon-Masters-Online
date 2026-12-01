@@ -3337,6 +3337,14 @@ impl GameApplication {
             } => self.handle_tamer_skill_request(session, skill_idx, target_uid),
             GameRequest::TranscendenceReceiveExp => self.handle_transcendence_receive_exp(session),
             GameRequest::TranscendenceSuccess => self.handle_transcendence_success(session),
+            GameRequest::DigimonInchant { .. } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(vec![odmo_protocol::DigimonInchantPacket::encode_failure(0)])
+            }
+            GameRequest::DigimonDecreaseInchant { .. } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(Vec::new())
+            }
             GameRequest::TimeChargeResult { charge_type } => {
                 self.handle_time_charge_result(session, charge_type)
             }
