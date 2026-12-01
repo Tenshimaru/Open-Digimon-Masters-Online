@@ -14799,7 +14799,12 @@ impl TryFrom<RawPacket> for GameRequest {
                 let charge_type = reader.read_u8()?;
                 Ok(Self::TimeChargeResult { charge_type })
             }
-            game::WARP_GATE_DUNGEON => Ok(Self::WarpGateDungeon),
+            game::WARP_GATE_DUNGEON => {
+                if reader.remaining_len() >= 4 {
+                    let _portal_id = reader.read_u32()?;
+                }
+                Ok(Self::WarpGateDungeon)
+            }
             game::DIGIMON_TO_SPIRIT => {
                 let slot = reader.read_u8()?;
                 let validation = reader.read_modern_utf8_string()?;
