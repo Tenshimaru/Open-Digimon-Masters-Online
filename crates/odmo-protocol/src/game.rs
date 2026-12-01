@@ -5605,6 +5605,7 @@ impl SeasonRewardPacket {
         writer.write_u16(self.rewards.len() as u16);
         for reward in &self.rewards {
             writer.write_u16(reward.id);
+            writer.write_u16(0);
             writer.write_u8(reward.first_flag);
             writer.write_u8(reward.second_flag);
             writer.write_u8(reward.third_flag);
@@ -16340,7 +16341,7 @@ mod tests {
     }
 
     #[test]
-    fn season_reward_rows_are_five_bytes() {
+    fn season_reward_rows_are_seven_bytes() {
         let frame = SeasonRewardPacket {
             flag: 1,
             rewards: vec![SeasonRewardRow {
@@ -16353,7 +16354,7 @@ mod tests {
         .encode();
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::RES_SEASON_PASS_GET_SEASON_REWARDS);
-        assert_eq!(raw.payload, [1u8, 1, 0, 2, 0, 3, 4, 5]);
+        assert_eq!(raw.payload, [1u8, 1, 0, 2, 0, 0, 0, 3, 4, 5]);
     }
 
     #[test]
