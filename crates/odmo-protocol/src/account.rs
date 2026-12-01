@@ -188,6 +188,32 @@ impl SecondaryPasswordChangeResultPacket {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecondaryPasswordNoticePacket {
+    pub result: u32,
+}
+
+impl SecondaryPasswordNoticePacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(account::SECONDARY_PASSWORD_NOTICE);
+        writer.write_u32(self.result);
+        writer.finalize()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectCharacterServerErrorPacket {
+    pub result: u32,
+}
+
+impl ConnectCharacterServerErrorPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(account::CONNECT_CHARACTER_SERVER);
+        writer.write_u32(self.result);
+        writer.finalize()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourcesHashPacket {
     pub hash_hex: String,
 }

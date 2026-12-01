@@ -7,10 +7,11 @@ pub mod reader;
 pub mod writer;
 
 pub use account::{
-    AccountRequest, ConnectCharacterServerPacket, ConnectionPacket, LoginRequestAnswerPacket,
-    LoginRequestBannedAnswerPacket, LoginResponse, ResourcesHashPacket, SecondaryPasswordChange,
-    SecondaryPasswordChangeResultPacket, SecondaryPasswordCheck,
-    SecondaryPasswordCheckResultPacket, SecondaryPasswordScreen, ServerListPacket,
+    AccountRequest, ConnectCharacterServerErrorPacket, ConnectCharacterServerPacket,
+    ConnectionPacket, LoginRequestAnswerPacket, LoginRequestBannedAnswerPacket, LoginResponse,
+    ResourcesHashPacket, SecondaryPasswordChange, SecondaryPasswordChangeResultPacket,
+    SecondaryPasswordCheck, SecondaryPasswordCheckResultPacket, SecondaryPasswordNoticePacket,
+    SecondaryPasswordScreen, ServerListPacket,
 };
 pub use character::{
     AvailableNamePacket, CharacterConnectionPacket, CharacterCreatedPacket,
