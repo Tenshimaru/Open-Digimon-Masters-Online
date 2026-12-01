@@ -12120,6 +12120,15 @@ impl RecompenseGainPacket {
         writer.write_i32(self.result);
         writer.finalize()
     }
+
+    pub fn encode_rewards(reward_ids: &[u32]) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::RECOMPENSE_GAIN);
+        writer.write_u32(reward_ids.len() as u32);
+        for &id in reward_ids {
+            writer.write_u32(id);
+        }
+        writer.finalize()
+    }
 }
 
 /// `GiftStorageRetrieve` (`3936`) — same shape as recompense.
