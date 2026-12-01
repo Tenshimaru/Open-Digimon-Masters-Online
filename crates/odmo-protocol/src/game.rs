@@ -704,6 +704,15 @@ pub enum GameRequest {
     },
     TranscendenceReceiveExp,
     TranscendenceSuccess,
+    DigimonInchant {
+        stat_flag: u32,
+        item_slot: u32,
+        backup_slot: i32,
+    },
+    DigimonDecreaseInchant {
+        stat_flag: u32,
+        reset_slot: u32,
+    },
     TimeChargeResult {
         charge_type: u8,
     },
@@ -10817,6 +10826,12 @@ impl DigimonInchantPacket {
         }
         writer.finalize()
     }
+
+    pub fn encode_failure(result: u32) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::DIGIMON_INCHANT);
+        writer.write_u32(result);
+        writer.finalize()
+    }
 }
 
 /// Coat notices — opcodes 2201, 2202 and 2203.
@@ -14706,6 +14721,24 @@ impl TryFrom<RawPacket> for GameRequest {
             }
             game::TRANSCENDENCE_RECEIVE_EXP => Ok(Self::TranscendenceReceiveExp),
             game::TRANSCENDENCE_SUCCESS => Ok(Self::TranscendenceSuccess),
+            game::DIGIMON_INCHANT => {
+                let stat_flag = reader.read_u32()?;
+                let item_slot = reader.read_u32()?;
+                let backup_slot = reader.read_i32()?;
+                Ok(Self::DigimonInchant {
+                    stat_flag,
+                    item_slot,
+                    backup_slot,
+                })
+            }
+            game::DIGIMON_DECREASE_INCHANT => {
+                let stat_flag = reader.read_u32()?;
+                let reset_slot = reader.read_u32()?;
+                Ok(Self::DigimonDecreaseInchant {
+                    stat_flag,
+                    reset_slot,
+                })
+            }
             game::TIME_CHARGE_RESULT => {
                 let charge_type = reader.read_u8()?;
                 Ok(Self::TimeChargeResult { charge_type })
