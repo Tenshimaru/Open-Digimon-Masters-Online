@@ -13713,8 +13713,22 @@ impl TryFrom<RawPacket> for GameRequest {
             }
             game::AVAILABLE_RELATIONS => Ok(Self::FriendList),
             game::EXITEM_USE => {
-                let category = reader.read_u8()?;
-                let extra_slot = reader.read_u16()?;
+                let (category, extra_slot) = if reader.remaining_len() >= 10 {
+                    let _item_id = reader.read_u32()?;
+                    let cat = reader.read_u16()? as u8;
+                    let slot = reader.read_u16()?;
+                    let cnt = reader.read_u16()?;
+                    for _ in 0..cnt {
+                        if reader.remaining_len() >= 8 {
+                            let _ = reader.read_u32()?;
+                            let _ = reader.read_u16()?;
+                            let _ = reader.read_u16()?;
+                        }
+                    }
+                    (cat, slot)
+                } else {
+                    (reader.read_u8()?, reader.read_u16()?)
+                };
                 Ok(Self::ExtraInventoryUse {
                     category,
                     extra_slot,
