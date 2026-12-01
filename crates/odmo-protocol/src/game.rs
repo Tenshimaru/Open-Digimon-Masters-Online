@@ -3739,6 +3739,8 @@ impl ExItemMoveResultPacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(game::RES_EXITEM_MOVE);
         writer.write_u32(self.result);
+        // Trailing 15B source + 15B destination item info blocks (34B total payload).
+        writer.write_bytes(&[0u8; 30]);
         writer.finalize()
     }
 }
@@ -11952,15 +11954,21 @@ pub struct ItemIdentifyPacket {
 impl ItemIdentifyPacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(game::ITEM_IDENTIFY);
-        writer.write_i16(self.slot);
+        // 71B SerializedItemRow: [u16 slot][69B item record].
+        writer.write_u16(self.slot as u16);
+        writer.write_u32(0); // item_id
+        writer.write_u16(1); // amount
         writer.write_u8(self.power);
         writer.write_u8(self.reroll_left);
+        writer.write_u8(0); // limited
         for ty in self.types {
             writer.write_i16(ty);
         }
         for val in self.values {
             writer.write_i16(val);
         }
+        // Remaining 40B socket/attribute padding + 4B end_time = 44B (total 71B).
+        writer.write_bytes(&[0u8; 44]);
         writer.finalize()
     }
 }
@@ -13947,7 +13955,12 @@ impl TryFrom<RawPacket> for GameRequest {
                 Ok(Self::InventorySort { sort_type })
             }
             game::ITEM_IDENTIFY => {
-                let item_slot = reader.read_i16()?;
+                let item_slot = if reader.remaining_len() >= 6 {
+                    let _tamer_uid = reader.read_u32()?;
+                    reader.read_u16()? as i16
+                } else {
+                    reader.read_i16()?
+                };
                 Ok(Self::ItemIdentify { item_slot })
             }
             game::ITEM_CRAFT => {
@@ -14233,7 +14246,7 @@ impl TryFrom<RawPacket> for GameRequest {
                 let deck_idx = reader.read_u16()?;
                 Ok(Self::EncyclopediaDeckBuff { deck_idx })
             }
-            game::OTHER_TAMER_DETAIL_INFO_REQUEST | 16070 => {
+            game::OTHER_TAMER_DETAIL_INFO_REQUEST => {
                 let target_handler = reader.read_u32()?;
                 Ok(Self::OtherTamerDetailInfo { target_handler })
             }
@@ -15249,7 +15262,8 @@ mod tests {
         let frame = ExItemMoveResultPacket { result: 11 }.encode();
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::RES_EXITEM_MOVE);
-        assert_eq!(raw.payload, [11, 0, 0, 0]);
+        assert_eq!(raw.payload.len(), 34);
+        assert_eq!(&raw.payload[..4], &[11, 0, 0, 0]);
     }
 
     #[test]
