@@ -3131,7 +3131,7 @@ impl GameApplication {
                         group_id: 1,
                         current_day: 1,
                         next_left_seconds: seconds_until_next_day(),
-                        claimed_days: vec![0u8; 4],
+                        claimed_days: vec![0u8; 1],
                     }],
                 }
                 .encode(),
