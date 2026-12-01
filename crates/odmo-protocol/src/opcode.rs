@@ -417,6 +417,8 @@ pub mod game {
     pub const EVOLUTION_UNLOCK_RESPONSE: i16 = 1055;
     pub const RIDE_MODE_START: i16 = 1325;
     pub const RIDE_MODE_STOP: i16 = 1326;
+    pub const RIDE_MODE_START_FAIL: i16 = 1342;
+    pub const RIDE_MODE_STOP_FAIL: i16 = 1343;
     pub const OPEN_RIDE_MODE: i16 = 1063;
     pub const SET_TARGET: i16 = 1016;
     pub const STAT_UP: i16 = 1030;

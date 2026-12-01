@@ -9136,13 +9136,10 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let evolution_type = character.partner_current_type;
-
         let mut writer =
             odmo_protocol::writer::PacketWriter::new(odmo_protocol::opcode::game::RIDE_MODE_START);
-        writer.write_u8(1); // success
         writer.write_u32(character.partner_handler);
-        writer.write_i32(evolution_type);
+        writer.write_u32(character.general_handler);
         let packet = writer.finalize();
         if let Some(broadcast) = &self.broadcast {
             let _ = broadcast.send_to_visible(
@@ -9401,6 +9398,7 @@ impl GameApplication {
         let mut writer =
             odmo_protocol::writer::PacketWriter::new(odmo_protocol::opcode::game::RIDE_MODE_STOP);
         writer.write_u32(character.partner_handler);
+        writer.write_u32(character.general_handler);
         let packet = writer.finalize();
         if let Some(broadcast) = &self.broadcast {
             let _ = broadcast.send_to_visible(
