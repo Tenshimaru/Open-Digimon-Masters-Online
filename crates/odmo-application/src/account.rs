@@ -10,10 +10,11 @@ use std::{
 use thiserror::Error;
 
 use odmo_protocol::{
-    AccountRequest, ConnectCharacterServerPacket, ConnectionPacket, LoginRequestAnswerPacket,
-    LoginRequestBannedAnswerPacket, LoginResponse, ResourcesHashPacket, SecondaryPasswordChange,
-    SecondaryPasswordChangeResultPacket, SecondaryPasswordCheck,
-    SecondaryPasswordCheckResultPacket, SecondaryPasswordScreen, ServerListPacket,
+    AccountRequest, ConnectCharacterServerErrorPacket, ConnectCharacterServerPacket,
+    ConnectionPacket, LoginRequestAnswerPacket, LoginRequestBannedAnswerPacket, LoginResponse,
+    ResourcesHashPacket, SecondaryPasswordChange, SecondaryPasswordChangeResultPacket,
+    SecondaryPasswordCheck, SecondaryPasswordCheckResultPacket, SecondaryPasswordNoticePacket,
+    SecondaryPasswordScreen, ServerListPacket,
 };
 use odmo_types::{
     Account, AccountId, AccountSuspension, CharacterServerTarget, ServerDescriptor, TransferTicket,
@@ -152,6 +153,7 @@ impl AccountApplication {
                 let account_id = self.require_authenticated(session)?;
                 self.update_secondary_password(account_id, password)?;
                 Ok(vec![
+                    SecondaryPasswordNoticePacket { result: 0 }.encode(),
                     LoginRequestAnswerPacket::Success(SecondaryPasswordScreen::RequestInput)
                         .encode(),
                 ])
@@ -252,7 +254,10 @@ impl AccountApplication {
                 }
                 .encode(),
             ),
-            AccountFlowError::Unauthenticated | AccountFlowError::UnknownServer(_) => None,
+            AccountFlowError::Unauthenticated => None,
+            AccountFlowError::UnknownServer(_) => {
+                Some(ConnectCharacterServerErrorPacket { result: 1 }.encode())
+            }
             AccountFlowError::SecondaryPasswordRequired => None,
             AccountFlowError::Storage(_) => None,
         }

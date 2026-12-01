@@ -50,7 +50,7 @@ use odmo_protocol::{
     PickItemFailPacket, PickItemFailReason, PickItemPacket, QuestCompletePacket,
     QuestCompleteRewardRow, QuestGoalUpdatePacket, RandomBoxListEntry,
     RandomBoxListResponsePacket, RandomBoxPurchaseResponsePacket, RawNoticeBody, RawNoticePacket,
-    ReceiveExpPacket, RecompenseGainPacket, RemoveBuffPacket, RepurchaseBuyRow, SealUnsealPacket,
+    ReceiveExpPacket, RecompenseGainPacket, RepurchaseBuyRow, SealUnsealPacket,
     SealsPacket, SerializedItemRow, ServerExperiencePacket, SkillApplyAroundBody,
     SkillApplyAroundPacket, SkillStatRow, SpiritToDigimonResultPacket, SplitItemPacket,
     SvrSelectPortalFailurePacket, SyncChatLine, SyncChatRecord, SyncMegaphoneLine, SyncNamedLine,
@@ -7918,10 +7918,9 @@ impl GameApplication {
             .update_active_buffs(character_id, buffs)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-        let packet = RemoveBuffPacket {
-            handler: character.general_handler,
-            buff_id: buff_id_u16,
-            amount: 1,
+        let packet = odmo_protocol::BuffClearPacket {
+            target: character.general_handler,
+            buffs: vec![buff_id_u16],
         }
         .encode();
 
@@ -9869,8 +9868,9 @@ impl GameApplication {
                 let _ = broadcast.send_to(other_id, &final_other);
             }
 
-            // Apply the trade atomically.
-            let _ = self.commit_trade(character_id);
+            // Apply the trade atomically and fail explicitly on storage error.
+            self.commit_trade(character_id)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
             return Ok(vec![mine, final_mine]);
         }

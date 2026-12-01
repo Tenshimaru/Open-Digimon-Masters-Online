@@ -8,6 +8,7 @@ pub mod account {
     pub const LOGIN_REQUEST: i16 = 3301;
     pub const LOAD_SERVER_LIST: i16 = 1701;
     pub const CONNECT_CHARACTER_SERVER: i16 = 1702;
+    pub const SECONDARY_PASSWORD_NOTICE: i16 = 9801;
 }
 
 pub mod character {
@@ -490,12 +491,11 @@ pub mod game {
     // confirmation returns {u4 tamer_id, u2 leader_id}.
     pub const SEAL_SET_LEADER: i16 = 3232;
     // Seal leader removal: request carries a u2 card code; server confirms
-    // with {u4 tamer_id, u2 card_id}. Opcode 3233 is shared: an empty
-    // payload is the encyclopedia open request instead.
+    // with {u4 tamer_id, u2 card_id}.
     pub const SEAL_REMOVE_LEADER: i16 = 3233;
     pub const SEAL_SET_FAVORITE: i16 = 1334;
-    // Encyclopedia open request: opcode 3233 with an empty payload.
-    pub const ENCYCLOPEDIA_LOAD: i16 = 3233;
+    // Encyclopedia open request: opcode 3234 with an empty payload.
+    pub const ENCYCLOPEDIA_LOAD: i16 = 3234;
     // Encyclopedia list: a 6-byte payload {u4, u2} is a level update;
     // otherwise {u4 count, count × record{u4 id, u2 level, u8 slot_mask,
     // 5×u2 enchant(AT,BL,CT,EV,HP), s2 size, u1 rewarded}}, 27-byte records.

@@ -10543,7 +10543,8 @@ pub struct EncyclopediaLoadPacket {
 impl EncyclopediaLoadPacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(game::ENCYCLOPEDIA_LOAD_RESPONSE);
-        writer.write_i32(self.entries.len() as i32);
+        writer.write_u8(0);
+        writer.write_u32(self.entries.len() as u32);
         for entry in &self.entries {
             // Build unlocked-slot bitmask (bit n => slot_level (n+1) unlocked).
             let mut slot_opened: u64 = 0;
@@ -10552,9 +10553,6 @@ impl EncyclopediaLoadPacket {
                     slot_opened |= 1u64 << (ev.slot_level - 1);
                 }
             }
-            // The stored "type" is the encyclopedia entry's first evolution type
-            // (matches the legacy `EvolutionAsset.Type` field). For the Rust port
-            // we use the digimon_evolution_id directly.
             writer.write_i32(entry.digimon_evolution_id as i32);
             writer.write_u16(u16::from(entry.level));
             writer.write_u64(slot_opened);
@@ -10567,12 +10565,11 @@ impl EncyclopediaLoadPacket {
             // Reward "not allowed" flag = 1 when reward already received.
             writer.write_u8(if entry.reward_received { 1 } else { 0 });
         }
-        writer.write_u8(0);
         writer.finalize()
     }
 }
 
-/// `EncyclopediaReceiveRewardItem` packet — opcode 3236.
+/// `EncyclopediaReceiveRewardItem` packet — opcode 3235.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncyclopediaReceiveRewardItemPacket {
     pub item_id: i32,
@@ -11428,6 +11425,8 @@ impl ArenaRankingDailyUpdatePointsPacket {
         let mut writer = PacketWriter::new(game::ARENA_DAILY_POINTS);
         writer.write_u8(100);
         writer.write_i32(self.points);
+        writer.write_u16(0);
+        writer.write_u16(0);
         writer.finalize()
     }
 }
@@ -11858,10 +11857,7 @@ pub struct ItemSocketInPacket {
 
 impl ItemSocketInPacket {
     pub fn encode(&self) -> Vec<u8> {
-        let mut writer = PacketWriter::new(game::ITEM_SOCKET_IN);
-        writer.write_i32(100);
-        writer.write_i32(self.money);
-        writer.write_i32(0);
+        let writer = PacketWriter::new(game::ITEM_SOCKET_IN);
         writer.finalize()
     }
 }
@@ -11874,10 +11870,7 @@ pub struct ItemSocketOutPacket {
 
 impl ItemSocketOutPacket {
     pub fn encode(&self) -> Vec<u8> {
-        let mut writer = PacketWriter::new(game::ITEM_SOCKET_OUT);
-        writer.write_i32(100);
-        writer.write_i32(self.money);
-        writer.write_i32(0);
+        let writer = PacketWriter::new(game::ITEM_SOCKET_OUT);
         writer.finalize()
     }
 }
@@ -13021,7 +13014,7 @@ fn clamp_u32(value: i32) -> u32 {
 
 fn write_active_buff(writer: &mut PacketWriter, buff: &ActiveBuffSnapshot) {
     writer.write_u16(buff.buff_id);
-    writer.write_i16(1);
+    writer.write_u16(buff.buff_class.max(1));
     writer.write_i32(buff.remaining_seconds.max(0));
     writer.write_i32(buff.skill_id);
 }
@@ -14142,7 +14135,13 @@ impl TryFrom<RawPacket> for GameRequest {
                 })
             }
             game::REMOVE_BUFF => {
-                let buff_id = reader.read_i32()?;
+                let (_mode, buff_id) = if reader.remaining_len() == 3 {
+                    let mode = reader.read_u8()?;
+                    let id = i32::from(reader.read_i16()?);
+                    (mode, id)
+                } else {
+                    (1, reader.read_i32()?)
+                };
                 Ok(Self::RemoveBuff { buff_id })
             }
             game::DAMAGE_SKIN_CHANGE => {
@@ -14167,15 +14166,10 @@ impl TryFrom<RawPacket> for GameRequest {
                 Ok(Self::SealSetLeader { card_code })
             }
             game::SEAL_REMOVE_LEADER => {
-                if reader.remaining_len() == 0 {
-                    // Empty payload selects the encyclopedia open request;
-                    // otherwise this is the seal leader unset with a u16 card code.
-                    Ok(Self::EncyclopediaLoad)
-                } else {
-                    let _card_code = reader.read_u16()?;
-                    Ok(Self::SealRemoveLeader)
-                }
+                let _card_code = reader.read_u16()?;
+                Ok(Self::SealRemoveLeader)
             }
+            game::ENCYCLOPEDIA_LOAD_RESPONSE => Ok(Self::EncyclopediaLoad),
             game::SEAL_SET_FAVORITE => {
                 let card_code = reader.read_u16()?;
                 let bookmark = reader.read_u8()?;
@@ -17928,8 +17922,8 @@ mod tests {
     }
 
     #[test]
-    fn encyclopedia_open_request_reuses_3234_without_payload() {
-        let packet = PacketWriter::new(game::SEAL_REMOVE_LEADER).finalize();
+    fn encyclopedia_open_request_uses_3234_without_payload() {
+        let packet = PacketWriter::new(game::ENCYCLOPEDIA_LOAD).finalize();
         let raw = PacketReader::from_frame(&packet).expect("frame should decode");
 
         let request = GameRequest::try_from(raw).expect("request should decode");
