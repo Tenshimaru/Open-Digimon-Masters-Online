@@ -11431,6 +11431,52 @@ impl ArenaRankingDailyUpdatePointsPacket {
     }
 }
 
+/// `DungeonSurrender` — opcode 4127 (`[u8 result][u32 value]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DungeonSurrenderPacket {
+    pub result: u8,
+    pub value: u32,
+}
+
+impl DungeonSurrenderPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::DUNGEON_SURRENDER);
+        writer.write_u8(self.result);
+        writer.write_u32(self.value);
+        writer.finalize()
+    }
+}
+
+/// `EncyclopediaDeckUse` — opcode 3236 (`[u32 deck_id][u16 value]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncyclopediaDeckUsePacket {
+    pub deck_id: u32,
+    pub value: u16,
+}
+
+impl EncyclopediaDeckUsePacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::ENCYCLOPEDIA_DECK_USE);
+        writer.write_u32(self.deck_id);
+        writer.write_u16(self.value);
+        writer.finalize()
+    }
+}
+
+/// `CapsuleEvolutionSlot` — opcode 3238 (`[u16 flag]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapsuleEvolutionSlotPacket {
+    pub flag: u16,
+}
+
+impl CapsuleEvolutionSlotPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::CAPSULE_EVOLUTION_SLOT_RESULT);
+        writer.write_u16(self.flag);
+        writer.finalize()
+    }
+}
+
 /// One row of the live weekly/monthly/season board:
 /// `{u1 rank; string name; string guild; u4 point; u1 is_new; i8 position_delta}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14216,8 +14262,18 @@ impl TryFrom<RawPacket> for GameRequest {
                 Ok(Self::ArenaRequestFame { season })
             }
             game::ARENA_REQUEST_FAME_LIST => Ok(Self::ArenaRequestFameList),
-            game::DUNGEON_NEXT_STAGE => Ok(Self::DungeonNextStage),
-            game::DUNGEON_SURRENDER => Ok(Self::DungeonSurrender),
+            game::DUNGEON_NEXT_STAGE => {
+                if reader.remaining_len() >= 4 {
+                    let _ = reader.read_u32()?;
+                }
+                Ok(Self::DungeonNextStage)
+            }
+            game::DUNGEON_SURRENDER => {
+                if reader.remaining_len() >= 4 {
+                    let _ = reader.read_u32()?;
+                }
+                Ok(Self::DungeonSurrender)
+            }
             game::BURNING_EVENT => Ok(Self::BurningEvent),
             game::DAILY_CHECK_EVENT => Ok(Self::DailyCheckEvent),
             game::DAILY_CHECK_EVENT_REQUEST => {
