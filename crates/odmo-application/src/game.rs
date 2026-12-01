@@ -8317,13 +8317,20 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        Ok(vec![
-            ItemStoragePacket {
-                opcode: odmo_protocol::opcode::game::LOAD_REWARD_STORAGE,
-                items: character.reward_storage.clone(),
-            }
-            .encode(),
-        ])
+        let reward_ids: Vec<u32> = character
+            .reward_storage
+            .iter()
+            .filter(|item| item.item_id > 0)
+            .map(|item| item.item_id as u32)
+            .collect();
+        let mut writer = odmo_protocol::writer::PacketWriter::new(
+            odmo_protocol::opcode::game::LOAD_REWARD_STORAGE,
+        );
+        writer.write_u32(reward_ids.len() as u32);
+        for id in reward_ids {
+            writer.write_u32(id);
+        }
+        Ok(vec![writer.finalize()])
     }
 
     fn handle_recompense_gain(
