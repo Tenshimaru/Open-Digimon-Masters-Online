@@ -681,6 +681,12 @@ pub mod game {
     pub const GAMETWO_TIME_CHARGE_IMMEDIATE: i16 = 16045;
     pub const GAMETWO_TIME_CHARGE_CANCEL: i16 = 16046;
     pub const GAMETWO_TIME_CHARGE_WITHDRAW: i16 = 16047;
+    pub const TIME_CHARGE_ITEM_LIST: i16 = 16042;
+    pub const TIME_CHARGE_NORMAL: i16 = 16043;
+    pub const TIME_CHARGE_IMMEDIATE: i16 = 16044;
+    pub const TIME_CHARGE_WITHDRAW: i16 = 16045;
+    pub const TIME_CHARGE_CANCEL: i16 = 16046;
+    pub const TIME_CHARGE_SLOT_OPEN: i16 = 16047;
     // Satellite pins: PiemonGameStart {u8 a; u4 b; u4 c} through event 75 ;
     // PiemonGameEnd {u4 value} forwarded raw through event 76 ; PlayTimeSet {u4
     // skipped} with the cursor advanced past the u4 and nothing notified.
