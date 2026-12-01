@@ -14174,7 +14174,16 @@ impl TryFrom<RawPacket> for GameRequest {
                 }
             }
             game::ITEM_SCAN => {
-                let item_slot = reader.read_i16()?;
+                let item_slot = if reader.remaining_len() >= 13 {
+                    let _vip = reader.read_u8()?;
+                    let _npc_id = reader.read_u32()?;
+                    let slot = reader.read_u32()? as i16;
+                    let _scan_count = reader.read_u16()?;
+                    let _extra = reader.read_u16()?;
+                    slot
+                } else {
+                    reader.read_i16()?
+                };
                 Ok(Self::ItemScan { item_slot })
             }
             game::LOAD_GIFT_STORAGE => Ok(Self::LoadGiftStorage),
