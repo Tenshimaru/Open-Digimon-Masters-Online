@@ -1,37 +1,41 @@
 use odmo_application::account::AccountRepository;
-use odmo_types::{AccessLevel, Account, AccountSuspension, ServerDescriptor};
+use odmo_types::{Account, AccountSuspension, ServerDescriptor};
 
 use super::PgRepository;
+use super::convert::{i16_to_access_level, i16_to_u8, i32_to_u32, i64_to_u32, i64_to_u64, u64_to_i64};
 
 impl AccountRepository for PgRepository {
     fn account_by_username(&self, username: &str) -> anyhow::Result<Option<Account>> {
         let pool = self.pool().clone();
         let username = username.to_string();
         self.block_on(async move {
-            let row: Option<AccountRow> =
-                sqlx::query_as(
-                    "SELECT id, username, password_hash, email, access_level, secondary_password, suspension_remaining_seconds, suspension_reason FROM accounts WHERE username = $1",
-                )
-                .bind(&username)
-                .fetch_optional(&pool)
-                .await?;
+            let row: Option<AccountRow> = sqlx::query_as(
+                "SELECT id, username, password_hash, email, access_level, secondary_password, \
+                 suspension_remaining_seconds, suspension_reason \
+                 FROM accounts WHERE LOWER(username) = LOWER($1)",
+            )
+            .bind(&username)
+            .fetch_optional(&pool)
+            .await?;
 
-            Ok(row.map(map_account))
+            row.map(map_account).transpose()
         })
     }
 
     fn account_by_id(&self, account_id: odmo_types::AccountId) -> anyhow::Result<Option<Account>> {
         let pool = self.pool().clone();
+        let account_id_i64 = u64_to_i64(account_id, "accounts.id")?;
         self.block_on(async move {
-            let row: Option<AccountRow> =
-                sqlx::query_as(
-                    "SELECT id, username, password_hash, email, access_level, secondary_password, suspension_remaining_seconds, suspension_reason FROM accounts WHERE id = $1",
-                )
-                .bind(account_id as i64)
-                .fetch_optional(&pool)
-                .await?;
+            let row: Option<AccountRow> = sqlx::query_as(
+                "SELECT id, username, password_hash, email, access_level, secondary_password, \
+                 suspension_remaining_seconds, suspension_reason \
+                 FROM accounts WHERE id = $1",
+            )
+            .bind(account_id_i64)
+            .fetch_optional(&pool)
+            .await?;
 
-            Ok(row.map(map_account))
+            row.map(map_account).transpose()
         })
     }
 
@@ -41,10 +45,11 @@ impl AccountRepository for PgRepository {
         password: String,
     ) -> anyhow::Result<()> {
         let pool = self.pool().clone();
+        let account_id_i64 = u64_to_i64(account_id, "accounts.id")?;
         self.block_on(async move {
             sqlx::query("UPDATE accounts SET secondary_password = $1 WHERE id = $2")
                 .bind(&password)
-                .bind(account_id as i64)
+                .bind(account_id_i64)
                 .execute(&pool)
                 .await?;
             Ok(())
@@ -55,24 +60,24 @@ impl AccountRepository for PgRepository {
         let pool = self.pool().clone();
         self.block_on(async move {
             let rows: Vec<(i32, String, bool, bool, bool, i16)> = sqlx::query_as(
-                "SELECT id, name, maintenance, overloaded, is_new, character_count FROM servers ORDER BY id",
+                "SELECT id, name, maintenance, overloaded, is_new, character_count \
+                 FROM servers ORDER BY id",
             )
             .fetch_all(&pool)
             .await?;
 
-            Ok(rows
-                .into_iter()
+            rows.into_iter()
                 .map(|(id, name, maintenance, overloaded, is_new, character_count)| {
-                    ServerDescriptor {
-                        id: id as u32,
+                    Ok(ServerDescriptor {
+                        id: i32_to_u32(id, "servers.id")?,
                         name,
                         maintenance,
                         overloaded,
                         is_new,
-                        character_count: character_count as u8,
-                    }
+                        character_count: i16_to_u8(character_count, "servers.character_count")?,
+                    })
                 })
-                .collect())
+                .collect()
         })
     }
 
@@ -96,11 +101,11 @@ type AccountRow = (
     String,
     i16,
     Option<String>,
-    Option<i32>,
+    Option<i64>,
     Option<String>,
 );
 
-fn map_account(row: AccountRow) -> Account {
+fn map_account(row: AccountRow) -> anyhow::Result<Account> {
     let (
         id,
         username,
@@ -111,20 +116,21 @@ fn map_account(row: AccountRow) -> Account {
         susp_secs,
         susp_reason,
     ) = row;
-    Account {
-        id: id as u64,
+    let suspension = match susp_secs {
+        Some(secs) => Some(AccountSuspension {
+            remaining_seconds: i64_to_u32(secs, "accounts.suspension_remaining_seconds")?,
+            reason: susp_reason.unwrap_or_default(),
+        }),
+        None => None,
+    };
+
+    Ok(Account {
+        id: i64_to_u64(id, "accounts.id")?,
         username,
         password_hash,
         email,
-        access_level: match access_level {
-            0 => AccessLevel::Player,
-            1 => AccessLevel::GameMaster,
-            _ => AccessLevel::Administrator,
-        },
+        access_level: i16_to_access_level(access_level, id)?,
         secondary_password,
-        suspension: susp_secs.map(|secs| AccountSuspension {
-            remaining_seconds: secs as u32,
-            reason: susp_reason.unwrap_or_default(),
-        }),
-    }
+        suspension,
+    })
 }

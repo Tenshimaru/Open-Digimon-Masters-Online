@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use dashmap::DashMap;
@@ -7,11 +8,13 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::mpsc,
 };
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
+use tracing_subscriber::EnvFilter;
 
 use odmo_application::game::{
     GameApplication, GameFlowError, GameServiceConfig, GameSessionFactory,
 };
+use odmo_persistence::{RetentionConfig, ServiceRole};
 use odmo_protocol::{GameRequest, PacketReader};
 
 #[derive(Clone)]
@@ -94,8 +97,10 @@ impl odmo_application::BroadcastSink for SessionBroadcast {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,sqlx::query=warn,sqlx::postgres::notice=warn"));
     tracing_subscriber::fmt()
-        .with_env_filter("info")
+        .with_env_filter(env_filter)
         .with_target(false)
         .compact()
         .init();
@@ -113,12 +118,71 @@ async fn main() -> anyhow::Result<()> {
 
     let broadcast = Arc::new(SessionBroadcast::new());
 
-    let backend = Arc::new(odmo_persistence::initialize_backend().await?);
+    let backend = Arc::new(odmo_persistence::initialize_backend_for(ServiceRole::Game).await?);
     let repository = backend.game_repository();
+    let portal_bridge = backend.portal_bridge(portal_state_dir.clone())?;
 
-    let app = GameApplication::new(GameServiceConfig { portal_state_dir }, repository)
-        .with_broadcast(broadcast.clone())
-        .with_game_server(game_server_address, game_server_port);
+    let app = GameApplication::try_new(
+        GameServiceConfig { portal_state_dir },
+        repository,
+        portal_bridge,
+    )?
+    .with_broadcast(broadcast.clone())
+    .with_game_server(game_server_address, game_server_port);
+
+    let maintenance_task = backend.pg_repository().map(|pg| {
+        let interval_secs = std::env::var("ODMO_PG_RETENTION_INTERVAL_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(60);
+        tokio::spawn(async move {
+            if interval_secs == 0 {
+                info!("PostgreSQL retention sweeper disabled (ODMO_PG_RETENTION_INTERVAL_SECS=0)");
+                return;
+            }
+            let retention = RetentionConfig::default();
+            let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Skip immediate tick so startup stays quiet; first sweep runs after one interval.
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let pool = pg.pool();
+                let size = pool.size();
+                let idle = u32::try_from(pool.num_idle()).unwrap_or(u32::MAX);
+                let active = size.saturating_sub(idle);
+                let max_connections = pool.options().get_max_connections();
+                if max_connections > 0 && active.saturating_mul(100) >= max_connections.saturating_mul(80) {
+                    warn!(
+                        active,
+                        idle,
+                        size,
+                        max_connections,
+                        "PostgreSQL connection pool utilization >= 80%"
+                    );
+                } else {
+                    debug!(active, idle, size, max_connections, "PostgreSQL pool telemetry");
+                }
+
+                let now_unix = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or(0);
+                match pg.run_retention_sweep(&retention, now_unix).await {
+                    Ok(report) => {
+                        if report.total_pruned() > 0 {
+                            info!(?report, "PostgreSQL retention sweep pruned expired rows");
+                        } else {
+                            debug!("PostgreSQL retention sweep completed with 0 rows pruned");
+                        }
+                    }
+                    Err(error) => {
+                        warn!("PostgreSQL retention sweep failed: {error:#}");
+                    }
+                }
+            }
+        })
+    });
 
     let session_factory = GameSessionFactory::new();
     let listener = TcpListener::bind(&bind)
@@ -128,17 +192,36 @@ async fn main() -> anyhow::Result<()> {
     info!("game service listening on {bind}");
 
     loop {
-        let (socket, address) = listener.accept().await?;
-        info!("accepted game connection from {address}");
-        let app = app.clone();
-        let broadcast = broadcast.clone();
-        let mut session = session_factory.create();
-        tokio::spawn(async move {
-            if let Err(error) = serve_client(socket, &app, &mut session, &broadcast).await {
-                error!("game session ended with error: {error:#}");
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (socket, address) = accepted?;
+                info!("accepted game connection from {address}");
+                let app = app.clone();
+                let broadcast = broadcast.clone();
+                let mut session = session_factory.create();
+                tokio::spawn(async move {
+                    if let Err(error) = serve_client(socket, &app, &mut session, &broadcast).await {
+                        error!("game session ended with error: {error:#}");
+                    }
+                });
             }
-        });
+            signal = tokio::signal::ctrl_c() => {
+                if let Err(error) = signal {
+                    warn!("failed waiting for shutdown signal: {error}");
+                }
+                info!("shutdown signal received; stopping game service");
+                break;
+            }
+        }
     }
+
+    if let Some(handle) = maintenance_task {
+        handle.abort();
+    }
+    if let Some(pg) = backend.pg_repository() {
+        pg.pool().close().await;
+    }
+    Ok(())
 }
 
 async fn serve_client(

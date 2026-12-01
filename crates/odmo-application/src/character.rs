@@ -445,6 +445,11 @@ impl CharacterApplication {
         }
     }
 
+    pub fn with_portal_bridge(mut self, portal_bridge: PortalBridge) -> Self {
+        self.portal_bridge = portal_bridge;
+        self
+    }
+
     pub fn handle_request(
         &self,
         session: &mut CharacterSession,
@@ -576,12 +581,14 @@ impl CharacterApplication {
                     character.map_id = DEFAULT_START_MAP_ID;
                     character.x = DEFAULT_START_X;
                     character.y = DEFAULT_START_Y;
-                    let _ = self.repository.update_character_map(
-                        character.id,
-                        DEFAULT_START_MAP_ID,
-                        DEFAULT_START_X,
-                        DEFAULT_START_Y,
-                    );
+                    self.repository
+                        .update_character_map(
+                            character.id,
+                            DEFAULT_START_MAP_ID,
+                            DEFAULT_START_X,
+                            DEFAULT_START_Y,
+                        )
+                        .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
                 }
 
                 session.selected_character_id = Some(character.id);
@@ -589,13 +596,13 @@ impl CharacterApplication {
                 let access_code = session
                     .access_code
                     .ok_or(CharacterFlowError::Unauthenticated)?;
-                let _ = self
-                    .portal_bridge
+                self.portal_bridge
                     .store_game_session_ticket(&GameSessionTicket {
                         token: access_code.to_string(),
                         account_id,
                         character_id: character.id,
-                    });
+                    })
+                    .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
 
                 Ok(vec![ConnectGameServerInfoPacket {
                     address: self.config.game_server.address.clone(),

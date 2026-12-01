@@ -956,6 +956,7 @@ dependencies = [
  "csv",
  "dashmap",
  "odmo-application",
+ "odmo-protocol",
  "odmo-types",
  "roxmltree",
  "serde",

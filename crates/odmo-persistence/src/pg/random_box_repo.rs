@@ -2,29 +2,27 @@ use odmo_application::game::RandomBoxRepository;
 use odmo_types::RandomBoxReward;
 
 use super::PgRepository;
+use super::convert::{i32_to_u16, i64_to_u32};
 
 impl RandomBoxRepository for PgRepository {
-    /// Weighted reward pool a random box rolls a single reward from.
-    ///
-    /// The pool is built in code as a small demo set so the dev environment has
-    /// rollable rewards without a dedicated catalog table.
     fn random_box_rewards(&self) -> anyhow::Result<Vec<RandomBoxReward>> {
-        Ok(vec![
-            RandomBoxReward {
-                item_id: 5101,
-                amount: 1,
-                weight: 60,
-            },
-            RandomBoxReward {
-                item_id: 5102,
-                amount: 2,
-                weight: 30,
-            },
-            RandomBoxReward {
-                item_id: 90600,
-                amount: 1,
-                weight: 10,
-            },
-        ])
+        let pool = self.pool().clone();
+        self.block_on(async move {
+            let rows: Vec<(i32, i32, i64)> = sqlx::query_as(
+                "SELECT item_id, amount, weight FROM random_box_rewards ORDER BY sort_order ASC",
+            )
+            .fetch_all(&pool)
+            .await?;
+
+            rows.into_iter()
+                .map(|(item_id, amount, weight)| {
+                    Ok(RandomBoxReward {
+                        item_id,
+                        amount: i32_to_u16(amount, "random_box_rewards.amount")?,
+                        weight: i64_to_u32(weight, "random_box_rewards.weight")?,
+                    })
+                })
+                .collect()
+        })
     }
 }
