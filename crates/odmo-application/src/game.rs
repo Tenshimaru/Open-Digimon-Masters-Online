@@ -637,11 +637,36 @@ impl GameApplication {
         let portal_bridge = PortalBridge::from_json(config.portal_state_dir)
             .expect("portal bridge should initialize");
         let mut guild_runtime = GuildRuntimeState::default();
-        if let Ok(guilds) = repository.load_guilds() {
-            for guild in guilds {
-                guild_runtime.insert_snapshot(guild);
+        match repository.load_guilds() {
+            Ok(guilds) => {
+                for guild in guilds {
+                    guild_runtime.insert_snapshot(guild);
+                }
+            }
+            Err(error) => {
+                tracing::error!("failed to preload guilds from repository: {error:#}");
             }
         }
+        Self::from_parts(portal_bridge, repository, guild_runtime)
+    }
+
+    pub fn try_new(
+        _config: GameServiceConfig,
+        repository: Arc<dyn GameRepository>,
+        portal_bridge: PortalBridge,
+    ) -> anyhow::Result<Self> {
+        let mut guild_runtime = GuildRuntimeState::default();
+        for guild in repository.load_guilds()? {
+            guild_runtime.insert_snapshot(guild);
+        }
+        Ok(Self::from_parts(portal_bridge, repository, guild_runtime))
+    }
+
+    fn from_parts(
+        portal_bridge: PortalBridge,
+        repository: Arc<dyn GameRepository>,
+        guild_runtime: GuildRuntimeState,
+    ) -> Self {
         Self {
             portal_bridge,
             repository,
@@ -652,6 +677,11 @@ impl GameApplication {
             game_server_address: "127.0.0.1".to_string(),
             game_server_port: 7003,
         }
+    }
+
+    pub fn with_portal_bridge(mut self, portal_bridge: PortalBridge) -> Self {
+        self.portal_bridge = portal_bridge;
+        self
     }
 
     pub fn with_broadcast(mut self, broadcast: Arc<dyn crate::BroadcastSink>) -> Self {
@@ -731,9 +761,7 @@ impl GameApplication {
                     "Sending GameInitialInfoPacket (1003)"
                 );
                 let mut responses = vec![GameInitialInfoPacket { character }.encode()];
-                if let Ok(union_init) = self.build_union_init_data(session) {
-                    responses.push(union_init);
-                }
+                responses.push(self.build_union_init_data(session)?);
                 Ok(responses)
             }
             GameRequest::ComplementarInformation => {
@@ -869,26 +897,30 @@ impl GameApplication {
                 }
 
                 let now_unix = current_unix_timestamp() as u32;
-                if let Ok(expired_ids) = self.repository.purge_expired_mails(character_id, now_unix) {
-                    for mail_id in expired_ids {
-                        responses.push(
-                            RawNoticePacket {
-                                opcode: game_opcode::NOTICE_16055,
-                                body: RawNoticeBody::DoubleWord(mail_id),
-                            }
-                            .encode(),
-                        );
-                    }
+                let expired_ids = self
+                    .repository
+                    .purge_expired_mails(character_id, now_unix)
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                for mail_id in expired_ids {
+                    responses.push(
+                        RawNoticePacket {
+                            opcode: game_opcode::NOTICE_16055,
+                            body: RawNoticeBody::DoubleWord(mail_id),
+                        }
+                        .encode(),
+                    );
                 }
-                if let Ok(mails) = self.repository.list_mails_by_character(character_id) {
-                    let unread_rows: Vec<MailInfoRow> = mails
-                        .iter()
-                        .filter(|mail| !mail.is_read)
-                        .map(mail_record_to_info_row)
-                        .collect();
-                    if !unread_rows.is_empty() {
-                        responses.push(MailRecvPacket { rows: unread_rows }.encode());
-                    }
+                let mails = self
+                    .repository
+                    .list_mails_by_character(character_id)
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                let unread_rows: Vec<MailInfoRow> = mails
+                    .iter()
+                    .filter(|mail| !mail.is_read)
+                    .map(mail_record_to_info_row)
+                    .collect();
+                if !unread_rows.is_empty() {
+                    responses.push(MailRecvPacket { rows: unread_rows }.encode());
                 }
 
                 if !session.announced_friend_connect {
@@ -897,20 +929,19 @@ impl GameApplication {
                     session.announced_friend_connect = true;
                 }
 
-                // Unlock map region (non-blocking, best-effort)
-                let _ = self.repository.update_character_map_region(
-                    character_id,
-                    character.map_id,
-                    true,
-                );
+                self.repository
+                    .update_character_map_region(character_id, character.map_id, true)
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-                // Mark character state as Ready (non-blocking)
-                let _ = self.repository.update_character_state(character_id, 1);
+                self.repository
+                    .update_character_state(character_id, 1)
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-                // Update welcome flag to false (non-blocking)
-                let _ = self
-                    .repository
-                    .update_welcome_flag(session.account_id.unwrap_or(0), false);
+                if let Some(account_id) = session.account_id {
+                    self.repository
+                        .update_welcome_flag(account_id, false)
+                        .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                }
 
                 responses.extend(
                     self.register_map_presence(session, &character)
@@ -4020,9 +4051,9 @@ impl GameApplication {
             .update_partner_position(character.id, dest_x, dest_y, 0.0)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         if unlock_region {
-            let _ = self
-                .repository
-                .update_character_map_region(character.id, dest_map_id, true);
+            self.repository
+                .update_character_map_region(character.id, dest_map_id, true)
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
         let updated = self
@@ -6513,8 +6544,16 @@ impl GameApplication {
             if !broadcast.is_online(member_id) {
                 continue;
             }
-            let Ok(Some(viewer)) = self.repository.character_by_id(member_id) else {
-                continue;
+            let viewer = match self.repository.character_by_id(member_id) {
+                Ok(Some(viewer)) => viewer,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        member_id,
+                        "failed to load party member for map-change broadcast: {error:#}"
+                    );
+                    continue;
+                }
             };
             let packet = self.party_member_map_change_packet_for_viewer(&viewer, character, slot);
             let _ = broadcast.send_to(member_id, &packet);
@@ -7213,7 +7252,10 @@ impl GameApplication {
             }
         }
 
-        let item_assets = self.repository.item_assets().unwrap_or_default();
+        let item_assets = self
+            .repository
+            .item_assets()
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let max_overlap = max_overlap_for_item(&item_assets, npc_item.item_id);
         let Some(placed_slots) = place_item_delta(&mut next_inventory, npc_item.item_id, qty, max_overlap)
         else {
@@ -7267,9 +7309,11 @@ impl GameApplication {
         let shop = self
             .repository
             .shop_by_npc(npc_id, character.map_id)
-            .ok()
-            .flatten();
-        let item_assets = self.repository.item_assets().unwrap_or_default();
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let item_assets = self
+            .repository
+            .item_assets()
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let slot_idx = usize::from(item_slot);
         let Some(existing) = character.inventory.items.get(slot_idx) else {
@@ -7328,9 +7372,11 @@ impl GameApplication {
         let shop = self
             .repository
             .shop_by_npc(npc_id, character.map_id)
-            .ok()
-            .flatten();
-        let item_assets = self.repository.item_assets().unwrap_or_default();
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let item_assets = self
+            .repository
+            .item_assets()
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut next_inventory = character.inventory.clone();
         let mut next_log = character.npc_repurchase_log.clone();
@@ -7426,9 +7472,11 @@ impl GameApplication {
         let shop = self
             .repository
             .shop_by_npc(npc_id, character.map_id)
-            .ok()
-            .flatten();
-        let item_assets = self.repository.item_assets().unwrap_or_default();
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let item_assets = self
+            .repository
+            .item_assets()
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let unit_price =
             resolve_sell_unit_price(shop.as_ref(), &item_assets, item.item_id, false);
         let cost = unit_price.saturating_mul(i64::from(item.amount.max(1)));
@@ -7521,7 +7569,10 @@ impl GameApplication {
             return fail(1);
         };
 
-        let item_assets = self.repository.item_assets().unwrap_or_default();
+        let item_assets = self
+            .repository
+            .item_assets()
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let max_overlap = max_overlap_for_item(&item_assets, recipe.output_item_id);
         let output_total = recipe.output_amount.saturating_mul(qty);
         let Some(output_slots) = place_item_delta(
@@ -7588,7 +7639,10 @@ impl GameApplication {
 
         let apply_items = quest_apply_items(quest_id);
         if !apply_items.is_empty() {
-            let item_assets = self.repository.item_assets().unwrap_or_default();
+            let item_assets = self
+            .repository
+            .item_assets()
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
             let mut next_inventory = character.inventory.clone();
             for &(item_id, amount) in apply_items {
                 let max_overlap = max_overlap_for_item(&item_assets, item_id);
@@ -7628,7 +7682,10 @@ impl GameApplication {
 
         let qid_u16 = quest_id.max(0) as u16;
         let reward = quest_reward_spec(quest_id);
-        let item_assets = self.repository.item_assets().unwrap_or_default();
+        let item_assets = self
+            .repository
+            .item_assets()
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut next_inventory = character.inventory.clone();
         let mut reward_rows = Vec::new();
@@ -7819,20 +7876,21 @@ impl GameApplication {
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
-        if let Ok(Some(updated)) = self.repository.character_by_id(character_id) {
-            let status = UpdateStatusPacket { character: updated }.encode();
-            if let Some(broadcast) = &self.broadcast {
-                let _ = broadcast.send_to_visible(
-                    character.map_id,
-                    character.channel,
-                    character.id,
-                    &status,
-                );
-            }
-            return Ok(vec![status]);
+        let updated = self
+            .repository
+            .character_by_id(character_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+        let status = UpdateStatusPacket { character: updated }.encode();
+        if let Some(broadcast) = &self.broadcast {
+            let _ = broadcast.send_to_visible(
+                character.map_id,
+                character.channel,
+                character.id,
+                &status,
+            );
         }
-
-        Ok(Vec::new())
+        Ok(vec![status])
     }
 
     fn handle_remove_buff(
@@ -8147,7 +8205,10 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
-        let item_assets = self.repository.item_assets().unwrap_or_default();
+        let item_assets = self
+            .repository
+            .item_assets()
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let unit_price = resolve_sell_unit_price(None, &item_assets, existing.item_id, true);
         let Some((refund, _, _)) =
             apply_sell_delta(&mut character.inventory, None, idx, count, unit_price)
@@ -8338,7 +8399,7 @@ impl GameApplication {
             return Ok(vec![writer.finalize()]);
         }
 
-        // Charge bits, deliver to inventory, deduct from listing.
+        // Validate seller and reserve inventory space before debiting buyer bits.
         let new_bits = character.inventory_bits - total_cost;
         let mut inventory = character.inventory.clone();
         let target_slot = inventory.items.iter().position(|i| i.item_id == 0);
@@ -8349,6 +8410,29 @@ impl GameApplication {
             writer.write_u8(0);
             return Ok(vec![writer.finalize()]);
         };
+        let Some(seller) = self
+            .repository
+            .character_by_id(owner_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        else {
+            let mut writer = odmo_protocol::writer::PacketWriter::new(
+                odmo_protocol::opcode::game::TAMER_SHOP_BUY,
+            );
+            writer.write_u8(0);
+            return Ok(vec![writer.finalize()]);
+        };
+        if !seller
+            .tamer_shop_listings
+            .iter()
+            .any(|l| l.item_id == item_id && l.amount >= amount)
+        {
+            let mut writer = odmo_protocol::writer::PacketWriter::new(
+                odmo_protocol::opcode::game::TAMER_SHOP_BUY,
+            );
+            writer.write_u8(0);
+            return Ok(vec![writer.finalize()]);
+        }
+
         inventory.items[target_slot] = odmo_types::ItemRecord::new(item_id, amount as i32);
 
         self.repository
@@ -8359,19 +8443,17 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         // Deduct from the seller's listing and credit them.
-        if let Ok(Some(seller)) = self.repository.character_by_id(owner_id) {
-            let mut listings = seller.tamer_shop_listings.clone();
-            if let Some(l) = listings.iter_mut().find(|l| l.item_id == item_id) {
-                l.amount = (l.amount - amount).max(0);
-            }
-            listings.retain(|l| l.amount > 0);
-            self.repository
-                .update_tamer_shop(owner_id, listings)
-                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-            self.repository
-                .update_inventory_bits(owner_id, seller.inventory_bits + total_cost)
-                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let mut listings = seller.tamer_shop_listings.clone();
+        if let Some(l) = listings.iter_mut().find(|l| l.item_id == item_id) {
+            l.amount = (l.amount - amount).max(0);
         }
+        listings.retain(|l| l.amount > 0);
+        self.repository
+            .update_tamer_shop(owner_id, listings)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        self.repository
+            .update_inventory_bits(owner_id, seller.inventory_bits + total_cost)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer =
             odmo_protocol::writer::PacketWriter::new(odmo_protocol::opcode::game::TAMER_SHOP_BUY);
@@ -10240,20 +10322,22 @@ impl GameApplication {
         session: &GameSession,
         target_handler: u32,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        let target = session
+        let target = match session
             .viewed_characters
             .values()
             .find(|character| matches_tamer_target_handler(character, target_handler))
             .cloned()
-            .or_else(|| {
-                let character_id = session.character_id?;
-                let character = self.repository.character_by_id(character_id).ok()??;
-                if matches_tamer_target_handler(&character, target_handler) {
-                    Some(character)
-                } else {
-                    None
-                }
-            });
+        {
+            Some(found) => Some(found),
+            None => match session.character_id {
+                Some(character_id) => self
+                    .repository
+                    .character_by_id(character_id)
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?
+                    .filter(|character| matches_tamer_target_handler(character, target_handler)),
+                None => None,
+            },
+        };
 
         let packet = if let Some(character) = target {
             let mut packet = OtherTamerDetailInfoPacket::empty(target_handler);

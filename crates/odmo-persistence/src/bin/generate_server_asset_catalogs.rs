@@ -1017,21 +1017,32 @@ async fn sync_postgres(
     item_assets: Option<&[ItemAsset]>,
     digimon_assets: Option<&[DigimonAsset]>,
 ) -> Result<()> {
+    const CHUNK_SIZE: usize = 500;
     let pool = PgPool::connect(database_url).await?;
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('odmo_seed_asset_catalogs'))")
+        .execute(&mut *tx)
+        .await?;
 
     if let Some(evolution_assets) = evolution_assets {
         sqlx::query("DELETE FROM evolution_assets")
             .execute(&mut *tx)
             .await?;
 
-        for asset in evolution_assets {
+        for chunk in evolution_assets.chunks(CHUNK_SIZE) {
+            let mut ids = Vec::with_capacity(chunk.len());
+            let mut payloads = Vec::with_capacity(chunk.len());
+            for asset in chunk {
+                ids.push(asset.base_type);
+                payloads.push(serde_json::to_value(asset)?);
+            }
             sqlx::query(
-                "INSERT INTO evolution_assets (base_type, payload) VALUES ($1, $2)
+                "INSERT INTO evolution_assets (base_type, payload) \
+                 SELECT * FROM UNNEST($1::int4[], $2::jsonb[]) \
                  ON CONFLICT (base_type) DO UPDATE SET payload = EXCLUDED.payload",
             )
-            .bind(asset.base_type)
-            .bind(serde_json::to_value(asset)?)
+            .bind(&ids)
+            .bind(&payloads)
             .execute(&mut *tx)
             .await?;
         }
@@ -1042,13 +1053,20 @@ async fn sync_postgres(
             .execute(&mut *tx)
             .await?;
 
-        for asset in item_assets {
+        for chunk in item_assets.chunks(CHUNK_SIZE) {
+            let mut ids = Vec::with_capacity(chunk.len());
+            let mut payloads = Vec::with_capacity(chunk.len());
+            for asset in chunk {
+                ids.push(asset.item_id);
+                payloads.push(serde_json::to_value(asset)?);
+            }
             sqlx::query(
-                "INSERT INTO item_assets (item_id, payload) VALUES ($1, $2)
+                "INSERT INTO item_assets (item_id, payload) \
+                 SELECT * FROM UNNEST($1::int4[], $2::jsonb[]) \
                  ON CONFLICT (item_id) DO UPDATE SET payload = EXCLUDED.payload",
             )
-            .bind(asset.item_id)
-            .bind(serde_json::to_value(asset)?)
+            .bind(&ids)
+            .bind(&payloads)
             .execute(&mut *tx)
             .await?;
         }
@@ -1059,13 +1077,20 @@ async fn sync_postgres(
             .execute(&mut *tx)
             .await?;
 
-        for asset in digimon_assets {
+        for chunk in digimon_assets.chunks(CHUNK_SIZE) {
+            let mut ids = Vec::with_capacity(chunk.len());
+            let mut payloads = Vec::with_capacity(chunk.len());
+            for asset in chunk {
+                ids.push(asset.digimon_id);
+                payloads.push(serde_json::to_value(asset)?);
+            }
             sqlx::query(
-                "INSERT INTO digimon_assets (digimon_id, payload) VALUES ($1, $2)
+                "INSERT INTO digimon_assets (digimon_id, payload) \
+                 SELECT * FROM UNNEST($1::int4[], $2::jsonb[]) \
                  ON CONFLICT (digimon_id) DO UPDATE SET payload = EXCLUDED.payload",
             )
-            .bind(asset.digimon_id)
-            .bind(serde_json::to_value(asset)?)
+            .bind(&ids)
+            .bind(&payloads)
             .execute(&mut *tx)
             .await?;
         }

@@ -1,5 +1,7 @@
 pub mod pg;
 
+pub use pg::{PgPortalStore, RetentionConfig, RetentionSweepReport, ServiceRole};
+
 use std::{
     collections::HashMap,
     fs,
@@ -19,6 +21,7 @@ use odmo_application::{
         NpcShopDefinition, NpcShopItem, NpcShopRepository, PortalDefinition, PortalRepository,
         RandomBoxRepository, UnionCombineRepository,
     },
+    portal::PortalBridge,
 };
 use odmo_types::{
     AccessLevel, Account, AccountId, AccountSuspension, ChannelAvailability, CharacterSummary,
@@ -29,7 +32,7 @@ use odmo_types::{
     DigiSummonProduct, DigiSummonReward, DigiSummonTicket, DigimonAsset, DropSummary,
     EvolutionAsset, ExtraEvolutionNpc, GuildSnapshot, ItemAsset, ItemRecord, MailRecord,
     MobSummary, PartnerSlotSnapshot, RandomBoxReward, ServerDescriptor, UnionCombineCatalog,
-    UserSettingEntry,
+    UnionHackSlotRow, UserSettingEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +84,22 @@ pub(crate) fn load_item_asset_catalog() -> anyhow::Result<Vec<ItemAsset>> {
 
 pub(crate) fn load_digimon_asset_catalog() -> anyhow::Result<Vec<DigimonAsset>> {
     read_json_catalog(DIGIMON_ASSET_CATALOG_PATH)
+}
+
+pub(crate) fn server_asset_catalogs_sha256() -> anyhow::Result<String> {
+    let evo = fs::read(workspace_path(EVOLUTION_ASSET_CATALOG_PATH))
+        .with_context(|| format!("failed to read '{EVOLUTION_ASSET_CATALOG_PATH}'"))?;
+    let items = fs::read(workspace_path(ITEM_ASSET_CATALOG_PATH))
+        .with_context(|| format!("failed to read '{ITEM_ASSET_CATALOG_PATH}'"))?;
+    let digimons = fs::read(workspace_path(DIGIMON_ASSET_CATALOG_PATH))
+        .with_context(|| format!("failed to read '{DIGIMON_ASSET_CATALOG_PATH}'"))?;
+    Ok(pg::compute_catalog_sha256(&[&evo, &items, &digimons]))
+}
+
+pub(crate) fn demo_world_snapshot() -> WorldSnapshot {
+    let mut snapshot = WorldSnapshot::demo();
+    normalize_legacy_snapshot(&mut snapshot);
+    snapshot
 }
 
 fn active_partner_snapshot(character: &CharacterSummary) -> PartnerSlotSnapshot {
@@ -244,29 +263,51 @@ pub enum PersistenceBackend {
 /// catalogs automatically. Demo world/account seeds are opt-in via
 /// `ODMO_SEED_DEMO=1`.
 pub async fn initialize_backend() -> anyhow::Result<PersistenceBackend> {
+    initialize_backend_for(ServiceRole::Game).await
+}
+
+/// Initialize the persistence backend tailored to the calling service role.
+///
+/// Priority:
+/// 1. `ODMO_DATABASE_URL` -> PostgreSQL (production)
+/// 2. `ODMO_DEV_MODE=1` -> JSON file (development)
+/// 3. Neither set -> explicit startup error
+pub async fn initialize_backend_for(role: ServiceRole) -> anyhow::Result<PersistenceBackend> {
     if let Ok(database_url) = std::env::var("ODMO_DATABASE_URL") {
-        tracing::info!("using PostgreSQL persistence");
-        let pg = pg::PgRepository::open(&database_url)
-            .await
-            .context("failed to connect to PostgreSQL")?;
-        pg.migrate().await.context("failed to run migrations")?;
-        pg.prepare_runtime()
-            .await
-            .context("failed to prepare PostgreSQL runtime state")?;
-        if demo_seed_enabled() {
-            pg.seed_demo_world()
+        if !database_url.trim().is_empty() {
+            tracing::info!(service = role.application_name(), "using PostgreSQL persistence");
+            let pg = pg::PgRepository::open_for(&database_url, role)
                 .await
-                .context("failed to seed PostgreSQL demo data")?;
+                .context("failed to connect to PostgreSQL")?;
+            pg.migrate().await.context("failed to run migrations")?;
+            pg.prepare_runtime_for(role)
+                .await
+                .context("failed to prepare PostgreSQL runtime state")?;
+            if demo_seed_enabled() {
+                pg.seed_demo_world()
+                    .await
+                    .context("failed to seed PostgreSQL demo data")?;
+            }
+            return Ok(PersistenceBackend::Pg(Arc::new(pg)));
         }
-        Ok(PersistenceBackend::Pg(Arc::new(pg)))
-    } else if std::env::var("ODMO_DEV_MODE").is_ok() {
-        tracing::warn!("using JSON file persistence (dev mode — not for production)");
+    }
+
+    if std::env::var("ODMO_DEV_MODE").is_ok() {
+        tracing::warn!(
+            service = role.application_name(),
+            "using JSON file persistence (dev mode — not for production)"
+        );
         let repository_path = std::env::var("ODMO_REPOSITORY_PATH")
             .map(PathBuf::from)
             .unwrap_or_else(|_| std::env::temp_dir().join("odmo-data").join("world.json"));
         let repo = JsonRepository::open_or_create(repository_path)
             .context("failed to initialize JSON repository")?;
         Ok(PersistenceBackend::Json(Arc::new(repo)))
+    } else if std::env::var("DATABASE_URL").is_ok() {
+        anyhow::bail!(
+            "DATABASE_URL is set, but ODMO services require ODMO_DATABASE_URL for PostgreSQL \
+             or ODMO_DEV_MODE=1 for JSON file persistence."
+        )
     } else {
         anyhow::bail!(
             "no persistence backend configured. \
@@ -318,6 +359,24 @@ impl PersistenceBackend {
         match self.as_ref() {
             PersistenceBackend::Pg(pg) => pg.clone() as Arc<dyn GameRepository>,
             PersistenceBackend::Json(json) => json.clone() as Arc<dyn GameRepository>,
+        }
+    }
+
+    /// Build a cross-service `PortalBridge`: PostgreSQL-backed in production mode,
+    /// JSON file-backed in `ODMO_DEV_MODE`.
+    pub fn portal_bridge(&self, fallback_dir: PathBuf) -> anyhow::Result<PortalBridge> {
+        match self {
+            PersistenceBackend::Pg(pg) => Ok(PortalBridge::from_store(pg.portal_store())),
+            PersistenceBackend::Json(_) => PortalBridge::from_json(fallback_dir),
+        }
+    }
+
+    /// Access the underlying `PgRepository` when running in PostgreSQL mode
+    /// (for background retention sweeps, pool health metrics, and graceful shutdown).
+    pub fn pg_repository(&self) -> Option<Arc<pg::PgRepository>> {
+        match self {
+            PersistenceBackend::Pg(pg) => Some(pg.clone()),
+            PersistenceBackend::Json(_) => None,
         }
     }
 }
@@ -393,7 +452,14 @@ impl JsonRepository {
 impl AccountRepository for JsonRepository {
     fn account_by_username(&self, username: &str) -> anyhow::Result<Option<Account>> {
         let state = self.state.read().expect("repository poisoned");
-        Ok(state.accounts.get(username).cloned())
+        if let Some(exact) = state.accounts.get(username) {
+            return Ok(Some(exact.clone()));
+        }
+        Ok(state
+            .accounts
+            .values()
+            .find(|account| account.username.eq_ignore_ascii_case(username))
+            .cloned())
     }
 
     fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
@@ -553,10 +619,25 @@ impl CharacterRepository for JsonRepository {
             return Ok(false);
         };
 
-        let original_len = characters.len();
-        characters.retain(|character| character.slot != slot);
-        let deleted = characters.len() != original_len;
+        let mut removed_ids = Vec::new();
+        characters.retain(|character| {
+            if character.slot == slot {
+                removed_ids.push(character.id);
+                false
+            } else {
+                true
+            }
+        });
+        let deleted = !removed_ids.is_empty();
         if deleted {
+            state
+                .mails
+                .retain(|m| !removed_ids.contains(&m.recipient_character_id));
+            for guild in state.guilds.values_mut() {
+                guild
+                    .members
+                    .retain(|m| !removed_ids.contains(&m.character_id));
+            }
             self.persist(&state)?;
         }
         Ok(deleted)
@@ -758,12 +839,23 @@ impl CharacterRepository for JsonRepository {
         account_warehouse: odmo_types::InventorySnapshot,
     ) -> anyhow::Result<()> {
         let mut state = self.state.write().expect("repository poisoned");
-        for characters in state.characters_by_account.values_mut() {
-            if let Some(ch) = characters.iter_mut().find(|c| c.id == character_id) {
-                ch.account_warehouse = Some(account_warehouse);
-                self.persist(&state)?;
-                return Ok(());
+        let target_account_id = state
+            .characters_by_account
+            .iter()
+            .find_map(|(acc_id, chars)| {
+                chars
+                    .iter()
+                    .any(|c| c.id == character_id)
+                    .then_some(*acc_id)
+            });
+        if let Some(acc_id) = target_account_id
+            && let Some(characters) = state.characters_by_account.get_mut(&acc_id)
+        {
+            for ch in characters.iter_mut() {
+                ch.account_warehouse = Some(account_warehouse.clone());
+                ch.account_warehouse_size = account_warehouse.size;
             }
+            self.persist(&state)?;
         }
         Ok(())
     }
@@ -817,8 +909,19 @@ impl CharacterRepository for JsonRepository {
     fn update_welcome_flag(&self, _account_id: AccountId, _welcome: bool) -> anyhow::Result<()> {
         Ok(())
     }
-    fn update_partner_type(&self, _character_id: u64, _new_type: i32) -> anyhow::Result<()> {
-        Ok(())
+    fn update_partner_type(&self, character_id: u64, new_type: i32) -> anyhow::Result<()> {
+        self.mutate_character(character_id, move |c| {
+            c.partner_current_type = new_type;
+            c.partner_model = new_type;
+            if let Some(slot) = c
+                .partner_slots
+                .iter_mut()
+                .find(|p| p.slot == c.partner_current_slot)
+            {
+                slot.digimon_type = new_type;
+                slot.model = new_type;
+            }
+        })
     }
     fn update_partner_roster(
         &self,
@@ -1011,6 +1114,14 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| {
             c.partner_current_hp = current_hp.clamp(0, c.partner_hp);
             c.partner_current_ds = current_ds.clamp(0, c.partner_ds);
+            if let Some(slot) = c
+                .partner_slots
+                .iter_mut()
+                .find(|p| p.slot == c.partner_current_slot)
+            {
+                slot.current_hp = c.partner_current_hp;
+                slot.current_ds = c.partner_current_ds;
+            }
         })
     }
 
@@ -1057,6 +1168,49 @@ impl CharacterRepository for JsonRepository {
                 slot.level = c.partner_level;
             }
         })
+    }
+
+    fn union_hack_slots(&self, character_id: u64) -> anyhow::Result<Vec<UnionHackSlotRow>> {
+        let state = self.state.read().expect("repository poisoned");
+        Ok(state
+            .characters_by_account
+            .values()
+            .flatten()
+            .find(|c| c.id == character_id)
+            .map(|c| c.union_hack_slots.clone())
+            .unwrap_or_default())
+    }
+
+    fn update_union_hack_slot(
+        &self,
+        character_id: u64,
+        slot: u8,
+        part_id: i32,
+        grade: i16,
+    ) -> anyhow::Result<bool> {
+        let idx = usize::from(slot);
+        let mut state = self.state.write().expect("repository poisoned");
+        for characters in state.characters_by_account.values_mut() {
+            if let Some(ch) = characters.iter_mut().find(|c| c.id == character_id) {
+                if idx >= ch.union_hack_slots.len() {
+                    if idx >= 16 {
+                        return Ok(false);
+                    }
+                    ch.union_hack_slots
+                        .resize_with(idx + 1, UnionHackSlotRow::default);
+                }
+                if ch.union_hack_slots[idx].locked {
+                    anyhow::bail!(
+                        "union hack slot {slot} is locked on character_id={character_id}"
+                    );
+                }
+                ch.union_hack_slots[idx].part_id = part_id;
+                ch.union_hack_slots[idx].grade = grade;
+                self.persist(&state)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn search_characters_by_name(
@@ -1792,26 +1946,26 @@ pub(crate) fn get_npc_shops() -> Vec<NpcShopDefinition> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct WorldSnapshot {
-    accounts: HashMap<String, Account>,
-    servers: Vec<ServerDescriptor>,
-    characters_by_account: HashMap<AccountId, Vec<CharacterSummary>>,
-    mobs_by_map: HashMap<String, Vec<MobSummary>>,
-    drops_by_map: HashMap<String, Vec<DropSummary>>,
-    digi_summon_products: Vec<DigiSummonProduct>,
-    extra_evolution_npcs: Vec<ExtraEvolutionNpc>,
-    digi_combine_catalog: DigiCombineCatalog,
-    union_combine_catalog: UnionCombineCatalog,
-    random_box_rewards: Vec<RandomBoxReward>,
-    resource_hash_hex: Option<String>,
+pub(crate) struct WorldSnapshot {
+    pub(crate) accounts: HashMap<String, Account>,
+    pub(crate) servers: Vec<ServerDescriptor>,
+    pub(crate) characters_by_account: HashMap<AccountId, Vec<CharacterSummary>>,
+    pub(crate) mobs_by_map: HashMap<String, Vec<MobSummary>>,
+    pub(crate) drops_by_map: HashMap<String, Vec<DropSummary>>,
+    pub(crate) digi_summon_products: Vec<DigiSummonProduct>,
+    pub(crate) extra_evolution_npcs: Vec<ExtraEvolutionNpc>,
+    pub(crate) digi_combine_catalog: DigiCombineCatalog,
+    pub(crate) union_combine_catalog: UnionCombineCatalog,
+    pub(crate) random_box_rewards: Vec<RandomBoxReward>,
+    pub(crate) resource_hash_hex: Option<String>,
     #[serde(default)]
-    mails: Vec<MailRecord>,
+    pub(crate) mails: Vec<MailRecord>,
     #[serde(default)]
-    next_mail_id: u64,
+    pub(crate) next_mail_id: u64,
     #[serde(default)]
-    guilds: HashMap<u32, GuildSnapshot>,
+    pub(crate) guilds: HashMap<u32, GuildSnapshot>,
     #[serde(default)]
-    portals: Vec<PortalDefinition>,
+    pub(crate) portals: Vec<PortalDefinition>,
 }
 
 impl WorldSnapshot {

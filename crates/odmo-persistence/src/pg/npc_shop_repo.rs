@@ -1,6 +1,7 @@
 use odmo_application::game::{NpcShopDefinition, NpcShopItem, NpcShopRepository};
 
 use super::PgRepository;
+use super::convert::{decode_jsonb, i16_to_u8};
 
 #[derive(sqlx::FromRow)]
 struct NpcShopDbRow {
@@ -15,7 +16,8 @@ impl NpcShopRepository for PgRepository {
         let pool = self.pool().clone();
         self.block_on(async move {
             let row: Option<NpcShopDbRow> = sqlx::query_as(
-                "SELECT npc_id, map_id, shop_type, items FROM npc_shops WHERE npc_id = $1 AND map_id = $2",
+                "SELECT npc_id, map_id, shop_type, items \
+                 FROM npc_shops WHERE npc_id = $1 AND map_id = $2",
             )
             .bind(npc_id)
             .bind(map_id)
@@ -25,11 +27,12 @@ impl NpcShopRepository for PgRepository {
             let Some(row) = row else {
                 return Ok(None);
             };
-            let items: Vec<NpcShopItem> = serde_json::from_value(row.items)?;
+            let items: Vec<NpcShopItem> =
+                decode_jsonb(row.items, "npc_shops", "items", i64::from(row.npc_id))?;
             Ok(Some(NpcShopDefinition {
                 npc_id: row.npc_id,
                 map_id: row.map_id,
-                shop_type: row.shop_type.clamp(0, u8::MAX as i16) as u8,
+                shop_type: i16_to_u8(row.shop_type, "npc_shops.shop_type")?,
                 items,
             }))
         })

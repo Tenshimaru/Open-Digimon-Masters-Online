@@ -4,17 +4,21 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 use tracing::{error, info, warn};
+use tracing_subscriber::EnvFilter;
 
 use odmo_application::character::{
     CharacterApplication, CharacterFlowError, CharacterServiceConfig, CharacterSessionFactory,
 };
+use odmo_persistence::ServiceRole;
 use odmo_protocol::{CharacterRequest, PacketReader};
 use odmo_types::GameServerTarget;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,sqlx::query=warn,sqlx::postgres::notice=warn"));
     tracing_subscriber::fmt()
-        .with_env_filter("info")
+        .with_env_filter(env_filter)
         .with_target(false)
         .compact()
         .init();
@@ -30,9 +34,12 @@ async fn main() -> anyhow::Result<()> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("odmo-portal"));
 
-    let backend = std::sync::Arc::new(odmo_persistence::initialize_backend().await?);
+    let backend = std::sync::Arc::new(
+        odmo_persistence::initialize_backend_for(ServiceRole::Character).await?,
+    );
     let repository = backend.character_repository();
     let account_repository = backend.character_account_repository();
+    let portal_bridge = backend.portal_bridge(portal_state_dir.clone())?;
 
     let app = CharacterApplication::new(
         CharacterServiceConfig {
@@ -44,7 +51,8 @@ async fn main() -> anyhow::Result<()> {
         },
         repository,
         account_repository,
-    );
+    )
+    .with_portal_bridge(portal_bridge);
     let session_factory = CharacterSessionFactory::new();
     let listener = TcpListener::bind(&bind)
         .await
@@ -53,16 +61,32 @@ async fn main() -> anyhow::Result<()> {
     info!("character service listening on {bind}");
 
     loop {
-        let (socket, address) = listener.accept().await?;
-        info!("accepted character connection from {address}");
-        let app = app.clone();
-        let mut session = session_factory.create();
-        tokio::spawn(async move {
-            if let Err(error) = serve_client(socket, &app, &mut session).await {
-                error!("character session ended with error: {error:#}");
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (socket, address) = accepted?;
+                info!("accepted character connection from {address}");
+                let app = app.clone();
+                let mut session = session_factory.create();
+                tokio::spawn(async move {
+                    if let Err(error) = serve_client(socket, &app, &mut session).await {
+                        error!("character session ended with error: {error:#}");
+                    }
+                });
             }
-        });
+            signal = tokio::signal::ctrl_c() => {
+                if let Err(error) = signal {
+                    warn!("failed waiting for shutdown signal: {error}");
+                }
+                info!("shutdown signal received; stopping character service");
+                break;
+            }
+        }
     }
+
+    if let Some(pg) = backend.pg_repository() {
+        pg.pool().close().await;
+    }
+    Ok(())
 }
 
 async fn serve_client(

@@ -88,6 +88,11 @@ impl AccountApplication {
         }
     }
 
+    pub fn with_portal_bridge(mut self, portal_bridge: PortalBridge) -> Self {
+        self.portal_bridge = portal_bridge;
+        self
+    }
+
     pub fn handle_request(
         &self,
         session: &mut AccountSession,
@@ -137,7 +142,7 @@ impl AccountApplication {
 
                 let mut responses = vec![LoginRequestAnswerPacket::Success(screen).encode()];
                 if self.config.use_resource_hash
-                    && let Some(packet) = self.resources_hash_packet()
+                    && let Some(packet) = self.resources_hash_packet()?
                 {
                     responses.push(packet);
                 }
@@ -210,11 +215,11 @@ impl AccountApplication {
                     .find(|s| s.id == server_id as u32 || (server_id == 0 && s.id == 1))
                     .ok_or(AccountFlowError::UnknownServer(server_id as u32))?;
 
-                let access_code = self.issue_transfer_ticket(account_id, server.id);
+                let access_code = self.issue_transfer_ticket(account_id, server.id)?;
 
                 let mut responses = Vec::new();
                 if self.config.use_resource_hash
-                    && let Some(packet) = self.resources_hash_packet()
+                    && let Some(packet) = self.resources_hash_packet()?
                 {
                     responses.push(packet);
                 }
@@ -288,17 +293,21 @@ impl AccountApplication {
             .map_err(|error| AccountFlowError::Storage(error.to_string()))
     }
 
-    fn resources_hash_packet(&self) -> Option<Vec<u8>> {
-        self.repository
+    fn resources_hash_packet(&self) -> Result<Option<Vec<u8>>, AccountFlowError> {
+        let hash_hex = self
+            .repository
             .resource_hash_hex()
-            .ok()
-            .flatten()
-            .map(|hash_hex| ResourcesHashPacket { hash_hex }.encode())
+            .map_err(|error| AccountFlowError::Storage(error.to_string()))?;
+        Ok(hash_hex.map(|hash_hex| ResourcesHashPacket { hash_hex }.encode()))
     }
 
     /// Issue the ticket the character service consumes, keyed by a fresh access code
     /// that only this login's client receives. Returns the access code.
-    fn issue_transfer_ticket(&self, account_id: AccountId, server_id: u32) -> u32 {
+    fn issue_transfer_ticket(
+        &self,
+        account_id: AccountId,
+        server_id: u32,
+    ) -> Result<u32, AccountFlowError> {
         let access_code = crate::portal::new_access_code();
         let ticket = TransferTicket {
             token: access_code.to_string(),
@@ -306,10 +315,12 @@ impl AccountApplication {
             server_id,
         };
 
+        self.portal_bridge
+            .store_transfer_ticket(&ticket)
+            .map_err(|error| AccountFlowError::Storage(error.to_string()))?;
         let mut state = self.write_state();
-        state.transfer_tickets.insert(account_id, ticket.clone());
-        let _ = self.portal_bridge.store_transfer_ticket(&ticket);
-        access_code
+        state.transfer_tickets.insert(account_id, ticket);
+        Ok(access_code)
     }
 
     fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, AccountState> {

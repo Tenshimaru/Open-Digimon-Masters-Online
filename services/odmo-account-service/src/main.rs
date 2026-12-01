@@ -4,17 +4,21 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 use tracing::{error, info, warn};
+use tracing_subscriber::EnvFilter;
 
 use odmo_application::account::{
     AccountApplication, AccountFlowError, AccountServiceConfig, SessionFactory,
 };
+use odmo_persistence::ServiceRole;
 use odmo_protocol::{AccountRequest, PacketReader};
 use odmo_types::CharacterServerTarget;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,sqlx::query=warn,sqlx::postgres::notice=warn"));
     tracing_subscriber::fmt()
-        .with_env_filter("info")
+        .with_env_filter(env_filter)
         .with_target(false)
         .compact()
         .init();
@@ -30,8 +34,10 @@ async fn main() -> anyhow::Result<()> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("odmo-portal"));
 
-    let backend = std::sync::Arc::new(odmo_persistence::initialize_backend().await?);
+    let backend =
+        std::sync::Arc::new(odmo_persistence::initialize_backend_for(ServiceRole::Account).await?);
     let repository = backend.account_repository();
+    let portal_bridge = backend.portal_bridge(portal_state_dir.clone())?;
 
     let app = AccountApplication::new(
         AccountServiceConfig {
@@ -45,7 +51,8 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or(false),
         },
         repository,
-    );
+    )
+    .with_portal_bridge(portal_bridge);
     let session_factory = SessionFactory::new();
     let listener = TcpListener::bind(&bind)
         .await
@@ -54,18 +61,34 @@ async fn main() -> anyhow::Result<()> {
     info!("account service listening on {bind}");
 
     loop {
-        let (socket, address) = listener.accept().await?;
-        info!("accepted account connection from {address}");
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (socket, address) = accepted?;
+                info!("accepted account connection from {address}");
 
-        let app = app.clone();
-        let mut session = session_factory.create();
+                let app = app.clone();
+                let mut session = session_factory.create();
 
-        tokio::spawn(async move {
-            if let Err(error) = serve_client(socket, &app, &mut session).await {
-                error!("client session ended with error: {error:#}");
+                tokio::spawn(async move {
+                    if let Err(error) = serve_client(socket, &app, &mut session).await {
+                        error!("client session ended with error: {error:#}");
+                    }
+                });
             }
-        });
+            signal = tokio::signal::ctrl_c() => {
+                if let Err(error) = signal {
+                    warn!("failed waiting for shutdown signal: {error}");
+                }
+                info!("shutdown signal received; stopping account service");
+                break;
+            }
+        }
     }
+
+    if let Some(pg) = backend.pg_repository() {
+        pg.pool().close().await;
+    }
+    Ok(())
 }
 
 async fn serve_client(
