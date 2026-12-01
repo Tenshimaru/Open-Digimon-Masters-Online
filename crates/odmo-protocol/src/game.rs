@@ -5816,7 +5816,6 @@ impl SeasonPassPurchaseExpPacket {
             "season pass item count overflows u2"
         );
         let mut writer = PacketWriter::new(game::RES_SEASON_PASS_PURCHASE_EXP);
-        writer.write_u16(self.result);
         writer.write_u8(self.flag);
         writer.write_u16(self.exp_level.level);
         writer.write_u32(self.exp_level.exp);
@@ -5842,7 +5841,6 @@ impl SeasonPassUpdateMissionPacket {
 impl SeasonPassMissionRewardsPacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(game::RES_SEASON_PASS_GET_MISSION_REWARDS);
-        writer.write_u16(self.result);
         writer.write_u8(self.flag);
         writer.write_u32(self.value);
         writer.write_u16(self.exp_level.level);
@@ -24282,10 +24280,10 @@ mod sync_1006_preservation {
         .encode();
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::RES_SEASON_PASS_PURCHASE_EXP);
-        assert_eq!(raw.payload.len(), 2 + 1 + 6 + 2 + 8);
-        assert_eq!(raw.payload[9], 1); // item count
+        assert_eq!(raw.payload.len(), 1 + 6 + 2 + 8);
+        assert_eq!(raw.payload[7], 1); // item count
         assert_eq!(
-            &raw.payload[11..],
+            &raw.payload[9..],
             [5, 0, 0, 0, 6, 0, 7, 0]
         );
     }
@@ -24330,7 +24328,7 @@ mod sync_1006_preservation {
         .encode();
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::RES_SEASON_PASS_GET_MISSION_REWARDS);
-        assert_eq!(raw.payload, [1, 0, 2, 3, 0, 0, 0, 4, 0, 5, 0, 0, 0]);
+        assert_eq!(raw.payload, [2, 3, 0, 0, 0, 4, 0, 5, 0, 0, 0]);
     }
 
     fn season_mission_fixture() -> SeasonMission {
