@@ -2794,20 +2794,39 @@ impl GameApplication {
             // legacy contract is `[opcode 1042][i32 result]` where positive = success
             // (slot index) and negative = failure code.
             GameRequest::PartnerDelete {
-                slot: _,
+                slot,
                 validation: _,
             } => {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                let _ = self
+                let mut character = self
                     .repository
                     .character_by_id(character_id)
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
+                let result_code = if slot > 0 {
+                    let before = character.partner_slots.len();
+                    character.partner_slots.retain(|p| p.slot != slot);
+                    if character.partner_slots.len() < before {
+                        self.repository
+                            .update_partner_roster(
+                                character_id,
+                                character.partner_current_slot,
+                                character.partner_slots,
+                            )
+                            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                        i32::from(slot)
+                    } else {
+                        -1
+                    }
+                } else {
+                    -1
+                };
+
                 let mut writer = odmo_protocol::writer::PacketWriter::new(
                     odmo_protocol::opcode::game::PARTNER_DELETE_RESPONSE,
                 );
-                writer.write_i32(-1);
+                writer.write_i32(result_code);
                 Ok(vec![writer.finalize()])
             }
             GameRequest::EvolutionUnlock {
@@ -10632,6 +10651,14 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         Ok(vec![
+            odmo_protocol::game::ExtraInventoryBatchMovePacket {
+                value: 0,
+                flag: 0,
+                first: Vec::new(),
+                second_flag: 0,
+                second: Vec::new(),
+            }
+            .encode(),
             LoadInventoryPacket {
                 inventory: updated.extra_inventory,
                 inventory_type: InventoryType::ExtraInventory,
@@ -10916,6 +10943,14 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         Ok(vec![
+            odmo_protocol::game::ExtraInventoryBatchMovePacket {
+                value: 0,
+                flag: 0,
+                first: Vec::new(),
+                second_flag: 0,
+                second: Vec::new(),
+            }
+            .encode(),
             LoadInventoryPacket {
                 inventory: updated.extra_inventory,
                 inventory_type: InventoryType::ExtraInventory,
