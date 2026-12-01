@@ -11494,6 +11494,62 @@ impl CapsuleEvolutionSlotPacket {
     }
 }
 
+/// `TranscendenceReceiveExp` — opcode 16039 (`[u32 result]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranscendenceReceiveExpPacket {
+    pub result: u32,
+}
+
+impl TranscendenceReceiveExpPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::TRANSCENDENCE_RECEIVE_EXP);
+        writer.write_u32(self.result);
+        writer.finalize()
+    }
+}
+
+/// `TranscendenceSuccess` — opcode 16040 (`[u32 result]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranscendenceSuccessPacket {
+    pub result: u32,
+}
+
+impl TranscendenceSuccessPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::TRANSCENDENCE_SUCCESS);
+        writer.write_u32(self.result);
+        writer.finalize()
+    }
+}
+
+/// `XaiChargeXCrystal` — opcode 16030 (`[u32 result]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XaiChargeXCrystalPacket {
+    pub result: u32,
+}
+
+impl XaiChargeXCrystalPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::TAMER_CHARGE_XCRYSTAL);
+        writer.write_u32(self.result);
+        writer.finalize()
+    }
+}
+
+/// `XaiConsumeXCrystal` — opcode 16031 (`[u32 result]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XaiConsumeXCrystalPacket {
+    pub result: u32,
+}
+
+impl XaiConsumeXCrystalPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::TAMER_CONSUME_XCRYSTAL);
+        writer.write_u32(self.result);
+        writer.finalize()
+    }
+}
+
 /// One row of the live weekly/monthly/season board:
 /// `{u1 rank; string name; string guild; u4 point; u1 is_new; i8 position_delta}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
