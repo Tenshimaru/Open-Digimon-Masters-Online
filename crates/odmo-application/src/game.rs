@@ -5784,16 +5784,22 @@ impl GameApplication {
 
     fn handle_transcendence_receive_exp(
         &self,
-        _session: &GameSession,
+        session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        Ok(Vec::new())
+        let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        Ok(vec![
+            odmo_protocol::game::TranscendenceReceiveExpPacket { result: 0 }.encode(),
+        ])
     }
 
     fn handle_transcendence_success(
         &self,
-        _session: &GameSession,
+        session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        Ok(Vec::new())
+        let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        Ok(vec![
+            odmo_protocol::game::TranscendenceSuccessPacket { result: 0 }.encode(),
+        ])
     }
 
     fn handle_time_charge_result(
