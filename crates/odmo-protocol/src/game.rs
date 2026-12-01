@@ -12354,9 +12354,9 @@ pub struct TamerAttendancePacket {
 impl TamerAttendancePacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(game::TAMER_ATTENDANCE);
-        writer.write_u8(self.attendance.event_no);
-        writer.write_u8(self.attendance.attendance_count);
-        writer.write_u8(self.attendance.notify as u8);
+        writer.write_u32(u32::from(self.attendance.event_no));
+        writer.write_u32(u32::from(self.attendance.attendance_count));
+        writer.write_u32(u32::from(self.attendance.notify));
         writer.finalize()
     }
 }
@@ -14382,6 +14382,9 @@ impl TryFrom<RawPacket> for GameRequest {
             }
             game::JOIN_EVENT_QUEUE => {
                 let event_id = reader.read_i32()?;
+                if reader.remaining_len() >= 4 {
+                    let _extra = reader.read_i32()?;
+                }
                 Ok(Self::JoinEventQueue { event_id })
             }
             game::REGION_UNLOCK => {
