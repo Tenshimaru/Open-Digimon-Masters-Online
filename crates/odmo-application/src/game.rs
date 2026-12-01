@@ -800,11 +800,7 @@ impl GameApplication {
                     }
                     .encode(),
                     CashShopCoinsPacket {
-                        premium: if std::env::var("ODMO_SMOKE_TEST").is_ok() && character.premium < 10000 {
-                            10000
-                        } else {
-                            character.premium
-                        },
+                        premium: character.premium,
                         silk: character.silk,
                     }
                     .encode(),
@@ -3443,11 +3439,7 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let effective_premium = if std::env::var("ODMO_SMOKE_TEST").is_ok() && character.premium < 10000 {
-            10000
-        } else {
-            character.premium
-        };
+        let effective_premium = character.premium;
 
         // Reject if the character has insufficient premium currency.
         if effective_premium < total_price {
@@ -3544,11 +3536,7 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let effective_premium = if std::env::var("ODMO_SMOKE_TEST").is_ok() && character.premium < 10000 {
-            10000
-        } else {
-            character.premium
-        };
+        let effective_premium = character.premium;
 
         tracing::info!("[CASHSHOP] Balance requested character_id={}", character_id);
 
@@ -10326,8 +10314,11 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        // Toggle the active deck buff on the character row.
-        let new_buff = if character.active_deck_buff == deck_idx as i32 {
+        // Option 100 clears the active deck buff; valid option indices are 0..4.
+        if deck_idx >= 4 && deck_idx != 100 {
+            return Ok(Vec::new());
+        }
+        let new_buff = if deck_idx == 100 || character.active_deck_buff == deck_idx as i32 {
             0
         } else {
             deck_idx as i32
