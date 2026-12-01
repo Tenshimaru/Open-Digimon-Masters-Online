@@ -10286,9 +10286,17 @@ impl GameApplication {
 
         entry.reward_received = true;
 
-        // The current Rust workspace still lacks a native encyclopedia asset repository,
-        // but the legacy-server reference for this shipped path currently grants the
-        // visible reward payload `97206 x10`. Mirror that until the asset table lands.
+        // Grant the encyclopedia completion reward into the character inventory
+        // and persist both the inventory and updated encyclopedia state.
+        let mut inventory = character.inventory.clone();
+        if let Some(slot) = inventory.items.iter_mut().find(|item| item.item_id == 0) {
+            *slot = ItemRecord::new(97_206, 10);
+        } else {
+            inventory.items.push(ItemRecord::new(97_206, 10));
+        }
+        self.repository
+            .update_inventory(character_id, inventory)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
             .update_encyclopedia(character_id, encyclopedia)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
