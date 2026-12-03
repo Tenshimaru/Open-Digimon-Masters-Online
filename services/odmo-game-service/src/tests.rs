@@ -1,0 +1,336 @@
+use super::*;
+use odmo_application::character::CharacterRepository;
+use odmo_application::game::{GameServiceConfig, GameSession};
+use odmo_application::portal::PortalBridge;
+use std::future::Future;
+
+async fn socket_pair() -> anyhow::Result<(TcpStream, TcpStream)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let client = TcpStream::connect(listener.local_addr()?).await?;
+    let (server, _) = listener.accept().await?;
+    Ok((server, client))
+}
+
+struct GameFixture {
+    root: std::path::PathBuf,
+    app: GameApplication,
+    bridge: PortalBridge,
+    session: GameSession,
+    broadcast: SessionBroadcast,
+    map_id: i16,
+    channel: u8,
+    _receiver: mpsc::Receiver<Vec<u8>>,
+}
+
+impl GameFixture {
+    fn new() -> anyhow::Result<Self> {
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "odmo-game-io-{}-{nonce}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
+        let repo = Arc::new(odmo_persistence::JsonRepository::open_or_create(
+            root.join("world.json"),
+        )?);
+        let bridge = PortalBridge::from_json(root.join("presence"))?;
+        let character = repo.character_by_id(100)?.expect("seeded character");
+        bridge.upsert_map_presence(&character)?;
+        assert_eq!(
+            bridge
+                .load_map_presence(character.map_id, character.channel)?
+                .len(),
+            1
+        );
+        let app = GameApplication::try_new(
+            GameServiceConfig {
+                portal_state_dir: root.join("presence"),
+            },
+            repo,
+            bridge.clone(),
+        )?;
+        let mut session = GameSession::new(300);
+        session.character_id = Some(character.id);
+        session.account_id = Some(character.account_id);
+        session.registered_map_presence = true;
+        let broadcast = SessionBroadcast::new();
+        let receiver = broadcast.register(character.id);
+        odmo_application::BroadcastSink::update_location(
+            &broadcast,
+            character.id,
+            character.map_id,
+            character.channel,
+        );
+        Ok(Self {
+            root,
+            app,
+            bridge,
+            session,
+            broadcast,
+            map_id: character.map_id,
+            channel: character.channel,
+            _receiver: receiver,
+        })
+    }
+
+    fn assert_cleaned(&self) -> anyhow::Result<()> {
+        assert!(!self.broadcast.senders.contains_key(&100));
+        assert!(!self.broadcast.locations.contains_key(&100));
+        assert!(
+            self.bridge
+                .load_map_presence(self.map_id, self.channel)?
+                .is_empty()
+        );
+        Ok(())
+    }
+}
+
+impl Drop for GameFixture {
+    fn drop(&mut self) {
+        assert_eq!(self.root.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(
+            self.root
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("odmo-game-io-")
+        );
+        std::fs::remove_dir_all(&self.root).expect("remove owned game I/O fixture");
+    }
+}
+
+#[tokio::test]
+async fn undersized_frame_lengths_return_errors_without_panicking() -> anyhow::Result<()> {
+    for length in 0_u32..6 {
+        let (mut server, mut client) = socket_pair().await?;
+        let mut reader = FrameReader::default();
+        client.write_all(&length.to_le_bytes()).await?;
+        let frame =
+            tokio::time::timeout(Duration::from_secs(5), reader.read_frame(&mut server)).await?;
+        assert!(
+            frame.is_err(),
+            "length {length} cannot contain a complete frame"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn initial_write_failure_still_cleans_session_state() -> anyhow::Result<()> {
+    let mut fixture = GameFixture::new()?;
+    let (server, client) = socket_pair().await?;
+    client.set_zero_linger()?;
+    drop(client);
+    server.readable().await?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        serve_client(
+            server,
+            &fixture.app,
+            &mut fixture.session,
+            &fixture.broadcast,
+        ),
+    )
+    .await?;
+    assert!(result.is_err());
+    fixture.assert_cleaned()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reset_after_handshake_returns_the_read_error_and_cleans_state() -> anyhow::Result<()> {
+    let mut fixture = GameFixture::new()?;
+    let (server, mut client) = socket_pair().await?;
+    let peer = async move {
+        let mut greeting = [0_u8; 22];
+        client.read_exact(&mut greeting).await?;
+        assert_eq!(PacketReader::from_frame(&greeting)?.packet_type, -1);
+        client.set_zero_linger()?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (result, peer) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            serve_client(
+                server,
+                &fixture.app,
+                &mut fixture.session,
+                &fixture.broadcast
+            ),
+            peer
+        )
+    })
+    .await?;
+    peer?;
+    assert!(result.is_err());
+    fixture.assert_cleaned()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn orderly_eof_cleans_authenticated_state() -> anyhow::Result<()> {
+    let mut fixture = GameFixture::new()?;
+    let (server, mut client) = socket_pair().await?;
+    let peer = async move {
+        let mut greeting = [0_u8; 22];
+        client.read_exact(&mut greeting).await?;
+        client.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (result, peer) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            serve_client(
+                server,
+                &fixture.app,
+                &mut fixture.session,
+                &fixture.broadcast
+            ),
+            peer
+        )
+    })
+    .await?;
+    peer?;
+    result?;
+    fixture.assert_cleaned()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cleanup_failures_propagate_with_and_without_a_socket_error() -> anyhow::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    for reset in [false, true] {
+        let mut fixture = GameFixture::new()?;
+        let entries =
+            std::fs::read_dir(fixture.root.join("presence"))?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(entries.len(), 1);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(entries[0].path())?;
+        let (server, mut client) = socket_pair().await?;
+        let peer = async move {
+            let mut greeting = [0_u8; 22];
+            client.read_exact(&mut greeting).await?;
+            if reset {
+                client.set_zero_linger()?;
+            } else {
+                client.shutdown().await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (result, peer) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                serve_client(
+                    server,
+                    &fixture.app,
+                    &mut fixture.session,
+                    &fixture.broadcast
+                ),
+                peer
+            )
+        })
+        .await?;
+        peer?;
+        let error = result.unwrap_err();
+        if reset {
+            assert!(error.downcast_ref::<std::io::Error>().is_some());
+            assert!(error.to_string().contains("disconnect cleanup also failed"));
+        } else {
+            assert!(matches!(
+                error.downcast_ref::<GameFlowError>(),
+                Some(GameFlowError::PortalBridge(_))
+            ));
+        }
+        assert!(!fixture.broadcast.senders.contains_key(&100));
+        assert!(!fixture.broadcast.locations.contains_key(&100));
+        assert_eq!(
+            fixture
+                .bridge
+                .load_map_presence(fixture.map_id, fixture.channel)?
+                .len(),
+            1
+        );
+        drop(held);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn partial_headers_and_payloads_are_invalid_data() -> anyhow::Result<()> {
+    for partial in [vec![22, 0], vec![22, 0, 0, 0, 255, 255]] {
+        let (mut server, mut client) = socket_pair().await?;
+        let mut reader = FrameReader::default();
+        client.write_all(&partial).await?;
+        client.shutdown().await?;
+        let error = tokio::time::timeout(Duration::from_secs(5), reader.read_frame(&mut server))
+            .await?
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn valid_consecutive_frames_remain_byte_exact() -> anyhow::Result<()> {
+    let (mut server, mut client) = socket_pair().await?;
+    let mut greeting = vec![0_u8; 22];
+    greeting[..4].copy_from_slice(&22_u32.to_le_bytes());
+    greeting[4..6].copy_from_slice(&(-1_i16).to_le_bytes());
+    greeting[18..].copy_from_slice(&(22_u32 ^ 0x2B4D1A3C).to_le_bytes());
+    let expected = greeting.clone();
+    let mut frame_reader = FrameReader::default();
+    let sender = async move {
+        for _ in 0..2 {
+            client.write_all(&greeting[..3]).await?;
+            client.write_all(&greeting[3..]).await?;
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    let reader = async {
+        for _ in 0..2 {
+            let frame = frame_reader.read_frame(&mut server).await?;
+            assert_eq!(frame, expected);
+            assert_eq!(PacketReader::from_frame(&frame)?.packet_type, -1);
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let (sent, received) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(sender, reader)
+    })
+    .await?;
+    sent?;
+    received?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_partial_reads_preserve_frame_bytes() -> anyhow::Result<()> {
+    for prefix in [2, 9] {
+        let (mut server, mut client) = socket_pair().await?;
+        let mut reader = FrameReader::default();
+        let mut greeting = vec![0_u8; 22];
+        greeting[..4].copy_from_slice(&22_u32.to_le_bytes());
+        greeting[4..6].copy_from_slice(&(-1_i16).to_le_bytes());
+        greeting[18..].copy_from_slice(&(22_u32 ^ 0x2B4D1A3C).to_le_bytes());
+        client.write_all(&greeting[..prefix]).await?;
+        server.readable().await?;
+        let mut pending = Box::pin(reader.read_frame(&mut server));
+        std::future::poll_fn(|context| match pending.as_mut().poll(context) {
+            std::task::Poll::Pending => std::task::Poll::Ready(()),
+            std::task::Poll::Ready(_) => panic!("partial frame must remain pending"),
+        })
+        .await;
+        drop(pending);
+        assert_eq!(reader.received, prefix);
+        client.write_all(&greeting[prefix..]).await?;
+        let restored =
+            tokio::time::timeout(Duration::from_secs(5), reader.read_frame(&mut server)).await??;
+        assert_eq!(restored, greeting);
+        client.write_all(&greeting).await?;
+        let next =
+            tokio::time::timeout(Duration::from_secs(5), reader.read_frame(&mut server)).await??;
+        assert_eq!(next, greeting);
+    }
+    Ok(())
+}
