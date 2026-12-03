@@ -70,7 +70,7 @@ async fn json_rejected_map_write_preserves_memory_and_file() -> anyhow::Result<(
     let fixture = JsonFixture::new()?;
     let before = fixture
         .repo
-        .character_by_id(100)?
+        .character_by_id(100).await?
         .expect("seeded character");
     let bytes = fs::read(fixture.repo.path())?;
     // Allow readers while denying writes and replacement through the actual Windows handle.
@@ -81,19 +81,19 @@ async fn json_rejected_map_write_preserves_memory_and_file() -> anyhow::Result<(
     assert!(
         fixture
             .repo
-            .transition_character_map(100, 3, 123, 456)
+            .transition_character_map(100, 3, 123, 456).await
             .is_err()
     );
     let after = fixture
         .repo
-        .character_by_id(100)?
+        .character_by_id(100).await?
         .expect("character retained");
     assert_eq!(location(&after), location(&before));
     assert_eq!(fs::read(fixture.repo.path())?, bytes);
     drop(held);
     let reopened = JsonRepository::open_or_create(fixture.repo.path().to_path_buf())?;
     assert_eq!(
-        location(&reopened.character_by_id(100)?.unwrap()),
+        location(&reopened.character_by_id(100).await?.unwrap()),
         location(&before)
     );
     assert_eq!(
@@ -109,19 +109,19 @@ async fn json_transition_replaces_existing_file_and_returns_committed_snapshot()
     let fixture = JsonFixture::new()?;
     fixture
         .repo
-        .update_character_position(100, 100, 200, 11.0)?;
-    fixture.repo.update_partner_position(100, 300, 400, 17.0)?;
-    let committed = fixture.repo.transition_character_map(100, 3, 123, 456)?;
+        .update_character_position(100, 100, 200, 11.0).await?;
+    fixture.repo.update_partner_position(100, 300, 400, 17.0).await?;
+    let committed = fixture.repo.transition_character_map(100, 3, 123, 456).await?;
     assert_eq!(location(&committed), (3, 123, 456, 11.0, 123, 456, 0.0));
     let reopened = JsonRepository::open_or_create(fixture.repo.path().to_path_buf())?;
     assert_eq!(
         serde_json::to_value(&committed)?,
-        serde_json::to_value(reopened.character_by_id(100)?.unwrap())?
+        serde_json::to_value(reopened.character_by_id(100).await?.unwrap())?
     );
     let bytes = fs::read(fixture.repo.path())?;
     let error = fixture
         .repo
-        .transition_character_map(999_999, 3, 1, 2)
+        .transition_character_map(999_999, 3, 1, 2).await
         .unwrap_err();
     assert!(error.to_string().contains("not found"));
     assert_eq!(fs::read(fixture.repo.path())?, bytes);
@@ -139,21 +139,16 @@ async fn concurrent_json_transitions_preserve_both_characters() -> anyhow::Resul
         odmo_types::DEFAULT_TAMER_MODEL_ID,
         "ConcurrentPartner".to_string(),
         odmo_types::DEFAULT_PARTNER_MODEL_ID,
-    )?;
-    std::thread::scope(|scope| -> anyhow::Result<()> {
-        let first = scope.spawn(|| fixture.repo.transition_character_map(100, 3, 123, 456));
-        let other = scope.spawn(|| {
-            fixture
-                .repo
-                .transition_character_map(second.id, 110, 321, 654)
-        });
-        first.join().expect("first transition thread")?;
-        other.join().expect("second transition thread")?;
-        Ok(())
-    })?;
+    ).await?;
+    let (first_res, other_res) = tokio::join!(
+        fixture.repo.transition_character_map(100, 3, 123, 456),
+        fixture.repo.transition_character_map(second.id, 110, 321, 654),
+    );
+    first_res?;
+    other_res?;
     let reopened = JsonRepository::open_or_create(fixture.repo.path().to_path_buf())?;
-    let first = reopened.character_by_id(100)?.unwrap();
-    let other = reopened.character_by_id(second.id)?.unwrap();
+    let first = reopened.character_by_id(100).await?.unwrap();
+    let other = reopened.character_by_id(second.id).await?.unwrap();
     assert_eq!((first.map_id, first.x, first.y), (3, 123, 456));
     assert_eq!((other.map_id, other.x, other.y), (110, 321, 654));
     assert_eq!(fs::read_dir(&fixture.root)?.count(), 1);
@@ -166,8 +161,8 @@ async fn pg_presence_registration_rejects_stale_location() -> anyhow::Result<()>
     let repo = db.repository();
     repo.seed_demo_world().await?;
     let store = db.portal_store();
-    let before = repo.character_by_id(100)?.expect("seeded character");
-    let moved = repo.transition_character_map(before.id, 3, 123, 456)?;
+    let before = repo.character_by_id(100).await?.expect("seeded character");
+    let moved = repo.transition_character_map(before.id, 3, 123, 456).await?;
     assert!(store.upsert_map_presence(&before).await.is_err());
     assert!(
         store
@@ -179,9 +174,9 @@ async fn pg_presence_registration_rejects_stale_location() -> anyhow::Result<()>
         store.load_map_presence(moved.map_id, moved.channel).await?.len(),
         1
     );
-    repo.update_character_position(moved.id, 789, 101, moved.z)?;
+    repo.update_character_position(moved.id, 789, 101, moved.z).await?;
     assert!(store.upsert_map_presence(&moved).await.is_err());
-    let current = repo.character_by_id(moved.id)?.unwrap();
+    let current = repo.character_by_id(moved.id).await?.unwrap();
     store.upsert_map_presence(&current).await?;
     assert_eq!(
         store.load_map_presence(current.map_id, current.channel).await?[0].x,
@@ -197,13 +192,13 @@ async fn pg_atomic_departure_returns_snapshot_and_rolls_back_decode_failure() ->
     let repo = db.repository();
     repo.seed_demo_world().await?;
     let store = db.portal_store();
-    let before = repo.character_by_id(100)?.unwrap();
+    let before = repo.character_by_id(100).await?.unwrap();
     store.upsert_map_presence(&before).await?;
     let moved = repo.depart(100, 3, 123, 456).await?;
     assert_eq!(location(&moved), (3, 123, 456, before.z, 123, 456, 0.0));
     assert_eq!(
         serde_json::to_value(&moved)?,
-        serde_json::to_value(repo.character_by_id(100)?.unwrap())?
+        serde_json::to_value(repo.character_by_id(100).await?.unwrap())?
     );
     assert!(
         store
@@ -234,7 +229,7 @@ async fn pg_presence_uses_the_decoded_active_partner_model() -> anyhow::Result<(
     let db = TestDb::migrated().await?;
     let repo = db.repository();
     repo.seed_demo_world().await?;
-    let before = repo.character_by_id(100)?.unwrap();
+    let before = repo.character_by_id(100).await?.unwrap();
     let mut slots = before.partner_slots.clone();
     let active = slots
         .iter_mut()
@@ -250,7 +245,7 @@ async fn pg_presence_uses_the_decoded_active_partner_model() -> anyhow::Result<(
         .bind(serde_json::to_value(&slots)?)
         .execute(db.pool())
         .await?;
-    let canonical = repo.character_by_id(100)?.unwrap();
+    let canonical = repo.character_by_id(100).await?.unwrap();
     let raw_model: i32 = sqlx::query_scalar("SELECT partner_model FROM characters WHERE id = 100")
         .fetch_one(db.pool())
         .await?;
@@ -270,7 +265,7 @@ async fn pg_departure_rolls_back_when_updated_row_fails_decoding() -> anyhow::Re
     let db = TestDb::migrated().await?;
     let repo = db.repository();
     repo.seed_demo_world().await?;
-    let before = repo.character_by_id(100)?.unwrap();
+    let before = repo.character_by_id(100).await?.unwrap();
     db.portal_store().upsert_map_presence(&before).await?;
     sqlx::query(
         r#"CREATE FUNCTION corrupt_departure_inventory() RETURNS trigger AS $$
@@ -282,7 +277,7 @@ async fn pg_departure_rolls_back_when_updated_row_fails_decoding() -> anyhow::Re
         .execute(db.pool()).await?;
     assert!(repo.depart(100, 3, 123, 456).await.is_err());
     assert_eq!(
-        serde_json::to_value(repo.character_by_id(100)?.unwrap())?,
+        serde_json::to_value(repo.character_by_id(100).await?.unwrap())?,
         serde_json::to_value(&before)?,
     );
     assert_eq!(
@@ -315,7 +310,7 @@ async fn pg_rejected_channel_change_preserves_presence_and_session() -> anyhow::
     let db = TestDb::migrated().await?;
     let repo = Arc::new(db.repository());
     repo.seed_demo_world().await?;
-    let before = repo.character_by_id(100)?.unwrap();
+    let before = repo.character_by_id(100).await?.unwrap();
     let target = before
         .available_channels
         .iter()
@@ -343,7 +338,7 @@ async fn pg_rejected_channel_change_preserves_presence_and_session() -> anyhow::
         .is_err()
     );
     assert_eq!(
-        repo.character_by_id(before.id)?.unwrap().channel,
+        repo.character_by_id(before.id).await?.unwrap().channel,
         before.channel
     );
     assert_eq!(
@@ -370,7 +365,7 @@ async fn pg_rejected_channel_change_preserves_presence_and_session() -> anyhow::
         .is_err()
     );
     assert_eq!(
-        repo.character_by_id(before.id)?.unwrap().channel,
+        repo.character_by_id(before.id).await?.unwrap().channel,
         before.channel
     );
     assert_eq!(
@@ -393,7 +388,7 @@ async fn pg_rejected_channel_change_preserves_presence_and_session() -> anyhow::
         odmo_protocol::PacketReader::from_frame(packets.last().unwrap())?.packet_type,
         1709
     );
-    assert_eq!(repo.character_by_id(before.id)?.unwrap().channel, target);
+    assert_eq!(repo.character_by_id(before.id).await?.unwrap().channel, target);
     assert!(
         store
             .load_map_presence(before.map_id, before.channel).await?
@@ -408,7 +403,7 @@ async fn pg_channel_commit_preserves_current_position_and_rejections() -> anyhow
     let db = TestDb::migrated().await?;
     let repo = db.repository();
     repo.seed_demo_world().await?;
-    let before = repo.character_by_id(100)?.unwrap();
+    let before = repo.character_by_id(100).await?.unwrap();
     let target = before
         .available_channels
         .iter()
@@ -416,8 +411,8 @@ async fn pg_channel_commit_preserves_current_position_and_rejections() -> anyhow
         .unwrap()
         .channel;
     db.portal_store().upsert_map_presence(&before).await?;
-    repo.update_character_position(before.id, 123, 456, 7.0)?;
-    repo.update_partner_position(before.id, 321, 654, 9.0)?;
+    repo.update_character_position(before.id, 123, 456, 7.0).await?;
+    repo.update_partner_position(before.id, 321, 654, 9.0).await?;
     let changed = repo.change_channel(before.id, target).await?;
     assert_eq!(changed.channel, target);
     assert_eq!(
@@ -426,7 +421,7 @@ async fn pg_channel_commit_preserves_current_position_and_rejections() -> anyhow
     );
     assert_eq!(
         serde_json::to_value(&changed)?,
-        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?
+        serde_json::to_value(repo.character_by_id(before.id).await?.unwrap())?
     );
     assert!(
         db.portal_store()
@@ -446,7 +441,7 @@ async fn pg_channel_commit_preserves_current_position_and_rejections() -> anyhow
         matches!(repo.change_channel(before.id, unavailable).await, Err(GameFlowError::ChannelUnavailable(channel)) if channel == unavailable)
     );
     assert_eq!(
-        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?,
+        serde_json::to_value(repo.character_by_id(before.id).await?.unwrap())?,
         serde_json::to_value(&changed)?
     );
     assert_eq!(
@@ -455,14 +450,14 @@ async fn pg_channel_commit_preserves_current_position_and_rejections() -> anyhow
             .len(),
         1
     );
-    assert!(repo.transition_character_channel(999_999, target).is_err());
+    assert!(repo.transition_character_channel(999_999, target).await.is_err());
     sqlx::query(r#"CREATE FUNCTION corrupt_channel_inventory() RETURNS trigger AS $$ BEGIN NEW.inventory = '"invalid"'::jsonb; RETURN NEW; END; $$ LANGUAGE plpgsql"#)
         .execute(db.pool()).await?;
     sqlx::query("CREATE TRIGGER corrupt_channel_inventory BEFORE UPDATE OF channel ON characters FOR EACH ROW EXECUTE FUNCTION corrupt_channel_inventory()")
         .execute(db.pool()).await?;
     assert!(repo.change_channel(before.id, before.channel).await.is_err());
     assert_eq!(
-        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?,
+        serde_json::to_value(repo.character_by_id(before.id).await?.unwrap())?,
         serde_json::to_value(&changed)?
     );
     assert_eq!(
@@ -483,7 +478,7 @@ async fn json_channel_replacement_failure_preserves_memory_file_and_presence() -
         fixture.repo.path().to_path_buf(),
     )?);
     let bridge = PortalBridge::from_json(fixture.root.join("presence"))?;
-    let before = repo.character_by_id(100)?.unwrap();
+    let before = repo.character_by_id(100).await?.unwrap();
     let target = before
         .available_channels
         .iter()
@@ -517,7 +512,7 @@ async fn json_channel_replacement_failure_preserves_memory_file_and_presence() -
         .is_err()
     );
     assert_eq!(
-        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?,
+        serde_json::to_value(repo.character_by_id(before.id).await?.unwrap())?,
         serde_json::to_value(&before)?
     );
     assert_eq!(fs::read(repo.path())?, original);
@@ -536,11 +531,11 @@ async fn json_channel_replacement_failure_preserves_memory_file_and_presence() -
         },
     ).await?;
     let persisted = JsonRepository::open_or_create(repo.path().to_path_buf())?
-        .character_by_id(before.id)?
+        .character_by_id(before.id).await?
         .unwrap();
     assert_eq!(persisted.channel, target);
     assert_eq!(
-        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?,
+        serde_json::to_value(repo.character_by_id(before.id).await?.unwrap())?,
         serde_json::to_value(persisted)?
     );
     assert!(
@@ -582,8 +577,8 @@ async fn pg_registration_and_departure_serialize_in_both_orders() -> anyhow::Res
     let departure_pool = tagged_pool(&db, "departure-lock-test").await?;
     let registration_pool = tagged_pool(&db, "registration-lock-test").await?;
     for departure_first in [true, false] {
-        repo.update_character_map(100, 105, 123, 456)?;
-        let before = repo.character_by_id(100)?.unwrap();
+        repo.update_character_map(100, 105, 123, 456).await?;
+        let before = repo.character_by_id(100).await?.unwrap();
         db.portal_store().upsert_map_presence(&before).await?;
         let mut blocker = db.pool().begin().await?;
         let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -641,7 +636,7 @@ async fn replacing_unified_bridge_departure_uses_the_supplied_store() -> anyhow:
     repo.seed_demo_world().await?;
     let fixture = JsonFixture::new()?;
     let replacement = PortalBridge::from_json(fixture.root.join("presence"))?;
-    let before = repo.character_by_id(100)?.unwrap();
+    let before = repo.character_by_id(100).await?.unwrap();
     db.portal_store().upsert_map_presence(&before).await?;
     replacement.upsert_map_presence(&before).await?;
     let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone()))?
@@ -660,7 +655,7 @@ async fn replacing_unified_bridge_departure_uses_the_supplied_store() -> anyhow:
     assert_eq!(opcodes.last(), Some(&1709));
     assert_eq!(opcodes.iter().filter(|&&opcode| opcode == 1709).count(), 1);
     assert!(!session.registered_map_presence);
-    assert_eq!(repo.character_by_id(before.id)?.unwrap().map_id, 3);
+    assert_eq!(repo.character_by_id(before.id).await?.unwrap().map_id, 3);
     assert!(
         replacement
             .load_map_presence(before.map_id, before.channel).await?
@@ -686,7 +681,7 @@ async fn sequential_json_departure_propagates_cleanup_failure_after_location_com
     )?);
     let state_dir = fixture.root.join("presence");
     let bridge = PortalBridge::from_json(state_dir.clone())?;
-    let before = repo.character_by_id(100)?.unwrap();
+    let before = repo.character_by_id(100).await?.unwrap();
     bridge.upsert_map_presence(&before).await?;
     let files = fs::read_dir(&state_dir)?.collect::<Result<Vec<_>, _>>()?;
     assert_eq!(files.len(), 1);
@@ -709,7 +704,7 @@ async fn sequential_json_departure_propagates_cleanup_failure_after_location_com
         .handle_request(&mut session, GameRequest::WarpGate { portal_id: 105001 }).await
         .unwrap_err();
     assert!(matches!(error, GameFlowError::PortalBridge(_)));
-    assert_eq!(repo.character_by_id(before.id)?.unwrap().map_id, 3);
+    assert_eq!(repo.character_by_id(before.id).await?.unwrap().map_id, 3);
     assert_eq!(
         bridge
             .load_map_presence(before.map_id, before.channel).await?
@@ -727,7 +722,7 @@ async fn pg_warp_rolls_back_location_when_presence_delete_fails() -> anyhow::Res
     let repo = Arc::new(db.repository());
     repo.seed_demo_world().await?;
     let store = db.portal_store();
-    let before = repo.character_by_id(100)?.expect("seeded character");
+    let before = repo.character_by_id(100).await?.expect("seeded character");
     store.upsert_map_presence(&before).await?;
     let backend = odmo_persistence::PersistenceBackend::Pg(repo.clone());
     let app = GameApplication::try_from_persistence(backend.game_persistence(PathBuf::new())?)?;
@@ -744,7 +739,7 @@ async fn pg_warp_rolls_back_location_when_presence_delete_fails() -> anyhow::Res
             .is_err()
     );
     assert_eq!(
-        location(&repo.character_by_id(before.id)?.unwrap()),
+        location(&repo.character_by_id(before.id).await?.unwrap()),
         location(&before)
     );
     assert_eq!(
@@ -763,7 +758,7 @@ async fn pg_stale_presence_removal_preserves_other_maps_and_channels() -> anyhow
     let repo = db.repository();
     repo.seed_demo_world().await?;
     let store = db.portal_store();
-    let before = repo.character_by_id(100)?.expect("seeded character");
+    let before = repo.character_by_id(100).await?.expect("seeded character");
     let neighbor = repo.create_character(
         before.account_id,
         1,
@@ -771,12 +766,12 @@ async fn pg_stale_presence_removal_preserves_other_maps_and_channels() -> anyhow
         odmo_types::DEFAULT_TAMER_MODEL_ID,
         "NeighborPartner".to_string(),
         odmo_types::DEFAULT_PARTNER_MODEL_ID,
-    )?;
+    ).await?;
     store.upsert_map_presence(&neighbor).await?;
     for (map_id, channel) in [(3, before.channel), (before.map_id, before.channel + 1)] {
-        repo.update_character_map(before.id, map_id, before.x, before.y)?;
-        repo.update_character_channel(before.id, channel)?;
-        let moved = repo.character_by_id(before.id)?.unwrap();
+        repo.update_character_map(before.id, map_id, before.x, before.y).await?;
+        repo.update_character_channel(before.id, channel).await?;
+        let moved = repo.character_by_id(before.id).await?.unwrap();
         store.upsert_map_presence(&moved).await?;
         let remaining = store.remove_map_presence(before.map_id, before.channel, before.id).await?;
         assert_eq!(
@@ -791,8 +786,8 @@ async fn pg_stale_presence_removal_preserves_other_maps_and_channels() -> anyhow
             "old map/channel cleanup must retain the newer presence"
         );
     }
-    repo.update_character_map(before.id, before.map_id, before.x, before.y)?;
-    repo.update_character_channel(before.id, before.channel)?;
+    repo.update_character_map(before.id, before.map_id, before.x, before.y).await?;
+    repo.update_character_channel(before.id, before.channel).await?;
     store.upsert_map_presence(&before).await?;
     let remaining = store.remove_map_presence(before.map_id, before.channel, before.id).await?;
     assert_eq!(
@@ -825,18 +820,18 @@ async fn pg_transition_commits_snapshot_and_rolls_back_decode_failure() -> anyho
     sqlx::query("UPDATE characters SET current_z = 11.0, partner_current_z = 17.0 WHERE id = 100")
         .execute(db.pool())
         .await?;
-    let committed = repo.transition_character_map(100, 3, 123, 456)?;
+    let committed = repo.transition_character_map(100, 3, 123, 456).await?;
     assert_eq!(location(&committed), (3, 123, 456, 11.0, 123, 456, 0.0));
     assert_eq!(
         serde_json::to_value(&committed)?,
-        serde_json::to_value(repo.character_by_id(100)?.unwrap())?
+        serde_json::to_value(repo.character_by_id(100).await?.unwrap())?
     );
-    let error = repo.transition_character_map(999_999, 3, 1, 2).unwrap_err();
+    let error = repo.transition_character_map(999_999, 3, 1, 2).await.unwrap_err();
     assert!(error.to_string().contains("not found"));
     sqlx::query("UPDATE characters SET inventory = '\"invalid\"'::jsonb WHERE id = 100")
         .execute(db.pool())
         .await?;
-    assert!(repo.transition_character_map(100, 110, 321, 654).is_err());
+    assert!(repo.transition_character_map(100, 110, 321, 654).await.is_err());
     let stored: (i16, i32, i32, i32, i32, f32) = sqlx::query_as(
         "SELECT current_map_id, current_x, current_y, partner_current_x, partner_current_y, \
          partner_current_z FROM characters WHERE id = 100",
@@ -853,7 +848,7 @@ async fn rejected_warp_preserves_presence_location_and_session_views() -> anyhow
     let repo = Arc::new(db.repository());
     repo.seed_demo_world().await?;
     let store = db.portal_store();
-    let before = repo.character_by_id(100)?.expect("seeded character");
+    let before = repo.character_by_id(100).await?.expect("seeded character");
     store.upsert_map_presence(&before).await?;
     let neighbor = repo.create_character(
         before.account_id,
@@ -862,7 +857,7 @@ async fn rejected_warp_preserves_presence_location_and_session_views() -> anyhow
         odmo_types::DEFAULT_TAMER_MODEL_ID,
         "NeighborPartner".to_string(),
         odmo_types::DEFAULT_PARTNER_MODEL_ID,
-    )?;
+    ).await?;
     store.upsert_map_presence(&neighbor).await?;
     let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone()))?;
     sqlx::query(
@@ -891,7 +886,7 @@ async fn rejected_warp_preserves_presence_location_and_session_views() -> anyhow
     assert!(matches!(error, GameFlowError::Storage(_)));
     assert!(session.registered_map_presence);
     assert_eq!(
-        location(&repo.character_by_id(100)?.unwrap()),
+        location(&repo.character_by_id(100).await?.unwrap()),
         location(&before)
     );
     let presence = store.load_map_presence(before.map_id, before.channel).await?;
@@ -907,7 +902,7 @@ async fn rejected_warp_preserves_presence_location_and_session_views() -> anyhow
         odmo_protocol::PacketReader::from_frame(&packets[0])?.packet_type,
         1709
     );
-    let updated = repo.character_by_id(100)?.unwrap();
+    let updated = repo.character_by_id(100).await?.unwrap();
     assert_eq!((updated.map_id, updated.x, updated.y), (3, 19_981, 14_501));
     assert_eq!(
         (updated.partner_x, updated.partner_y, updated.partner_z),

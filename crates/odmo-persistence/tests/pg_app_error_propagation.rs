@@ -334,16 +334,16 @@ async fn game_app_economy_never_pays_or_sells_for_zero_on_catalog_error() -> any
 
     // Prepare character 100 with known bits, inventory items (including craft material 70261),
     // and one repurchase log entry.
-    let mut character = repo.character_by_id(100)?.expect("seeded character 100");
+    let mut character = repo.character_by_id(100).await?.expect("seeded character 100");
     if character.inventory.items.len() < 2 {
         character.inventory.items.resize(2, ItemRecord::default());
     }
     character.inventory.items[0] = ItemRecord::new(5101, 5);
     character.inventory.items[1] = ItemRecord::new(70261, 3);
     character.inventory.bits = 100_000;
-    repo.update_inventory(100, character.inventory.clone())?;
-    repo.update_inventory_bits(100, 100_000)?;
-    repo.update_npc_repurchase_log(100, vec![ItemRecord::new(5101, 2)])?;
+    repo.update_inventory(100, character.inventory.clone()).await?;
+    repo.update_inventory_bits(100, 100_000).await?;
+    repo.update_npc_repurchase_log(100, vec![ItemRecord::new(5101, 2)]).await?;
 
     let app = GameApplication::try_new(
         GameServiceConfig {
@@ -438,7 +438,7 @@ async fn game_app_economy_never_pays_or_sells_for_zero_on_catalog_error() -> any
     }
 
     // Verify zero silent inventory wipes and zero 0-bit payouts occurred.
-    let after = repo.character_by_id(100)?.expect("character 100");
+    let after = repo.character_by_id(100).await?.expect("character 100");
     assert_eq!(after.inventory_bits, 100_000);
     assert_eq!(after.inventory.items[0].item_id, 5101);
     assert_eq!(after.inventory.items[0].amount, 5);
@@ -495,7 +495,7 @@ async fn game_app_economy_never_pays_or_sells_for_zero_on_catalog_error() -> any
         assert!(matches!(err, GameFlowError::Storage(_)));
     }
 
-    let final_char = repo.character_by_id(100)?.expect("character 100");
+    let final_char = repo.character_by_id(100).await?.expect("character 100");
     assert_eq!(final_char.inventory_bits, 100_000);
     assert_eq!(final_char.inventory.items[0].amount, 5);
 
@@ -509,7 +509,7 @@ async fn game_app_tamer_shop_buy_never_charges_buyer_if_seller_lookup_fails() ->
     let repo = Arc::new(db.repository());
     repo.seed_demo_world().await?;
 
-    repo.update_inventory_bits(100, 50_000)?;
+    repo.update_inventory_bits(100, 50_000).await?;
     repo.update_tamer_shop(
         200,
         vec![ConsignedShopListing {
@@ -521,7 +521,7 @@ async fn game_app_tamer_shop_buy_never_charges_buyer_if_seller_lookup_fails() ->
             price_per_unit: 5_000,
             created_at_unix: 1_700_000_000,
         }],
-    )?;
+    ).await?;
 
     // Corrupt seller 200's inventory JSONB so search_characters_by_name / character_by_id fails explicitly
     // before buyer 100 is debited.
@@ -551,7 +551,7 @@ async fn game_app_tamer_shop_buy_never_charges_buyer_if_seller_lookup_fails() ->
         .expect_err("corrupt seller row must fail before debiting buyer");
     assert!(matches!(err, GameFlowError::Storage(_)));
 
-    let buyer = repo.character_by_id(100)?.expect("buyer 100");
+    let buyer = repo.character_by_id(100).await?.expect("buyer 100");
     assert_eq!(buyer.inventory_bits, 50_000);
     assert!(
         !buyer.inventory.items.iter().any(|item| item.item_id == 5101),
@@ -767,7 +767,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
             GameRequest::WarpGate { portal_id: 105001 },
         ).await?;
         assert!(!warp_ok.is_empty());
-        let moved = repo.character_by_id(100)?.expect("leader 100");
+        let moved = repo.character_by_id(100).await?.expect("leader 100");
         assert_eq!(moved.map_id, 3);
     }
 

@@ -443,21 +443,23 @@ impl NpcShopRepository for CatalogRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl CharacterAccountRepository for CatalogRepository {
-    fn account_by_id(&self, _account_id: AccountId) -> anyhow::Result<Option<Account>> {
+    async fn account_by_id(&self, _account_id: AccountId) -> anyhow::Result<Option<Account>> {
         Ok(self.account.read().expect("account poisoned").clone())
     }
 }
 
+#[async_trait::async_trait]
 impl CharacterRepository for CatalogRepository {
-    fn list_characters_by_account(
+    async fn list_characters_by_account(
         &self,
         _account_id: AccountId,
     ) -> anyhow::Result<Vec<CharacterSummary>> {
         Ok(Vec::new())
     }
 
-    fn character_by_slot(
+    async fn character_by_slot(
         &self,
         _account_id: AccountId,
         _slot: u8,
@@ -465,19 +467,19 @@ impl CharacterRepository for CatalogRepository {
         Ok(None)
     }
 
-    fn character_by_id(&self, _character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
+    async fn character_by_id(&self, _character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
         Ok(self.character.read().expect("character poisoned").clone())
     }
 
-    fn character_by_name(&self, _name: &str) -> anyhow::Result<Option<CharacterSummary>> {
+    async fn character_by_name(&self, _name: &str) -> anyhow::Result<Option<CharacterSummary>> {
         Ok(None)
     }
 
-    fn is_name_available(&self, _name: &str) -> anyhow::Result<bool> {
+    async fn is_name_available(&self, _name: &str) -> anyhow::Result<bool> {
         Ok(true)
     }
 
-    fn create_character(
+    async fn create_character(
         &self,
         _account_id: AccountId,
         _slot: u8,
@@ -489,11 +491,11 @@ impl CharacterRepository for CatalogRepository {
         Ok(CharacterSummary::default())
     }
 
-    fn delete_character(&self, _account_id: AccountId, _slot: u8) -> anyhow::Result<bool> {
+    async fn delete_character(&self, _account_id: AccountId, _slot: u8) -> anyhow::Result<bool> {
         Ok(false)
     }
 
-    fn update_character_position(
+    async fn update_character_position(
         &self,
         _character_id: u64,
         _x: i32,
@@ -503,7 +505,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn update_partner_position(
+    async fn update_partner_position(
         &self,
         _character_id: u64,
         _x: i32,
@@ -513,11 +515,11 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn update_equipment(&self, _character_id: u64, _equipment: Vec<u8>) -> anyhow::Result<()> {
+    async fn update_equipment(&self, _character_id: u64, _equipment: Vec<u8>) -> anyhow::Result<()> {
         Ok(())
     }
 
-    fn switch_partner(
+    async fn switch_partner(
         &self,
         _character_id: u64,
         _slot: u8,
@@ -525,7 +527,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(None)
     }
 
-    fn update_character_map(
+    async fn update_character_map(
         &self,
         _character_id: u64,
         _map_id: i16,
@@ -535,7 +537,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn transition_character_map(
+    async fn transition_character_map(
         &self,
         character_id: u64,
         map_id: i16,
@@ -556,7 +558,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(character.clone())
     }
 
-    fn transition_character_channel(
+    async fn transition_character_channel(
         &self,
         character_id: u64,
         channel: u8,
@@ -570,7 +572,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(character.clone())
     }
 
-    fn update_inventory(
+    async fn update_inventory(
         &self,
         _character_id: u64,
         inventory: odmo_types::InventorySnapshot,
@@ -582,7 +584,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn update_inventory_bits(&self, _character_id: u64, bits: i64) -> anyhow::Result<()> {
+    async fn update_inventory_bits(&self, _character_id: u64, bits: i64) -> anyhow::Result<()> {
         *self
             .persisted_bits
             .write()
@@ -590,7 +592,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn update_partner_roster(
+    async fn update_partner_roster(
         &self,
         _character_id: u64,
         _partner_current_slot: u8,
@@ -603,7 +605,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn update_extra_inventory(
+    async fn update_extra_inventory(
         &self,
         _character_id: u64,
         _extra_inventory: odmo_types::InventorySnapshot,
@@ -611,7 +613,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn update_warehouse(
+    async fn update_warehouse(
         &self,
         _character_id: u64,
         _warehouse: odmo_types::InventorySnapshot,
@@ -619,7 +621,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn update_account_warehouse(
+    async fn update_account_warehouse(
         &self,
         _character_id: u64,
         _account_warehouse: odmo_types::InventorySnapshot,
@@ -627,7 +629,7 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn update_character_map_region(
+    async fn update_character_map_region(
         &self,
         _character_id: u64,
         _map_id: i16,
@@ -636,15 +638,15 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
-    fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
+    async fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
         Ok(())
     }
 
-    fn update_welcome_flag(&self, _account_id: AccountId, _welcome: bool) -> anyhow::Result<()> {
+    async fn update_welcome_flag(&self, _account_id: AccountId, _welcome: bool) -> anyhow::Result<()> {
         Ok(())
     }
 
-    fn update_partner_type(&self, _character_id: u64, _new_type: i32) -> anyhow::Result<()> {
+    async fn update_partner_type(&self, _character_id: u64, _new_type: i32) -> anyhow::Result<()> {
         Ok(())
     }
 }

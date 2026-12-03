@@ -575,14 +575,15 @@ pub(crate) fn row_to_character(row: CharacterDb) -> anyhow::Result<CharacterSumm
     Ok(summary)
 }
 
+#[async_trait::async_trait]
 impl CharacterRepository for PgRepository {
-    fn list_characters_by_account(
+    async fn list_characters_by_account(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Vec<CharacterSummary>> {
         let pool = self.pool().clone();
         let account_id_i64 = u64_to_i64(account_id, "characters.account_id")?;
-        self.block_on(async move {
+        async move {
             let rows = sqlx::query_as!(
                 CharacterDb,
                 "SELECT id, account_id, slot, name, model, level, current_experience, \
@@ -608,10 +609,10 @@ impl CharacterRepository for PgRepository {
             .map_err(|e| anyhow::anyhow!("list_characters_by_account: {e}"))?;
 
             rows.into_iter().map(row_to_character).collect()
-        })
+        }.await
     }
 
-    fn character_by_slot(
+    async fn character_by_slot(
         &self,
         account_id: AccountId,
         slot: u8,
@@ -619,7 +620,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let account_id_i64 = u64_to_i64(account_id, "characters.account_id")?;
         let slot_i16 = i16::from(slot);
-        self.block_on(async move {
+        async move {
             let row = sqlx::query_as!(
                 CharacterDb,
                 "SELECT id, account_id, slot, name, model, level, current_experience, \
@@ -646,13 +647,13 @@ impl CharacterRepository for PgRepository {
             .map_err(|e| anyhow::anyhow!("character_by_slot: {e}"))?;
 
             row.map(row_to_character).transpose()
-        })
+        }.await
     }
 
-    fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
+    async fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             let row = sqlx::query_as!(
                 CharacterDb,
                 "SELECT id, account_id, slot, name, model, level, current_experience, \
@@ -678,13 +679,13 @@ impl CharacterRepository for PgRepository {
             .map_err(|e| anyhow::anyhow!("character_by_id: {e}"))?;
 
             row.map(row_to_character).transpose()
-        })
+        }.await
     }
 
-    fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>> {
+    async fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>> {
         let pool = self.pool().clone();
         let name = name.to_string();
-        self.block_on(async move {
+        async move {
             let row = sqlx::query_as!(
                 CharacterDb,
                 "SELECT id, account_id, slot, name, model, level, current_experience, \
@@ -710,13 +711,13 @@ impl CharacterRepository for PgRepository {
             .map_err(|e| anyhow::anyhow!("character_by_name: {e}"))?;
 
             row.map(row_to_character).transpose()
-        })
+        }.await
     }
 
-    fn is_name_available(&self, name: &str) -> anyhow::Result<bool> {
+    async fn is_name_available(&self, name: &str) -> anyhow::Result<bool> {
         let pool = self.pool().clone();
         let name = name.to_string();
-        self.block_on(async move {
+        async move {
             let exists = sqlx::query_scalar!(
                 "SELECT id FROM characters WHERE LOWER(name) = LOWER($1) LIMIT 1",
                 &name,
@@ -725,10 +726,10 @@ impl CharacterRepository for PgRepository {
             .await
             .map_err(|e| anyhow::anyhow!("is_name_available: {e}"))?;
             Ok(exists.is_none())
-        })
+        }.await
     }
 
-    fn create_character(
+    async fn create_character(
         &self,
         account_id: AccountId,
         slot: u8,
@@ -762,7 +763,7 @@ impl CharacterRepository for PgRepository {
             ..PartnerSlotSnapshot::default()
         }])?;
 
-        self.block_on(async move {
+        async move {
             let row = sqlx::query_as!(
                 CharacterDb,
                 "WITH alloc AS ( \
@@ -834,14 +835,14 @@ impl CharacterRepository for PgRepository {
             .map_err(|e| anyhow::anyhow!("create_character: {e}"))?;
 
             row_to_character(row)
-        })
+        }.await
     }
 
-    fn delete_character(&self, account_id: AccountId, slot: u8) -> anyhow::Result<bool> {
+    async fn delete_character(&self, account_id: AccountId, slot: u8) -> anyhow::Result<bool> {
         let pool = self.pool().clone();
         let account_id_i64 = u64_to_i64(account_id, "characters.account_id")?;
         let slot_i16 = i16::from(slot);
-        self.block_on(async move {
+        async move {
             let result = sqlx::query!(
                 "DELETE FROM characters WHERE account_id = $1 AND slot = $2",
                 account_id_i64,
@@ -851,10 +852,10 @@ impl CharacterRepository for PgRepository {
             .await
             .map_err(|e| anyhow::anyhow!("delete_character: {e}"))?;
             Ok(result.rows_affected() > 0)
-        })
+        }.await
     }
 
-    fn update_character_position(
+    async fn update_character_position(
         &self,
         character_id: u64,
         x: i32,
@@ -863,7 +864,7 @@ impl CharacterRepository for PgRepository {
     ) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET current_x = $1, current_y = $2, current_z = $3 WHERE id = $4",
                 x,
@@ -874,10 +875,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_partner_position(
+    async fn update_partner_position(
         &self,
         character_id: u64,
         x: i32,
@@ -886,7 +887,7 @@ impl CharacterRepository for PgRepository {
     ) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters \
                  SET partner_current_x = $1, partner_current_y = $2, partner_current_z = $3 \
@@ -899,17 +900,17 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn switch_partner(
+    async fn switch_partner(
         &self,
         character_id: u64,
         slot: u8,
     ) -> anyhow::Result<Option<CharacterSummary>> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             let mut tx = pool.begin().await?;
             let row = sqlx::query_as!(
                 CharacterDb,
@@ -1009,10 +1010,10 @@ impl CharacterRepository for PgRepository {
 
             tx.commit().await?;
             Ok(Some(row_to_character(updated)?))
-        })
+        }.await
     }
 
-    fn update_character_map(
+    async fn update_character_map(
         &self,
         character_id: u64,
         map_id: i16,
@@ -1021,7 +1022,7 @@ impl CharacterRepository for PgRepository {
     ) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters \
                  SET current_map_id = $1, current_x = $2, current_y = $3, \
@@ -1035,10 +1036,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn transition_character_map(
+    async fn transition_character_map(
         &self,
         character_id: u64,
         map_id: i16,
@@ -1046,33 +1047,33 @@ impl CharacterRepository for PgRepository {
         y: i32,
     ) -> anyhow::Result<CharacterSummary> {
         let pool = self.pool().clone();
-        self.block_on(async move {
+        async move {
             let mut tx = pool.begin().await?;
             let committed = transition_map_conn(&mut tx, character_id, map_id, x, y).await?;
             tx.commit().await?;
             Ok(committed)
-        })
+        }.await
     }
 
-    fn transition_character_channel(
+    async fn transition_character_channel(
         &self,
         character_id: u64,
         channel: u8,
     ) -> anyhow::Result<CharacterSummary> {
         let pool = self.pool().clone();
-        self.block_on(async move {
+        async move {
             let mut tx = pool.begin().await?;
             let old = lock_character_conn(&mut tx, u64_to_i64(character_id, "characters.id")?).await?;
             let committed = transition_channel_conn(&mut tx, &old, channel).await?;
             tx.commit().await?;
             Ok(committed)
-        })
+        }.await
     }
 
-    fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
+    async fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET channel = $1 WHERE id = $2",
                 i16::from(channel),
@@ -1081,10 +1082,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_user_settings(
+    async fn update_user_settings(
         &self,
         character_id: u64,
         settings: Vec<UserSettingEntry>,
@@ -1092,7 +1093,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let settings_json = serde_json::to_value(&settings)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET user_settings = $1 WHERE id = $2",
                 &settings_json,
@@ -1101,10 +1102,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_inventory(
+    async fn update_inventory(
         &self,
         character_id: u64,
         inventory: InventorySnapshot,
@@ -1113,7 +1114,7 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let bits = inventory.bits.max(0);
         let inv_json = serde_json::to_value(&inventory)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET inventory = $1, bits = $2 WHERE id = $3",
                 &inv_json,
@@ -1123,14 +1124,14 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_equipment(&self, character_id: u64, equipment: Vec<u8>) -> anyhow::Result<()> {
+    async fn update_equipment(&self, character_id: u64, equipment: Vec<u8>) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let equip_json = serde_json::to_value(&equipment)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET equipment = $1 WHERE id = $2",
                 &equip_json,
@@ -1139,10 +1140,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_digivice(
+    async fn update_digivice(
         &self,
         character_id: u64,
         mut digivice: DigiviceSnapshot,
@@ -1151,7 +1152,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let digivice_json = serde_json::to_value(&digivice)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET digivice = $1 WHERE id = $2",
                 &digivice_json,
@@ -1160,10 +1161,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_extra_inventory(
+    async fn update_extra_inventory(
         &self,
         character_id: u64,
         extra_inventory: InventorySnapshot,
@@ -1171,7 +1172,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let inv_json = serde_json::to_value(&extra_inventory)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET extra_inventory = $1 WHERE id = $2",
                 &inv_json,
@@ -1180,10 +1181,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_warehouse(
+    async fn update_warehouse(
         &self,
         character_id: u64,
         warehouse: InventorySnapshot,
@@ -1191,7 +1192,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let wh_json = serde_json::to_value(&warehouse)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET warehouse = $1 WHERE id = $2",
                 &wh_json,
@@ -1200,10 +1201,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_account_warehouse(
+    async fn update_account_warehouse(
         &self,
         character_id: u64,
         account_warehouse: InventorySnapshot,
@@ -1211,7 +1212,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let awh_json = serde_json::to_value(&account_warehouse)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET account_warehouse = $1 \
                  WHERE account_id = (SELECT account_id FROM characters WHERE id = $2)",
@@ -1221,19 +1222,19 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_character_map_region(
+    async fn update_character_map_region(
         &self,
         character_id: u64,
         map_id: i16,
         unlocked: bool,
     ) -> anyhow::Result<()> {
-        self.update_character_map_region_bit(character_id, map_id, 0, unlocked)
+        self.update_character_map_region_bit(character_id, map_id, 0, unlocked).await
     }
 
-    fn update_character_map_region_bit(
+    async fn update_character_map_region_bit(
         &self,
         character_id: u64,
         map_id: i16,
@@ -1245,7 +1246,7 @@ impl CharacterRepository for PgRepository {
         }
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             let mut tx = pool.begin().await?;
             let raw = sqlx::query_scalar!(
                 "SELECT map_regions FROM characters WHERE id = $1 FOR UPDATE",
@@ -1277,13 +1278,13 @@ impl CharacterRepository for PgRepository {
             .await?;
             tx.commit().await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_character_state(&self, character_id: u64, state: u8) -> anyhow::Result<()> {
+    async fn update_character_state(&self, character_id: u64, state: u8) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET state = $1 WHERE id = $2",
                 i16::from(state),
@@ -1292,13 +1293,13 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_welcome_flag(&self, account_id: AccountId, welcome: bool) -> anyhow::Result<()> {
+    async fn update_welcome_flag(&self, account_id: AccountId, welcome: bool) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let account_id_i64 = u64_to_i64(account_id, "accounts.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE accounts SET welcome_sent = $1 WHERE id = $2",
                 welcome,
@@ -1307,13 +1308,13 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_partner_type(&self, character_id: u64, new_type: i32) -> anyhow::Result<()> {
+    async fn update_partner_type(&self, character_id: u64, new_type: i32) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             let mut tx = pool.begin().await?;
             let row = sqlx::query!(
                 "SELECT partner_current_slot, partner_slots FROM characters WHERE id = $1 FOR UPDATE",
@@ -1347,10 +1348,10 @@ impl CharacterRepository for PgRepository {
 
             tx.commit().await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_partner_roster(
+    async fn update_partner_roster(
         &self,
         character_id: u64,
         partner_current_slot: u8,
@@ -1365,7 +1366,7 @@ impl CharacterRepository for PgRepository {
             .cloned();
         let slots_json = serde_json::to_value(&partner_slots)?;
 
-        self.block_on(async move {
+        async move {
             if let Some(active) = active {
                 sqlx::query!(
                     "UPDATE characters SET \
@@ -1399,10 +1400,10 @@ impl CharacterRepository for PgRepository {
                 .await?;
             }
             Ok(())
-        })
+        }.await
     }
 
-    fn update_quest_progress(
+    async fn update_quest_progress(
         &self,
         character_id: u64,
         progress: QuestProgressSnapshot,
@@ -1410,7 +1411,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let progress_json = serde_json::to_value(&progress)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET quest_progress = $1 WHERE id = $2",
                 &progress_json,
@@ -1419,10 +1420,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_encyclopedia(
+    async fn update_encyclopedia(
         &self,
         character_id: u64,
         encyclopedia: EncyclopediaSnapshot,
@@ -1430,7 +1431,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let enc_json = serde_json::to_value(&encyclopedia)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET encyclopedia = $1 WHERE id = $2",
                 &enc_json,
@@ -1439,10 +1440,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_friend_list(
+    async fn update_friend_list(
         &self,
         character_id: u64,
         friends: Vec<FriendListEntry>,
@@ -1450,7 +1451,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let friends_json = serde_json::to_value(&friends)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET friend_list = $1 WHERE id = $2",
                 &friends_json,
@@ -1459,10 +1460,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_cash_shop_history(
+    async fn update_cash_shop_history(
         &self,
         character_id: u64,
         history: Vec<CashShopHistoryEntry>,
@@ -1470,7 +1471,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let hist_json = serde_json::to_value(&history)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET cash_shop_history = $1 WHERE id = $2",
                 &hist_json,
@@ -1479,10 +1480,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_digimon_archive(
+    async fn update_digimon_archive(
         &self,
         character_id: u64,
         archive: Vec<DigimonArchiveEntry>,
@@ -1490,7 +1491,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let archive_json = serde_json::to_value(&archive)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET digimon_archive = $1 WHERE id = $2",
                 &archive_json,
@@ -1499,14 +1500,14 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_hatch_state(&self, character_id: u64, state: HatchState) -> anyhow::Result<()> {
+    async fn update_hatch_state(&self, character_id: u64, state: HatchState) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let state_json = serde_json::to_value(&state)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET hatch_state = $1 WHERE id = $2",
                 &state_json,
@@ -1515,13 +1516,13 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_damage_skin(&self, character_id: u64, skin_id: i32) -> anyhow::Result<()> {
+    async fn update_damage_skin(&self, character_id: u64, skin_id: i32) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET damage_skin_id = $1 WHERE id = $2",
                 skin_id,
@@ -1530,13 +1531,13 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_current_title(&self, character_id: u64, title_id: u16) -> anyhow::Result<()> {
+    async fn update_current_title(&self, character_id: u64, title_id: u16) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET current_title = $1 WHERE id = $2",
                 i32::from(title_id),
@@ -1545,14 +1546,14 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_owned_titles(&self, character_id: u64, owned: Vec<i16>) -> anyhow::Result<()> {
+    async fn update_owned_titles(&self, character_id: u64, owned: Vec<i16>) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let owned_json = serde_json::to_value(&owned)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET owned_titles = $1 WHERE id = $2",
                 &owned_json,
@@ -1561,13 +1562,13 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_tamer_model(&self, character_id: u64, model_id: i32) -> anyhow::Result<()> {
+    async fn update_tamer_model(&self, character_id: u64, model_id: i32) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET model = $1 WHERE id = $2",
                 model_id,
@@ -1576,14 +1577,14 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_tamer_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
+    async fn update_tamer_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let new_name = new_name.to_string();
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET name = $1 WHERE id = $2",
                 &new_name,
@@ -1592,10 +1593,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_tamer_resources(
+    async fn update_tamer_resources(
         &self,
         character_id: u64,
         current_hp: i32,
@@ -1604,7 +1605,7 @@ impl CharacterRepository for PgRepository {
     ) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters \
                  SET current_hp = LEAST(GREATEST($1, 0), hp), \
@@ -1619,14 +1620,14 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_inventory_bits(&self, character_id: u64, bits: i64) -> anyhow::Result<()> {
+    async fn update_inventory_bits(&self, character_id: u64, bits: i64) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let safe_bits = bits.max(0);
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters \
                  SET bits = $1, \
@@ -1638,13 +1639,13 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_currencies(&self, character_id: u64, premium: i32, silk: i32) -> anyhow::Result<()> {
+    async fn update_currencies(&self, character_id: u64, premium: i32, silk: i32) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET premium = $1, silk = $2 WHERE id = $3",
                 premium.max(0),
@@ -1654,10 +1655,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_seal_list(
+    async fn update_seal_list(
         &self,
         character_id: u64,
         seal_list: SealListSnapshot,
@@ -1665,7 +1666,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let seal_json = serde_json::to_value(&seal_list)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET seal_list = $1 WHERE id = $2",
                 &seal_json,
@@ -1674,10 +1675,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_active_buffs(
+    async fn update_active_buffs(
         &self,
         character_id: u64,
         buffs: Vec<ActiveBuffSnapshot>,
@@ -1685,7 +1686,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let buffs_json = serde_json::to_value(&buffs)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET active_buffs = $1 WHERE id = $2",
                 &buffs_json,
@@ -1694,13 +1695,13 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_deck_buff(&self, character_id: u64, deck_buff_id: i32) -> anyhow::Result<()> {
+    async fn update_deck_buff(&self, character_id: u64, deck_buff_id: i32) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET deck_buff_id = $1 WHERE id = $2",
                 deck_buff_id,
@@ -1709,10 +1710,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_reward_storage(
+    async fn update_reward_storage(
         &self,
         character_id: u64,
         items: Vec<ItemRecord>,
@@ -1720,7 +1721,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let items_json = serde_json::to_value(&items)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET reward_storage = $1 WHERE id = $2",
                 &items_json,
@@ -1729,10 +1730,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_gift_storage(
+    async fn update_gift_storage(
         &self,
         character_id: u64,
         items: Vec<ItemRecord>,
@@ -1740,7 +1741,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let items_json = serde_json::to_value(&items)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET gift_storage = $1 WHERE id = $2",
                 &items_json,
@@ -1749,10 +1750,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_npc_repurchase_log(
+    async fn update_npc_repurchase_log(
         &self,
         character_id: u64,
         items: Vec<ItemRecord>,
@@ -1760,7 +1761,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let items_json = serde_json::to_value(&items)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET npc_repurchase_log = $1 WHERE id = $2",
                 &items_json,
@@ -1769,10 +1770,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_tamer_shop(
+    async fn update_tamer_shop(
         &self,
         character_id: u64,
         listings: Vec<ConsignedShopListing>,
@@ -1780,7 +1781,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let listings_json = serde_json::to_value(&listings)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET tamer_shop_listings = $1 WHERE id = $2",
                 &listings_json,
@@ -1789,10 +1790,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_season_pass(
+    async fn update_season_pass(
         &self,
         character_id: u64,
         state: SeasonPassState,
@@ -1800,7 +1801,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let state_json = serde_json::to_value(&state)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET season_pass = $1 WHERE id = $2",
                 &state_json,
@@ -1809,10 +1810,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_partner_resources(
+    async fn update_partner_resources(
         &self,
         character_id: u64,
         current_hp: i32,
@@ -1820,7 +1821,7 @@ impl CharacterRepository for PgRepository {
     ) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             let mut tx = pool.begin().await?;
             let row = sqlx::query!(
                 "SELECT partner_current_slot, partner_hp, partner_ds, partner_slots \
@@ -1861,14 +1862,14 @@ impl CharacterRepository for PgRepository {
 
             tx.commit().await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_partner_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
+    async fn update_partner_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let new_name = new_name.to_string();
-        self.block_on(async move {
+        async move {
             let mut tx = pool.begin().await?;
             let row = sqlx::query!(
                 "SELECT partner_current_slot, partner_slots FROM characters WHERE id = $1 FOR UPDATE",
@@ -1899,10 +1900,10 @@ impl CharacterRepository for PgRepository {
 
             tx.commit().await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_partner_memory_skills(
+    async fn update_partner_memory_skills(
         &self,
         character_id: u64,
         skills: [i32; 4],
@@ -1910,7 +1911,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let skills_json = serde_json::to_value(skills)?;
-        self.block_on(async move {
+        async move {
             sqlx::query!(
                 "UPDATE characters SET partner_memory_skills = $1 WHERE id = $2",
                 &skills_json,
@@ -1919,10 +1920,10 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn update_character_experience(
+    async fn update_character_experience(
         &self,
         character_id: u64,
         tamer_level: u8,
@@ -1937,7 +1938,7 @@ impl CharacterRepository for PgRepository {
         let p_lvl = partner_level.max(1);
         let p_exp = partner_exp.max(0);
 
-        self.block_on(async move {
+        async move {
             let mut tx = pool.begin().await?;
             let row = sqlx::query!(
                 "SELECT partner_current_slot, partner_slots FROM characters WHERE id = $1 FOR UPDATE",
@@ -1974,13 +1975,13 @@ impl CharacterRepository for PgRepository {
 
             tx.commit().await?;
             Ok(())
-        })
+        }.await
     }
 
-    fn union_hack_slots(&self, character_id: u64) -> anyhow::Result<Vec<UnionHackSlotRow>> {
+    async fn union_hack_slots(&self, character_id: u64) -> anyhow::Result<Vec<UnionHackSlotRow>> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-        self.block_on(async move {
+        async move {
             let row = sqlx::query_scalar!(
                 "SELECT union_hack_slots FROM characters WHERE id = $1",
                 character_id_i64,
@@ -1993,10 +1994,10 @@ impl CharacterRepository for PgRepository {
                 }
                 None => Ok(Vec::new()),
             }
-        })
+        }.await
     }
 
-    fn update_union_hack_slot(
+    async fn update_union_hack_slot(
         &self,
         character_id: u64,
         slot: u8,
@@ -2006,7 +2007,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let idx = usize::from(slot);
-        self.block_on(async move {
+        async move {
             let mut tx = pool.begin().await?;
             let row = sqlx::query_scalar!(
                 "SELECT union_hack_slots FROM characters WHERE id = $1 FOR UPDATE",
@@ -2043,10 +2044,10 @@ impl CharacterRepository for PgRepository {
 
             tx.commit().await?;
             Ok(true)
-        })
+        }.await
     }
 
-    fn search_characters_by_name(
+    async fn search_characters_by_name(
         &self,
         name_fragment: &str,
         limit: u32,
@@ -2054,7 +2055,7 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let pattern = escape_ilike_pattern(name_fragment);
         let limit_i64 = i64::from(limit.max(1));
-        self.block_on(async move {
+        async move {
             let rows = sqlx::query_as!(
                 CharacterDb,
                 "SELECT id, account_id, slot, name, model, level, current_experience, \
@@ -2084,14 +2085,13 @@ impl CharacterRepository for PgRepository {
             .map_err(|e| anyhow::anyhow!("search_characters_by_name: {e}"))?;
 
             rows.into_iter().map(row_to_character).collect()
-        })
+        }.await
     }
 }
 
+#[async_trait::async_trait]
 impl CharacterAccountRepository for PgRepository {
-    fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
-        self.block_on(odmo_application::account::AccountRepository::account_by_id(
-            self, account_id,
-        ))
+    async fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
+        odmo_application::account::AccountRepository::account_by_id(self, account_id).await
     }
 }

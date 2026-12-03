@@ -49,20 +49,21 @@ impl CharacterSession {
     }
 }
 
+#[async_trait::async_trait]
 pub trait CharacterRepository: Send + Sync {
-    fn list_characters_by_account(
+    async fn list_characters_by_account(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Vec<CharacterSummary>>;
-    fn character_by_slot(
+    async fn character_by_slot(
         &self,
         account_id: AccountId,
         slot: u8,
     ) -> anyhow::Result<Option<CharacterSummary>>;
-    fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>>;
-    fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>>;
-    fn is_name_available(&self, name: &str) -> anyhow::Result<bool>;
-    fn create_character(
+    async fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>>;
+    async fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>>;
+    async fn is_name_available(&self, name: &str) -> anyhow::Result<bool>;
+    async fn create_character(
         &self,
         account_id: AccountId,
         slot: u8,
@@ -71,27 +72,27 @@ pub trait CharacterRepository: Send + Sync {
         partner_name: String,
         partner_model: i32,
     ) -> anyhow::Result<CharacterSummary>;
-    fn delete_character(&self, account_id: AccountId, slot: u8) -> anyhow::Result<bool>;
-    fn update_character_position(
+    async fn delete_character(&self, account_id: AccountId, slot: u8) -> anyhow::Result<bool>;
+    async fn update_character_position(
         &self,
         character_id: u64,
         x: i32,
         y: i32,
         z: f32,
     ) -> anyhow::Result<()>;
-    fn update_partner_position(
+    async fn update_partner_position(
         &self,
         character_id: u64,
         x: i32,
         y: i32,
         z: f32,
     ) -> anyhow::Result<()>;
-    fn switch_partner(
+    async fn switch_partner(
         &self,
         character_id: u64,
         slot: u8,
     ) -> anyhow::Result<Option<CharacterSummary>>;
-    fn update_character_map(
+    async fn update_character_map(
         &self,
         character_id: u64,
         map_id: i16,
@@ -99,63 +100,63 @@ pub trait CharacterRepository: Send + Sync {
         y: i32,
     ) -> anyhow::Result<()>;
     /// Returns the committed location snapshot so callers need no second read after mutation.
-    fn transition_character_map(
+    async fn transition_character_map(
         &self,
         character_id: u64,
         map_id: i16,
         x: i32,
         y: i32,
     ) -> anyhow::Result<CharacterSummary>;
-    fn transition_character_channel(
+    async fn transition_character_channel(
         &self,
         character_id: u64,
         channel: u8,
     ) -> anyhow::Result<CharacterSummary>;
-    fn update_character_channel(&self, _character_id: u64, _channel: u8) -> anyhow::Result<()> {
+    async fn update_character_channel(&self, _character_id: u64, _channel: u8) -> anyhow::Result<()> {
         Ok(())
     }
-    fn update_user_settings(
+    async fn update_user_settings(
         &self,
         _character_id: u64,
         _settings: Vec<odmo_types::UserSettingEntry>,
     ) -> anyhow::Result<()> {
         Ok(())
     }
-    fn update_inventory(
+    async fn update_inventory(
         &self,
         character_id: u64,
         inventory: odmo_types::InventorySnapshot,
     ) -> anyhow::Result<()>;
-    fn update_equipment(&self, character_id: u64, equipment: Vec<u8>) -> anyhow::Result<()>;
-    fn update_digivice(
+    async fn update_equipment(&self, character_id: u64, equipment: Vec<u8>) -> anyhow::Result<()>;
+    async fn update_digivice(
         &self,
         _character_id: u64,
         _digivice: odmo_types::DigiviceSnapshot,
     ) -> anyhow::Result<()> {
         Ok(())
     }
-    fn update_extra_inventory(
+    async fn update_extra_inventory(
         &self,
         character_id: u64,
         extra_inventory: odmo_types::InventorySnapshot,
     ) -> anyhow::Result<()>;
-    fn update_warehouse(
+    async fn update_warehouse(
         &self,
         character_id: u64,
         warehouse: odmo_types::InventorySnapshot,
     ) -> anyhow::Result<()>;
-    fn update_account_warehouse(
+    async fn update_account_warehouse(
         &self,
         character_id: u64,
         account_warehouse: odmo_types::InventorySnapshot,
     ) -> anyhow::Result<()>;
-    fn update_character_map_region(
+    async fn update_character_map_region(
         &self,
         character_id: u64,
         map_id: i16,
         unlocked: bool,
     ) -> anyhow::Result<()>;
-    fn update_character_map_region_bit(
+    async fn update_character_map_region_bit(
         &self,
         character_id: u64,
         map_id: i16,
@@ -163,12 +164,12 @@ pub trait CharacterRepository: Send + Sync {
         unlocked: bool,
     ) -> anyhow::Result<()> {
         let _ = region_idx;
-        self.update_character_map_region(character_id, map_id, unlocked)
+        self.update_character_map_region(character_id, map_id, unlocked).await
     }
-    fn update_character_state(&self, character_id: u64, state: u8) -> anyhow::Result<()>;
-    fn update_welcome_flag(&self, account_id: AccountId, welcome: bool) -> anyhow::Result<()>;
-    fn update_partner_type(&self, character_id: u64, new_type: i32) -> anyhow::Result<()>;
-    fn update_partner_roster(
+    async fn update_character_state(&self, character_id: u64, state: u8) -> anyhow::Result<()>;
+    async fn update_welcome_flag(&self, account_id: AccountId, welcome: bool) -> anyhow::Result<()>;
+    async fn update_partner_type(&self, character_id: u64, new_type: i32) -> anyhow::Result<()>;
+    async fn update_partner_roster(
         &self,
         _character_id: u64,
         _partner_current_slot: u8,
@@ -180,7 +181,7 @@ pub trait CharacterRepository: Send + Sync {
     // ---- Extended persistence (Onda completa) -----------------------------
 
     /// Replace the character's quest progress.
-    fn update_quest_progress(
+    async fn update_quest_progress(
         &self,
         _character_id: u64,
         _progress: odmo_types::QuestProgressSnapshot,
@@ -189,7 +190,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's encyclopedia.
-    fn update_encyclopedia(
+    async fn update_encyclopedia(
         &self,
         _character_id: u64,
         _encyclopedia: odmo_types::EncyclopediaSnapshot,
@@ -198,7 +199,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's friend list.
-    fn update_friend_list(
+    async fn update_friend_list(
         &self,
         _character_id: u64,
         _friends: Vec<odmo_types::FriendListEntry>,
@@ -207,7 +208,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's cash shop history.
-    fn update_cash_shop_history(
+    async fn update_cash_shop_history(
         &self,
         _character_id: u64,
         _history: Vec<odmo_types::CashShopHistoryEntry>,
@@ -216,7 +217,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's digimon archive (storage of dormant partners).
-    fn update_digimon_archive(
+    async fn update_digimon_archive(
         &self,
         _character_id: u64,
         _archive: Vec<odmo_types::DigimonArchiveEntry>,
@@ -225,7 +226,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's hatch state.
-    fn update_hatch_state(
+    async fn update_hatch_state(
         &self,
         _character_id: u64,
         _state: odmo_types::HatchState,
@@ -234,32 +235,32 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Set the character's damage skin id.
-    fn update_damage_skin(&self, _character_id: u64, _skin_id: i32) -> anyhow::Result<()> {
+    async fn update_damage_skin(&self, _character_id: u64, _skin_id: i32) -> anyhow::Result<()> {
         Ok(())
     }
 
     /// Set the character's currently equipped title.
-    fn update_current_title(&self, _character_id: u64, _title_id: u16) -> anyhow::Result<()> {
+    async fn update_current_title(&self, _character_id: u64, _title_id: u16) -> anyhow::Result<()> {
         Ok(())
     }
 
     /// Set the character's owned titles.
-    fn update_owned_titles(&self, _character_id: u64, _owned: Vec<i16>) -> anyhow::Result<()> {
+    async fn update_owned_titles(&self, _character_id: u64, _owned: Vec<i16>) -> anyhow::Result<()> {
         Ok(())
     }
 
     /// Set the character's tamer model id.
-    fn update_tamer_model(&self, _character_id: u64, _model_id: i32) -> anyhow::Result<()> {
+    async fn update_tamer_model(&self, _character_id: u64, _model_id: i32) -> anyhow::Result<()> {
         Ok(())
     }
 
     /// Set the character's name.
-    fn update_tamer_name(&self, _character_id: u64, _new_name: &str) -> anyhow::Result<()> {
+    async fn update_tamer_name(&self, _character_id: u64, _new_name: &str) -> anyhow::Result<()> {
         Ok(())
     }
 
     /// Set the character's HP/DS state (current and max).
-    fn update_tamer_resources(
+    async fn update_tamer_resources(
         &self,
         _character_id: u64,
         _current_hp: i32,
@@ -270,12 +271,12 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's bits balance.
-    fn update_inventory_bits(&self, _character_id: u64, _bits: i64) -> anyhow::Result<()> {
+    async fn update_inventory_bits(&self, _character_id: u64, _bits: i64) -> anyhow::Result<()> {
         Ok(())
     }
 
     /// Replace the character's premium / silk balances.
-    fn update_currencies(
+    async fn update_currencies(
         &self,
         _character_id: u64,
         _premium: i32,
@@ -285,7 +286,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's seal list.
-    fn update_seal_list(
+    async fn update_seal_list(
         &self,
         _character_id: u64,
         _seal_list: odmo_types::SealListSnapshot,
@@ -294,7 +295,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's active buffs.
-    fn update_active_buffs(
+    async fn update_active_buffs(
         &self,
         _character_id: u64,
         _buffs: Vec<odmo_types::ActiveBuffSnapshot>,
@@ -303,12 +304,12 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's deck buff id.
-    fn update_deck_buff(&self, _character_id: u64, _deck_buff_id: i32) -> anyhow::Result<()> {
+    async fn update_deck_buff(&self, _character_id: u64, _deck_buff_id: i32) -> anyhow::Result<()> {
         Ok(())
     }
 
     /// Replace the character's reward storage.
-    fn update_reward_storage(
+    async fn update_reward_storage(
         &self,
         _character_id: u64,
         _items: Vec<odmo_types::ItemRecord>,
@@ -317,7 +318,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's gift storage.
-    fn update_gift_storage(
+    async fn update_gift_storage(
         &self,
         _character_id: u64,
         _items: Vec<odmo_types::ItemRecord>,
@@ -326,7 +327,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's NPC repurchase log.
-    fn update_npc_repurchase_log(
+    async fn update_npc_repurchase_log(
         &self,
         _character_id: u64,
         _items: Vec<odmo_types::ItemRecord>,
@@ -335,7 +336,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's tamer-shop listings.
-    fn update_tamer_shop(
+    async fn update_tamer_shop(
         &self,
         _character_id: u64,
         _listings: Vec<odmo_types::ConsignedShopListing>,
@@ -344,7 +345,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the character's season pass state.
-    fn update_season_pass(
+    async fn update_season_pass(
         &self,
         _character_id: u64,
         _state: odmo_types::SeasonPassState,
@@ -353,7 +354,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the partner's HP/DS state.
-    fn update_partner_resources(
+    async fn update_partner_resources(
         &self,
         _character_id: u64,
         _current_hp: i32,
@@ -363,12 +364,12 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Replace the partner's name.
-    fn update_partner_name(&self, _character_id: u64, _new_name: &str) -> anyhow::Result<()> {
+    async fn update_partner_name(&self, _character_id: u64, _new_name: &str) -> anyhow::Result<()> {
         Ok(())
     }
 
     /// Replace the partner's memory skill at the given slot.
-    fn update_partner_memory_skills(
+    async fn update_partner_memory_skills(
         &self,
         _character_id: u64,
         _skills: [i32; 4],
@@ -377,7 +378,7 @@ pub trait CharacterRepository: Send + Sync {
     }
 
     /// Persist tamer and active partner level and experience totals.
-    fn update_character_experience(
+    async fn update_character_experience(
         &self,
         _character_id: u64,
         _tamer_level: u8,
@@ -390,7 +391,7 @@ pub trait CharacterRepository: Send + Sync {
 
     /// Read the D-Unit (Union hacking tool) slots installed on a character.
     /// Each row represents one unlocked slot. New characters return an empty list.
-    fn union_hack_slots(
+    async fn union_hack_slots(
         &self,
         _character_id: u64,
     ) -> anyhow::Result<Vec<odmo_types::UnionHackSlotRow>> {
@@ -399,7 +400,7 @@ pub trait CharacterRepository: Send + Sync {
 
     /// Replace the part installed in a D-Unit slot. Returns `true` if the row
     /// was created/updated, `false` if the slot index is out of range.
-    fn update_union_hack_slot(
+    async fn update_union_hack_slot(
         &self,
         _character_id: u64,
         _slot: u8,
@@ -412,7 +413,7 @@ pub trait CharacterRepository: Send + Sync {
     // ---- Cross-character lookups -----------------------------------------
 
     /// Search by partial name fragment for friend search.
-    fn search_characters_by_name(
+    async fn search_characters_by_name(
         &self,
         _name_fragment: &str,
         _limit: u32,
@@ -421,8 +422,9 @@ pub trait CharacterRepository: Send + Sync {
     }
 }
 
+#[async_trait::async_trait]
 pub trait CharacterAccountRepository: Send + Sync {
-    fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>>;
+    async fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>>;
 }
 
 #[derive(Clone)]
@@ -486,7 +488,7 @@ impl CharacterApplication {
 
                 let characters = self
                     .repository
-                    .list_characters_by_account(account_id)
+                    .list_characters_by_account(account_id).await
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
 
                 Ok(vec![CharacterListPacket { characters }.encode()])
@@ -511,7 +513,7 @@ impl CharacterApplication {
 
                 if !self
                     .repository
-                    .is_name_available(&tamer_name)
+                    .is_name_available(&tamer_name).await
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?
                 {
                     return Ok(vec![
@@ -524,7 +526,7 @@ impl CharacterApplication {
 
                 let existing = self
                     .repository
-                    .list_characters_by_account(account_id)
+                    .list_characters_by_account(account_id).await
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
                 let effective_slot = if existing.iter().any(|c| c.slot == slot) || slot >= 4 {
                     (0_u8..4)
@@ -543,7 +545,7 @@ impl CharacterApplication {
                         tamer_model,
                         partner_name,
                         partner_model,
-                    )
+                    ).await
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
 
                 let handshake = (unix_timestamp() & HANDSHAKE_STAMP_MASK) as i16;
@@ -560,6 +562,7 @@ impl CharacterApplication {
                 let account = self
                     .account_repository
                     .account_by_id(account_id)
+                    .await
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?
                     .ok_or(CharacterFlowError::Unauthenticated)?;
 
@@ -568,7 +571,7 @@ impl CharacterApplication {
                 {
                     if self
                         .repository
-                        .delete_character(account_id, slot)
+                        .delete_character(account_id, slot).await
                         .map_err(|error| CharacterFlowError::Storage(error.to_string()))?
                     {
                         DeleteCharacterResult::Deleted
@@ -585,7 +588,7 @@ impl CharacterApplication {
                 let account_id = self.require_authorized(session)?;
                 let mut character = self
                     .repository
-                    .character_by_slot(account_id, slot)
+                    .character_by_slot(account_id, slot).await
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?
                     .ok_or(CharacterFlowError::CharacterNotFound(slot))?;
 
@@ -600,7 +603,7 @@ impl CharacterApplication {
                             DEFAULT_START_MAP_ID,
                             DEFAULT_START_X,
                             DEFAULT_START_Y,
-                        )
+                        ).await
                         .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
                 }
 
@@ -632,7 +635,7 @@ impl CharacterApplication {
             CharacterRequest::CheckNameDuplicity { name } => {
                 let available = self
                     .repository
-                    .is_name_available(&name)
+                    .is_name_available(&name).await
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
                 Ok(vec![AvailableNamePacket { available }.encode()])
             }
@@ -797,8 +800,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl CharacterRepository for InMemoryCharacterRepository {
-        fn list_characters_by_account(
+        async fn list_characters_by_account(
             &self,
             account_id: AccountId,
         ) -> anyhow::Result<Vec<CharacterSummary>> {
@@ -811,7 +815,7 @@ mod tests {
                 .unwrap_or_default())
         }
 
-        fn character_by_slot(
+        async fn character_by_slot(
             &self,
             account_id: AccountId,
             slot: u8,
@@ -825,7 +829,7 @@ mod tests {
                 .cloned())
         }
 
-        fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
+        async fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
             Ok(self
                 .characters_by_account
                 .read()
@@ -836,7 +840,7 @@ mod tests {
                 .cloned())
         }
 
-        fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>> {
+        async fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>> {
             Ok(self
                 .characters_by_account
                 .read()
@@ -847,7 +851,7 @@ mod tests {
                 .cloned())
         }
 
-        fn is_name_available(&self, name: &str) -> anyhow::Result<bool> {
+        async fn is_name_available(&self, name: &str) -> anyhow::Result<bool> {
             Ok(!self
                 .characters_by_account
                 .read()
@@ -857,7 +861,7 @@ mod tests {
                 .any(|character| character.name.eq_ignore_ascii_case(name)))
         }
 
-        fn create_character(
+        async fn create_character(
             &self,
             account_id: AccountId,
             slot: u8,
@@ -899,7 +903,7 @@ mod tests {
             Ok(character)
         }
 
-        fn delete_character(&self, account_id: AccountId, slot: u8) -> anyhow::Result<bool> {
+        async fn delete_character(&self, account_id: AccountId, slot: u8) -> anyhow::Result<bool> {
             let mut guard = self.characters_by_account.write().expect("repo poisoned");
             let Some(characters) = guard.get_mut(&account_id) else {
                 return Ok(false);
@@ -908,7 +912,7 @@ mod tests {
             characters.retain(|character| character.slot != slot);
             Ok(original_len != characters.len())
         }
-        fn update_character_position(
+        async fn update_character_position(
             &self,
             _character_id: u64,
             _x: i32,
@@ -917,7 +921,7 @@ mod tests {
         ) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_partner_position(
+        async fn update_partner_position(
             &self,
             _character_id: u64,
             _x: i32,
@@ -926,7 +930,7 @@ mod tests {
         ) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_character_map(
+        async fn update_character_map(
             &self,
             _character_id: u64,
             _map_id: i16,
@@ -935,7 +939,7 @@ mod tests {
         ) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
+        async fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
             let mut guard = self.characters_by_account.write().expect("repo poisoned");
             for characters in guard.values_mut() {
                 if let Some(character) = characters.iter_mut().find(|c| c.id == character_id) {
@@ -945,7 +949,7 @@ mod tests {
             }
             Ok(())
         }
-        fn transition_character_map(
+        async fn transition_character_map(
             &self,
             character_id: u64,
             map_id: i16,
@@ -966,7 +970,7 @@ mod tests {
             character.partner_z = 0.0;
             Ok(character.clone())
         }
-        fn transition_character_channel(
+        async fn transition_character_channel(
             &self,
             character_id: u64,
             channel: u8,
@@ -980,7 +984,7 @@ mod tests {
             crate::map_departure::apply_channel_change(character, channel)?;
             Ok(character.clone())
         }
-        fn update_user_settings(
+        async fn update_user_settings(
             &self,
             character_id: u64,
             settings: Vec<odmo_types::UserSettingEntry>,
@@ -994,7 +998,7 @@ mod tests {
             }
             Ok(())
         }
-        fn switch_partner(
+        async fn switch_partner(
             &self,
             character_id: u64,
             slot: u8,
@@ -1041,38 +1045,38 @@ mod tests {
             }
             Ok(None)
         }
-        fn update_inventory(
+        async fn update_inventory(
             &self,
             _character_id: u64,
             _inventory: odmo_types::InventorySnapshot,
         ) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_equipment(&self, _character_id: u64, _equipment: Vec<u8>) -> anyhow::Result<()> {
+        async fn update_equipment(&self, _character_id: u64, _equipment: Vec<u8>) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_extra_inventory(
+        async fn update_extra_inventory(
             &self,
             _character_id: u64,
             _extra_inventory: odmo_types::InventorySnapshot,
         ) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_warehouse(
+        async fn update_warehouse(
             &self,
             _character_id: u64,
             _warehouse: odmo_types::InventorySnapshot,
         ) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_account_warehouse(
+        async fn update_account_warehouse(
             &self,
             _character_id: u64,
             _account_warehouse: odmo_types::InventorySnapshot,
         ) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_character_map_region(
+        async fn update_character_map_region(
             &self,
             _character_id: u64,
             _map_id: i16,
@@ -1080,17 +1084,17 @@ mod tests {
         ) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
+        async fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_welcome_flag(
+        async fn update_welcome_flag(
             &self,
             _account_id: AccountId,
             _welcome: bool,
         ) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_partner_type(&self, _character_id: u64, _new_type: i32) -> anyhow::Result<()> {
+        async fn update_partner_type(&self, _character_id: u64, _new_type: i32) -> anyhow::Result<()> {
             Ok(())
         }
     }
@@ -1133,8 +1137,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl CharacterAccountRepository for InMemoryAccountRepository {
-        fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
+        async fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
             Ok(self.accounts.get(&account_id).cloned())
         }
     }
