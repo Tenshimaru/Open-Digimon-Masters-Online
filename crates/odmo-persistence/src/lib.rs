@@ -1697,6 +1697,49 @@ impl odmo_application::Feature14Repository for JsonRepository {
     fn list_presets(&self, _character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
         Ok(Vec::new())
     }
+
+    fn upsert_circuit_module(
+        &self,
+        _character_id: u64,
+        _module_index: i32,
+        _flag: i16,
+        _item_record: &[u8],
+        _equipped_slot: Option<i16>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn upsert_explore_slot(
+        &self,
+        _character_id: u64,
+        _slot_key: i32,
+        _unlocked: bool,
+        _digimon_type: i32,
+        _flag: i16,
+        _started_at_unix: i64,
+        _duration_secs: i32,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn upsert_breakthrough(
+        &self,
+        _character_id: u64,
+        _partner_slot: i16,
+        _level: i32,
+        _exp: i32,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn increment_make_limit(
+        &self,
+        _character_id: u64,
+        _limit_key: i32,
+        _reset_key: &str,
+    ) -> anyhow::Result<i32> {
+        Ok(1)
+    }
 }
 
 impl GuildRepository for JsonRepository {
