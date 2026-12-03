@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM mails WHERE recipient_character_id = $1 AND expires_at_unix > 0 AND expires_at_unix <= $2 RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a33eb18ee0a170717eb4dc6eec13a2471fb150cc9a5ea0cec6c2c8077918c019"
+}

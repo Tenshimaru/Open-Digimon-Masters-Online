@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO digi_summon_rewards (product_row_id, item_list_id, item_id, grade, amount, weight, reward_group, group_code) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "57c3cf208f2568fbc9ddfce7cd99af86974df366b54bbc2ba46bc1cca1d00501"
+}

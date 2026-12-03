@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO server_config (key, value) VALUES ('resource_hash_hex', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c5c2f60c1c051631ab683760ed2102108527c5f993ff8e57f31e63e042221c60"
+}

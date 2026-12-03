@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO server_config (key, value) VALUES ('asset_catalog_sha256', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "289ec22995bba96401dc9a80fe8bab5b2f6addc1b745dc237324cd954e05c121"
+}

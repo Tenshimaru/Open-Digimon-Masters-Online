@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO combine_items (variant, item_id, group_id) VALUES ($1,$2,$3) ON CONFLICT (variant, item_id, group_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "77d5f2377f8509c6b753f6fabcd279abc1ebfef2525d46c21a377ea62af93a36"
+}

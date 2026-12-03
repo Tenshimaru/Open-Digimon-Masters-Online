@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET partner_current_x = $1, partner_current_y = $2, partner_current_z = $3 WHERE id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Float4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ce12afe0d14299cfb603c5945535182514fe7ee694b230f8776c40b6e0cee28d"
+}

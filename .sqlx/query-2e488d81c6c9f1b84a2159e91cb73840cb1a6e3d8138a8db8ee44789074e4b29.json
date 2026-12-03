@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM social_notifications WHERE id IN ( SELECT id FROM social_notifications WHERE created_at < NOW() - make_interval(secs => $1::double precision) LIMIT $2 )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2e488d81c6c9f1b84a2159e91cb73840cb1a6e3d8138a8db8ee44789074e4b29"
+}

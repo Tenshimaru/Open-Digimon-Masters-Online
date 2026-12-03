@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT setval(pg_get_serial_sequence('map_mobs', 'id'), COALESCE((SELECT MAX(id) FROM map_mobs), 1), true)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "setval",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "afddaf2f0be4495ffebda3829e122b8a70370809993417b05310e4d7db3e5d78"
+}

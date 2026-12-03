@@ -12,30 +12,29 @@ impl ExtraEvolutionRepository for PgRepository {
         let pool = self.pool().clone();
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 .execute(&mut *tx)
                 .await?;
 
-            let npc_rows: Vec<(i64, i32)> =
-                sqlx::query_as("SELECT id, npc_id FROM extra_evolution_npcs ORDER BY npc_id")
-                    .fetch_all(&mut *tx)
-                    .await?;
+            let npc_rows = sqlx::query!("SELECT id, npc_id FROM extra_evolution_npcs ORDER BY npc_id")
+                .fetch_all(&mut *tx)
+                .await?;
             if npc_rows.is_empty() {
                 tx.commit().await?;
                 return Ok(Vec::new());
             }
 
-            let recipe_rows: Vec<(i64, i64, i32, i32, i32, i32, i64, i32)> = sqlx::query_as(
+            let recipe_rows = sqlx::query!(
                 "SELECT id, npc_row_id, exchange_type, object_id, material_type, \
                  need_material_value, price, way_type \
-                 FROM extra_evolution_recipes ORDER BY npc_row_id, id",
+                 FROM extra_evolution_recipes ORDER BY npc_row_id, id"
             )
             .fetch_all(&mut *tx)
             .await?;
 
-            let material_rows: Vec<(i64, i16, i32, i32)> = sqlx::query_as(
+            let material_rows = sqlx::query!(
                 "SELECT recipe_row_id, material_scope, material_id, amount \
-                 FROM extra_evolution_materials ORDER BY recipe_row_id, id",
+                 FROM extra_evolution_materials ORDER BY recipe_row_id, id"
             )
             .fetch_all(&mut *tx)
             .await?;
@@ -46,35 +45,45 @@ impl ExtraEvolutionRepository for PgRepository {
                 i64,
                 (Vec<ExtraEvolutionMaterial>, Vec<ExtraEvolutionMaterial>),
             > = HashMap::new();
-            for (recipe_row_id, material_scope, material_id, amount) in material_rows {
+            for m in material_rows {
                 let entry = materials_by_recipe
-                    .entry(recipe_row_id)
+                    .entry(m.recipe_row_id)
                     .or_insert_with(|| (Vec::new(), Vec::new()));
                 let material = ExtraEvolutionMaterial {
-                    material_id,
-                    amount,
+                    material_id: m.material_id,
+                    amount: m.amount,
                 };
-                match material_scope {
+                match m.material_scope {
                     1 => entry.0.push(material),
                     2 => entry.1.push(material),
                     other => bail!(
-                        "corrupt extra_evolution_materials.material_scope={other} on recipe_row_id={recipe_row_id}"
+                        "corrupt extra_evolution_materials.material_scope={other} on recipe_row_id={}",
+                        m.recipe_row_id
                     ),
                 }
             }
 
             let mut recipes_by_npc: HashMap<i64, Vec<ExtraEvolutionRecipe>> = HashMap::new();
-            for (
-                recipe_row_id,
-                npc_row_id,
-                exchange_type,
-                object_id,
-                material_type,
-                need_material_value,
-                price,
-                way_type,
-            ) in recipe_rows
-            {
+            for r in recipe_rows {
+                let (
+                    recipe_row_id,
+                    npc_row_id,
+                    exchange_type,
+                    object_id,
+                    material_type,
+                    need_material_value,
+                    price,
+                    way_type,
+                ) = (
+                    r.id,
+                    r.npc_row_id,
+                    r.exchange_type,
+                    r.object_id,
+                    r.material_type,
+                    r.need_material_value,
+                    r.price,
+                    r.way_type,
+                );
                 let (main_materials, sub_materials) = materials_by_recipe
                     .remove(&recipe_row_id)
                     .unwrap_or_else(|| (Vec::new(), Vec::new()));
@@ -101,9 +110,9 @@ impl ExtraEvolutionRepository for PgRepository {
 
             Ok(npc_rows
                 .into_iter()
-                .map(|(npc_row_id, npc_id)| ExtraEvolutionNpc {
-                    npc_id,
-                    recipes: recipes_by_npc.remove(&npc_row_id).unwrap_or_default(),
+                .map(|r| ExtraEvolutionNpc {
+                    npc_id: r.npc_id,
+                    recipes: recipes_by_npc.remove(&r.id).unwrap_or_default(),
                 })
                 .collect())
         })

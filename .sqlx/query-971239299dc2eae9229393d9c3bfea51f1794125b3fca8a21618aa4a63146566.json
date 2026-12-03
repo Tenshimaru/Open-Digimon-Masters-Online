@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET partner_current_slot = $1, partner_name = $2, partner_level = $3, partner_model = $4, partner_current_type = $5, partner_hp = $6, partner_ds = $7, partner_current_hp = $8, partner_current_ds = $9, partner_slots = $10 WHERE id = $11",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Varchar",
+        "Int2",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "971239299dc2eae9229393d9c3bfea51f1794125b3fca8a21618aa4a63146566"
+}

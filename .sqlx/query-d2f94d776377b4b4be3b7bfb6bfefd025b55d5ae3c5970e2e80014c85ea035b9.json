@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO character_damage_skins (character_id, skin_type, skin_id, equipped_slot)\n                 VALUES ($1, $2, $3, $4)\n                 ON CONFLICT (character_id, skin_id)\n                 DO UPDATE SET skin_type = EXCLUDED.skin_type, equipped_slot = EXCLUDED.equipped_slot",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Int4",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d2f94d776377b4b4be3b7bfb6bfefd025b55d5ae3c5970e2e80014c85ea035b9"
+}

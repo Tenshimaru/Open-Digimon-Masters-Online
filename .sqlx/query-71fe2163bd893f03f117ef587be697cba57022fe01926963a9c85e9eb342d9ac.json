@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT character_id, name, model, partner_model, x, y FROM map_presence WHERE map_id = $1 AND channel = $2 ORDER BY character_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "character_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "model",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "partner_model",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "y",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "71fe2163bd893f03f117ef587be697cba57022fe01926963a9c85e9eb342d9ac"
+}

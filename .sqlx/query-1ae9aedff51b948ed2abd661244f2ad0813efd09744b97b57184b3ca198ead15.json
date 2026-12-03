@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM mails WHERE id IN ( SELECT id FROM mails WHERE expires_at_unix > 0 AND expires_at_unix <= $1 LIMIT $2 )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1ae9aedff51b948ed2abd661244f2ad0813efd09744b97b57184b3ca198ead15"
+}

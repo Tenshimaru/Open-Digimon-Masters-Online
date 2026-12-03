@@ -1,0 +1,109 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, map_id, channel, handler, owner_character_id, owner_handler, item_id, amount, x, y, owner_expires_at_unix, expires_at_unix, bits_drop, no_owner, collected FROM map_drops WHERE map_id = $1 AND channel = $2 AND (handler = $3 OR handler = $4) ORDER BY (handler = $3) DESC LIMIT 1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "map_id",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "channel",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "handler",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "owner_character_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "owner_handler",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "item_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "amount",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "y",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "owner_expires_at_unix",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "expires_at_unix",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "bits_drop",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 13,
+        "name": "no_owner",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 14,
+        "name": "collected",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int2",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a0cbd25cd3da93b776d1a1e74ac08bc492b9764474684dad41a11740d3350a37"
+}

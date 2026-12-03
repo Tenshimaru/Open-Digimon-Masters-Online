@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO digimon_assets (digimon_id, payload) SELECT * FROM UNNEST($1::int4[], $2::jsonb[]) ON CONFLICT (digimon_id) DO UPDATE SET payload = EXCLUDED.payload",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "JsonbArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a69d286e071ed87bddaf854b4f26442d6386365d9439fb35925e97da04b21a2c"
+}

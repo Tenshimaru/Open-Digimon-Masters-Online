@@ -10,14 +10,14 @@ impl DigiSummonRepository for PgRepository {
         let pool = self.pool().clone();
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 .execute(&mut *tx)
                 .await?;
 
-            let rows: Vec<(i64, i32, i32, i32, i32, i32, String, String, String)> = sqlx::query_as(
+            let rows = sqlx::query!(
                 "SELECT id, product_id, string_id, draw_count, rank, remaining_daily_limit, \
                  icon, name, description \
-                 FROM digi_summon_products ORDER BY product_id",
+                 FROM digi_summon_products ORDER BY product_id"
             )
             .fetch_all(&mut *tx)
             .await?;
@@ -27,16 +27,16 @@ impl DigiSummonRepository for PgRepository {
                 return Ok(Vec::new());
             }
 
-            let tickets: Vec<(i64, i32, i32)> = sqlx::query_as(
-                "SELECT product_row_id, item_id, cost FROM digi_summon_tickets ORDER BY id",
+            let tickets = sqlx::query!(
+                "SELECT product_row_id, item_id, cost FROM digi_summon_tickets ORDER BY id"
             )
             .fetch_all(&mut *tx)
             .await?;
 
-            let rewards: Vec<(i64, i32, i32, i32, i32, i32, i32, i32)> = sqlx::query_as(
+            let rewards = sqlx::query!(
                 "SELECT product_row_id, item_list_id, item_id, grade, amount, weight, \
                  reward_group, group_code \
-                 FROM digi_summon_rewards ORDER BY id",
+                 FROM digi_summon_rewards ORDER BY id"
             )
             .fetch_all(&mut *tx)
             .await?;
@@ -44,65 +44,46 @@ impl DigiSummonRepository for PgRepository {
             tx.commit().await?;
 
             let mut tickets_by_product: HashMap<i64, Vec<DigiSummonTicket>> = HashMap::new();
-            for (product_row_id, item_id, cost) in tickets {
+            for t in tickets {
                 tickets_by_product
-                    .entry(product_row_id)
+                    .entry(t.product_row_id)
                     .or_default()
-                    .push(DigiSummonTicket { item_id, cost });
+                    .push(DigiSummonTicket {
+                        item_id: t.item_id,
+                        cost: t.cost,
+                    });
             }
 
             let mut rewards_by_product: HashMap<i64, Vec<DigiSummonReward>> = HashMap::new();
-            for (
-                product_row_id,
-                item_list_id,
-                item_id,
-                grade,
-                amount,
-                weight,
-                group,
-                group_code,
-            ) in rewards
-            {
+            for r in rewards {
                 rewards_by_product
-                    .entry(product_row_id)
+                    .entry(r.product_row_id)
                     .or_default()
                     .push(DigiSummonReward {
-                        item_list_id,
-                        item_id,
-                        grade,
-                        amount,
-                        weight,
-                        group,
-                        group_code,
+                        item_list_id: r.item_list_id,
+                        item_id: r.item_id,
+                        grade: r.grade,
+                        amount: r.amount,
+                        weight: r.weight,
+                        group: r.reward_group,
+                        group_code: r.group_code,
                     });
             }
 
             Ok(rows
                 .into_iter()
-                .map(
-                    |(
-                        row_id,
-                        product_id,
-                        string_id,
-                        draw_count,
-                        rank,
-                        remaining_daily_limit,
-                        icon,
-                        name,
-                        description,
-                    )| DigiSummonProduct {
-                        product_id,
-                        string_id,
-                        draw_count,
-                        rank,
-                        remaining_daily_limit,
-                        icon,
-                        name,
-                        description,
-                        tickets: tickets_by_product.remove(&row_id).unwrap_or_default(),
-                        rewards: rewards_by_product.remove(&row_id).unwrap_or_default(),
-                    },
-                )
+                .map(|r| DigiSummonProduct {
+                    product_id: r.product_id,
+                    string_id: r.string_id,
+                    draw_count: r.draw_count,
+                    rank: r.rank,
+                    remaining_daily_limit: r.remaining_daily_limit,
+                    icon: r.icon,
+                    name: r.name,
+                    description: r.description,
+                    tickets: tickets_by_product.remove(&r.id).unwrap_or_default(),
+                    rewards: rewards_by_product.remove(&r.id).unwrap_or_default(),
+                })
                 .collect())
         })
     }

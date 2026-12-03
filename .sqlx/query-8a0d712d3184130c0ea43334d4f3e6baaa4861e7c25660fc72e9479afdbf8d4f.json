@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO combine_rank_rewards (rank_row_id, item_id, amount, grade) VALUES ($1,$2,$3,$4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int4",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a0d712d3184130c0ea43334d4f3e6baaa4861e7c25660fc72e9479afdbf8d4f"
+}

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET current_map_id = $1, current_x = $2, current_y = $3, partner_current_x = $2, partner_current_y = $3 WHERE id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int4",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e3f7b63ecbfa1bf5b5526d7a88dcabbfb6ef9accbf5ff729a4f4a31300f481e6"
+}

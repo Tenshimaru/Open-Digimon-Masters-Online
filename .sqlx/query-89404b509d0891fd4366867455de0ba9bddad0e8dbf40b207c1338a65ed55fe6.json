@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE map_mobs SET current_hp = $1, alive = ($1 > 0) WHERE map_id = $2 AND channel = $3 AND handler = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int2",
+        "Int2",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "89404b509d0891fd4366867455de0ba9bddad0e8dbf40b207c1338a65ed55fe6"
+}

@@ -52,15 +52,15 @@ impl PortalStore for PgPortalStore {
         let token = ticket.token.clone();
         let pool = self.pool.clone();
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO transfer_tickets (account_id, token, server_id) \
                  VALUES ($1, $2, $3) \
                  ON CONFLICT (account_id) DO UPDATE \
                  SET token = EXCLUDED.token, server_id = EXCLUDED.server_id, created_at = NOW()",
+                account_id_i64,
+                &token,
+                server_id_i32
             )
-            .bind(account_id_i64)
-            .bind(&token)
-            .bind(server_id_i32)
             .execute(&pool)
             .await?;
             Ok(())
@@ -74,18 +74,18 @@ impl PortalStore for PgPortalStore {
         let account_id_i64 = u64_to_i64(account_id, "transfer_tickets.account_id")?;
         let pool = self.pool.clone();
         self.block_on(async move {
-            let row: Option<(String, i32)> = sqlx::query_as(
+            let row = sqlx::query!(
                 "DELETE FROM transfer_tickets WHERE account_id = $1 RETURNING token, server_id",
+                account_id_i64
             )
-            .bind(account_id_i64)
             .fetch_optional(&pool)
             .await?;
 
             match row {
-                Some((token, server_id)) => Ok(Some(TransferTicket {
-                    token,
+                Some(r) => Ok(Some(TransferTicket {
+                    token: r.token,
                     account_id,
-                    server_id: i32_to_u32(server_id, "transfer_tickets.server_id")?,
+                    server_id: i32_to_u32(r.server_id, "transfer_tickets.server_id")?,
                 })),
                 None => Ok(None),
             }
@@ -99,15 +99,15 @@ impl PortalStore for PgPortalStore {
         let token = ticket.token.clone();
         let pool = self.pool.clone();
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO game_session_tickets (account_id, token, character_id) \
                  VALUES ($1, $2, $3) \
                  ON CONFLICT (account_id) DO UPDATE \
                  SET token = EXCLUDED.token, character_id = EXCLUDED.character_id, created_at = NOW()",
+                account_id_i64,
+                &token,
+                character_id_i64
             )
-            .bind(account_id_i64)
-            .bind(&token)
-            .bind(character_id_i64)
             .execute(&pool)
             .await?;
             Ok(())
@@ -123,19 +123,19 @@ impl PortalStore for PgPortalStore {
         let account_id_i64 = u64_to_i64(account_id, "game_session_tickets.account_id")?;
         let pool = self.pool.clone();
         self.block_on(async move {
-            let row: Option<(String, i64)> = sqlx::query_as(
+            let row = sqlx::query!(
                 "UPDATE game_session_tickets SET created_at = NOW() \
                  WHERE account_id = $1 RETURNING token, character_id",
+                account_id_i64
             )
-            .bind(account_id_i64)
             .fetch_optional(&pool)
             .await?;
 
             match row {
-                Some((token, character_id)) => Ok(Some(GameSessionTicket {
-                    token,
+                Some(r) => Ok(Some(GameSessionTicket {
+                    token: r.token,
                     account_id,
-                    character_id: i64_to_u64(character_id, "game_session_tickets.character_id")?,
+                    character_id: i64_to_u64(r.character_id, "game_session_tickets.character_id")?,
                 })),
                 None => Ok(None),
             }
@@ -152,12 +152,12 @@ impl PortalStore for PgPortalStore {
         let kind = format!("{:?}", notification.kind);
         let pool = self.pool.clone();
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO social_notifications (character_id, kind, payload) VALUES ($1, $2, $3)",
+                character_id_i64,
+                &kind,
+                &payload
             )
-            .bind(character_id_i64)
-            .bind(&kind)
-            .bind(&payload)
             .execute(&pool)
             .await?;
             Ok(())
@@ -171,25 +171,25 @@ impl PortalStore for PgPortalStore {
         let character_id_i64 = u64_to_i64(character_id, "social_notifications.character_id")?;
         let pool = self.pool.clone();
         self.block_on(async move {
-            let rows: Vec<(i64, serde_json::Value)> = sqlx::query_as(
+            let rows = sqlx::query!(
                 "WITH drained AS ( \
                      DELETE FROM social_notifications \
                      WHERE character_id = $1 \
                      RETURNING id, payload, created_at \
                  ) \
                  SELECT id, payload FROM drained ORDER BY created_at ASC, id ASC",
+                character_id_i64
             )
-            .bind(character_id_i64)
             .fetch_all(&pool)
             .await?;
 
             rows.into_iter()
-                .map(|(id, payload)| {
+                .map(|r| {
                     decode_jsonb::<SocialNotification>(
-                        payload,
+                        r.payload,
                         "social_notifications",
                         "payload",
-                        id,
+                        r.id,
                     )
                 })
                 .collect()
@@ -200,17 +200,23 @@ impl PortalStore for PgPortalStore {
         let ch = i16::from(channel);
         let pool = self.pool.clone();
         self.block_on(async move {
-            let rows: Vec<(i64, String, i32, i32, i32, i32)> = sqlx::query_as(
+            let rows = sqlx::query!(
                 "SELECT character_id, name, model, partner_model, x, y \
                  FROM map_presence WHERE map_id = $1 AND channel = $2 ORDER BY character_id",
+                map_id,
+                ch
             )
-            .bind(map_id)
-            .bind(ch)
             .fetch_all(&pool)
             .await?;
 
             rows.into_iter()
-                .map(|r| map_presence_row(map_id, channel, r))
+                .map(|r| {
+                    map_presence_row(
+                        map_id,
+                        channel,
+                        (r.character_id, r.name, r.model, r.partner_model, r.x, r.y),
+                    )
+                })
                 .collect()
         })
     }
@@ -241,7 +247,7 @@ impl PortalStore for PgPortalStore {
             if canonical != (map_id, ch, name.clone(), model, partner_model, x, y) {
                 anyhow::bail!("stale presence snapshot for character {character_id_i64}");
             }
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO map_presence \
                  (character_id, map_id, channel, name, model, partner_model, x, y, updated_at) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW()) \
@@ -249,15 +255,15 @@ impl PortalStore for PgPortalStore {
                    map_id = EXCLUDED.map_id, channel = EXCLUDED.channel, name = EXCLUDED.name, \
                    model = EXCLUDED.model, partner_model = EXCLUDED.partner_model, \
                    x = EXCLUDED.x, y = EXCLUDED.y, updated_at = NOW()",
+                character_id_i64,
+                map_id,
+                ch,
+                &name,
+                model,
+                partner_model,
+                x,
+                y
             )
-            .bind(character_id_i64)
-            .bind(map_id)
-            .bind(ch)
-            .bind(&name)
-            .bind(model)
-            .bind(partner_model)
-            .bind(x)
-            .bind(y)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -275,7 +281,7 @@ impl PortalStore for PgPortalStore {
         let ch = i16::from(channel);
         let pool = self.pool.clone();
         self.block_on(async move {
-            let rows: Vec<(i64, String, i32, i32, i32, i32)> = sqlx::query_as(
+            let rows = sqlx::query!(
                 "WITH removed AS ( \
                      DELETE FROM map_presence \
                      WHERE character_id = $1 AND map_id = $2 AND channel = $3 \
@@ -284,15 +290,21 @@ impl PortalStore for PgPortalStore {
                  FROM map_presence \
                  WHERE map_id = $2 AND channel = $3 AND character_id <> $1 \
                  ORDER BY character_id",
+                character_id_i64,
+                map_id,
+                ch
             )
-            .bind(character_id_i64)
-            .bind(map_id)
-            .bind(ch)
             .fetch_all(&pool)
             .await?;
 
             rows.into_iter()
-                .map(|r| map_presence_row(map_id, channel, r))
+                .map(|r| {
+                    map_presence_row(
+                        map_id,
+                        channel,
+                        (r.character_id, r.name, r.model, r.partner_model, r.x, r.y),
+                    )
+                })
                 .collect()
         })
     }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE mails SET has_withdrawn = TRUE, bits = 0, items = '[]'::jsonb WHERE id = $1 AND recipient_character_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0d184f49ca6c7fc2e1e5037878c9f33d6a585d134ab1ada4f2a0a2279a17ca86"
+}

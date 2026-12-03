@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT extversion FROM pg_extension WHERE extname = 'pg_trgm'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "extversion",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e6da43b4e1ee9b1072a598de12a38b91190d776cfea378bcea764fec6cd40612"
+}

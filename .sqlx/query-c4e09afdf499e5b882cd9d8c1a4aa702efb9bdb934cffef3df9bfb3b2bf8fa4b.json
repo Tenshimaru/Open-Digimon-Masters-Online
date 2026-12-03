@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO accounts (id, username, password_hash, email, access_level, secondary_password, suspension_remaining_seconds, suspension_reason) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Varchar",
+        "Varchar",
+        "Varchar",
+        "Int2",
+        "Varchar",
+        "Int8",
+        "Varchar"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c4e09afdf499e5b882cd9d8c1a4aa702efb9bdb934cffef3df9bfb3b2bf8fa4b"
+}

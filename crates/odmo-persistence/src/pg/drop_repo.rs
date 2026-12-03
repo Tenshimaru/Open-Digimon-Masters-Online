@@ -12,16 +12,17 @@ impl MapDropRepository for PgRepository {
         let pool = self.pool().clone();
         let ch = i16::from(channel);
         self.block_on(async move {
-            let rows: Vec<DropDb> = sqlx::query_as(
+            let rows = sqlx::query_as!(
+                DropDb,
                 "SELECT id, map_id, channel, handler, owner_character_id, owner_handler, \
                  item_id, amount, x, y, owner_expires_at_unix, expires_at_unix, \
                  bits_drop, no_owner, collected \
                  FROM map_drops \
                  WHERE map_id = $1 AND channel = $2 AND NOT collected \
                  ORDER BY handler",
+                map_id,
+                ch
             )
-            .bind(map_id)
-            .bind(ch)
             .fetch_all(&pool)
             .await?;
 
@@ -66,7 +67,8 @@ impl MapDropRepository for PgRepository {
 
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let drop_row: Option<DropDb> = sqlx::query_as(
+            let drop_row = sqlx::query_as!(
+                DropDb,
                 "SELECT id, map_id, channel, handler, owner_character_id, owner_handler, \
                  item_id, amount, x, y, owner_expires_at_unix, expires_at_unix, \
                  bits_drop, no_owner, collected \
@@ -75,11 +77,11 @@ impl MapDropRepository for PgRepository {
                  ORDER BY (handler = $3) DESC \
                  LIMIT 1 \
                  FOR UPDATE",
+                map_id,
+                ch,
+                raw_handler,
+                low_handler
             )
-            .bind(map_id)
-            .bind(ch)
-            .bind(raw_handler)
-            .bind(low_handler)
             .fetch_optional(&mut *tx)
             .await?;
 
@@ -100,24 +102,24 @@ impl MapDropRepository for PgRepository {
             }
 
             if drop.collected {
-                sqlx::query("DELETE FROM map_drops WHERE id = $1")
-                    .bind(drop_id)
+                sqlx::query!("DELETE FROM map_drops WHERE id = $1", drop_id)
                     .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;
                 return Ok(DropCollectionResult::Missing);
             }
 
-            let char_row: Option<(i32, i32, serde_json::Value)> = sqlx::query_as(
+            let char_row = sqlx::query!(
                 "SELECT current_x, current_y, inventory FROM characters WHERE id = $1 FOR UPDATE",
+                character_id_i64
             )
-            .bind(character_id_i64)
             .fetch_optional(&mut *tx)
             .await?;
 
-            let Some((char_x, char_y, inv_json)) = char_row else {
+            let Some(cr) = char_row else {
                 return Ok(DropCollectionResult::Missing);
             };
+            let (char_x, char_y, inv_json) = (cr.current_x, cr.current_y, cr.inventory);
 
             let dx = (i64::from(drop.x) - i64::from(char_x)).pow(2);
             let dy = (i64::from(drop.y) - i64::from(char_y)).pow(2);
@@ -138,17 +140,16 @@ impl MapDropRepository for PgRepository {
                 inventory.bits = inventory.bits.saturating_add(delta);
                 let inv_ser = serde_json::to_value(&inventory)?;
 
-                sqlx::query(
+                sqlx::query!(
                     "UPDATE characters SET bits = bits + $1, inventory = $2 WHERE id = $3",
+                    delta,
+                    &inv_ser,
+                    character_id_i64
                 )
-                .bind(delta)
-                .bind(&inv_ser)
-                .bind(character_id_i64)
                 .execute(&mut *tx)
                 .await?;
 
-                sqlx::query("DELETE FROM map_drops WHERE id = $1")
-                    .bind(drop_id)
+                sqlx::query!("DELETE FROM map_drops WHERE id = $1", drop_id)
                     .execute(&mut *tx)
                     .await?;
 
@@ -174,14 +175,15 @@ impl MapDropRepository for PgRepository {
                 .unwrap_or(i16::MAX);
 
             let inv_ser = serde_json::to_value(&inventory)?;
-            sqlx::query("UPDATE characters SET inventory = $1 WHERE id = $2")
-                .bind(&inv_ser)
-                .bind(character_id_i64)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET inventory = $1 WHERE id = $2",
+                &inv_ser,
+                character_id_i64
+            )
+            .execute(&mut *tx)
+            .await?;
 
-            sqlx::query("DELETE FROM map_drops WHERE id = $1")
-                .bind(drop_id)
+            sqlx::query!("DELETE FROM map_drops WHERE id = $1", drop_id)
                 .execute(&mut *tx)
                 .await?;
 
@@ -212,52 +214,51 @@ impl MapDropRepository for PgRepository {
 
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                .bind(lock_key)
+            sqlx::query!("SELECT pg_advisory_xact_lock($1)", lock_key)
                 .execute(&mut *tx)
                 .await?;
 
-            let max_handler: (Option<i32>,) = sqlx::query_as(
-                "SELECT MAX(handler) FROM map_drops WHERE map_id = $1 AND channel = $2",
+            let max_handler = sqlx::query!(
+                "SELECT MAX(handler) AS max_handler FROM map_drops WHERE map_id = $1 AND channel = $2",
+                drop.map_id,
+                ch
             )
-            .bind(drop.map_id)
-            .bind(ch)
             .fetch_one(&mut *tx)
             .await?;
 
             let mut next_handler = max_handler
-                .0
+                .max_handler
                 .map_or(49_200, |h| h.saturating_add(1).max(49_200));
             if next_handler > 65_000 {
                 next_handler = 49_200;
             }
             drop.handler = i32_to_u32(next_handler, "map_drops.handler")?;
 
-            let row: (i64,) = sqlx::query_as(
+            let row = sqlx::query!(
                 "INSERT INTO map_drops \
                  (map_id, channel, handler, owner_character_id, owner_handler, item_id, amount, \
                   x, y, owner_expires_at_unix, expires_at_unix, bits_drop, no_owner, collected) \
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id",
+                drop.map_id,
+                ch,
+                next_handler,
+                owner_character_id,
+                owner_handler_i32,
+                drop.item_id,
+                drop.amount,
+                drop.x,
+                drop.y,
+                owner_exp_i64,
+                exp_i64,
+                drop.bits_drop,
+                drop.no_owner,
+                drop.collected
             )
-            .bind(drop.map_id)
-            .bind(ch)
-            .bind(next_handler)
-            .bind(owner_character_id)
-            .bind(owner_handler_i32)
-            .bind(drop.item_id)
-            .bind(drop.amount)
-            .bind(drop.x)
-            .bind(drop.y)
-            .bind(owner_exp_i64)
-            .bind(exp_i64)
-            .bind(drop.bits_drop)
-            .bind(drop.no_owner)
-            .bind(drop.collected)
             .fetch_one(&mut *tx)
             .await?;
 
             tx.commit().await?;
-            drop.id = i64_to_u64(row.0, "map_drops.id")?;
+            drop.id = i64_to_u64(row.id, "map_drops.id")?;
             Ok(drop)
         })
     }
