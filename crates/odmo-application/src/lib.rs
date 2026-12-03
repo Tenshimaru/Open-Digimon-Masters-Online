@@ -1,6 +1,7 @@
 pub mod account;
 pub mod character;
 pub mod game;
+pub use game::Feature14Repository;
 mod jump_booster;
 pub mod map_departure;
 pub mod portal;
