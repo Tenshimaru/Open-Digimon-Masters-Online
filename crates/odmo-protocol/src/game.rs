@@ -391,6 +391,7 @@ pub enum GameRequest {
         buff_id: i32,
     },
     DamageSkinChange {
+        slot: u8,
         skin_id: i32,
     },
     /// `Seal::Open` C→S — opcode 3971. `[u2 seal_idx]`.
@@ -4307,6 +4308,7 @@ pub struct ExploreSlotPair {
 /// One explore slot of `Digimon::InitExploreData`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExploreSlot {
+    pub slot_key: u32,
     pub digimon: u32,
     pub flag: u8,
     pub started_at: u32,
@@ -4334,6 +4336,7 @@ impl InitDigimonExploreDataPacket {
         let mut writer = PacketWriter::new(game::NTF_INIT_DIGIMON_EXPLORE_DATA);
         writer.write_u16(self.slots.len() as u16);
         for slot in &self.slots {
+            writer.write_u32(slot.slot_key);
             writer.write_u32(slot.digimon);
             writer.write_u8(slot.flag);
             writer.write_u32(slot.started_at);
@@ -5372,7 +5375,30 @@ impl ExtraInventoryUsePacket {
     }
 }
 
-/// `Circuit::CombineReward` — opcode 4603: {u1 flag; u2 count; count x u1;
+/// `Circuit::CombineResult` — opcode 4601: {u1 flag; u2 count; count x u4}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CircuitCombineResultPacket {
+    pub flag: u8,
+    pub values: Vec<u32>,
+}
+
+impl CircuitCombineResultPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        assert!(
+            self.values.len() <= u16::MAX as usize,
+            "circuit combine result count overflows u2"
+        );
+        let mut writer = PacketWriter::new(game::RES_CIRCUIT_COMBINE_RESULT);
+        writer.write_u8(self.flag);
+        writer.write_u16(self.values.len() as u16);
+        for &value in &self.values {
+            writer.write_u32(value);
+        }
+        writer.finalize()
+    }
+}
+
+/// `Circuit::CombineReward` — opcode 4603: {u1 flag; u2 count; count x u4;
 /// u2 count; count x {u4 id; u2; u2}; u2 count; count x item row}.
 ///
 /// Three counted runs in sequence. The item references are eight bytes, not the
@@ -5380,7 +5406,7 @@ impl ExtraInventoryUsePacket {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CircuitCombineRewardPacket {
     pub flag: u8,
-    pub bytes: Vec<u8>,
+    pub values: Vec<u32>,
     pub infos: Vec<ItemInfoRow>,
     pub items: Vec<SerializedItemRow>,
 }
@@ -5388,7 +5414,7 @@ pub struct CircuitCombineRewardPacket {
 impl CircuitCombineRewardPacket {
     pub fn encode(&self) -> Vec<u8> {
         for (len, what) in [
-            (self.bytes.len(), "byte run"),
+            (self.values.len(), "value run"),
             (self.infos.len(), "item reference run"),
             (self.items.len(), "item row run"),
         ] {
@@ -5396,8 +5422,10 @@ impl CircuitCombineRewardPacket {
         }
         let mut writer = PacketWriter::new(game::RES_CIRCUIT_COMBINE_REWARD);
         writer.write_u8(self.flag);
-        writer.write_u16(self.bytes.len() as u16);
-        writer.write_bytes(&self.bytes);
+        writer.write_u16(self.values.len() as u16);
+        for &value in &self.values {
+            writer.write_u32(value);
+        }
         writer.write_u16(self.infos.len() as u16);
         for info in &self.infos {
             writer.write_u32(info.id);
@@ -6952,18 +6980,27 @@ pub struct SeasonMissionReward {
     pub fourth_flag: u8,
 }
 
-/// Write the counted condition run both 4403 and 4405 embed.
-fn write_season_mission_conditions(writer: &mut PacketWriter, conditions: &[SeasonMissionCondition]) {
+fn write_season_mission_reward(writer: &mut PacketWriter, reward: &SeasonMissionReward) {
+    for value in &reward.values {
+        writer.write_u32(*value);
+    }
+    writer.write_u8(reward.first_flag);
+    writer.write_u8(reward.second_flag);
+    for value in &reward.tail_values {
+        writer.write_u32(*value);
+    }
+    writer.write_u8(reward.third_flag);
+    writer.write_u8(reward.fourth_flag);
+}
+
+fn write_season_mission_rewards(writer: &mut PacketWriter, rewards: &[SeasonMissionReward]) {
     assert!(
-        conditions.len() <= u16::MAX as usize,
-        "season mission condition count overflows u2"
+        rewards.len() <= u16::MAX as usize,
+        "season mission reward count overflows u2"
     );
-    writer.write_u16(conditions.len() as u16);
-    for condition in conditions {
-        writer.write_u32(condition.condition);
-        writer.write_u64(condition.first);
-        writer.write_u64(condition.second);
-        writer.write_u64(condition.third);
+    writer.write_u16(rewards.len() as u16);
+    for reward in rewards {
+        write_season_mission_reward(writer, reward);
     }
 }
 
@@ -6997,13 +7034,12 @@ fn write_season_mission_list(writer: &mut PacketWriter, list: &SeasonMissionList
 ///
 /// The reader's fixed word at +4 is the packet-id echo, not a body field, so
 /// the body opens with the season dword; a reader that encoded the echo as a
-/// body word shifts every later field by two bytes (caught by the fork's
-/// RecvSeasonMissionInit cross-check).
+/// body word shifts every later field by two bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeasonMissionInitPacket {
     pub season_id: u32,
     pub missions: SeasonMissionList,
-    pub rewards: Vec<SeasonMissionCondition>,
+    pub rewards: Vec<SeasonMissionReward>,
     pub timer_value: u32,
     pub state_flag: u8,
     pub premium_purchased: u8,
@@ -7020,7 +7056,7 @@ impl SeasonMissionInitPacket {
         let mut writer = PacketWriter::new(game::NTF_SEASON_MISSION_INIT);
         writer.write_u32(self.season_id);
         write_season_mission_list(&mut writer, &self.missions);
-        write_season_mission_conditions(&mut writer, &self.rewards);
+        write_season_mission_rewards(&mut writer, &self.rewards);
         writer.write_u32(self.timer_value);
         writer.write_u8(self.state_flag);
         writer.write_u8(self.premium_purchased);
@@ -7034,18 +7070,18 @@ impl SeasonMissionInitPacket {
     }
 }
 
-/// `SeasonMission::Update` - opcode 4403: {missions; conditions}.
+/// `SeasonMission::Update` - opcode 4403: {missions; rewards}.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeasonMissionUpdatePacket {
     pub missions: SeasonMissionList,
-    pub conditions: Vec<SeasonMissionCondition>,
+    pub rewards: Vec<SeasonMissionReward>,
 }
 
 impl SeasonMissionUpdatePacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(game::NTF_SEASON_MISSION_UPDATE);
         write_season_mission_list(&mut writer, &self.missions);
-        write_season_mission_conditions(&mut writer, &self.conditions);
+        write_season_mission_rewards(&mut writer, &self.rewards);
         writer.finalize()
     }
 }
@@ -7060,32 +7096,23 @@ pub struct SeasonMissionSingleRewardPacket {
 impl SeasonMissionSingleRewardPacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(game::RES_SEASON_MISSION_CLEAR_SINGLE_REWARD);
-        for value in &self.reward.values {
-            writer.write_u32(*value);
-        }
-        writer.write_u8(self.reward.first_flag);
-        writer.write_u8(self.reward.second_flag);
-        for value in &self.reward.tail_values {
-            writer.write_u32(*value);
-        }
-        writer.write_u8(self.reward.third_flag);
-        writer.write_u8(self.reward.fourth_flag);
+        write_season_mission_reward(&mut writer, &self.reward);
         writer.write_u8(self.flag);
         writer.finalize()
     }
 }
 
-/// `SeasonMission::ClearMultiReward` - opcode 4405: {conditions; u1 flag}.
+/// `SeasonMission::ClearMultiReward` - opcode 4405: {rewards; u1 flag}.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeasonMissionMultiRewardPacket {
-    pub conditions: Vec<SeasonMissionCondition>,
+    pub rewards: Vec<SeasonMissionReward>,
     pub flag: u8,
 }
 
 impl SeasonMissionMultiRewardPacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(game::RES_SEASON_MISSION_CLEAR_MULTI_REWARD);
-        write_season_mission_conditions(&mut writer, &self.conditions);
+        write_season_mission_rewards(&mut writer, &self.rewards);
         writer.write_u8(self.flag);
         writer.finalize()
     }
@@ -7095,12 +7122,12 @@ impl SeasonMissionMultiRewardPacket {
 /// result; rewards}.
 ///
 /// The result is one byte, not the u8/u16 opening every other reply family
-/// uses; the fork's RecvSeasonMissionPurchaseResult pins the width.
+/// uses, so a shared result prefix would shift the following collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeasonMissionPurchasePremiumPacket {
     pub result: u8,
     pub processed: ProcessResult,
-    pub rewards: Vec<SeasonMissionCondition>,
+    pub rewards: Vec<SeasonMissionReward>,
 }
 
 impl SeasonMissionPurchasePremiumPacket {
@@ -7108,7 +7135,7 @@ impl SeasonMissionPurchasePremiumPacket {
         let mut writer = PacketWriter::new(game::RES_SEASON_MISSION_PURCHASE_PREMIUM);
         writer.write_u8(self.result);
         write_process_result(&mut writer, &self.processed);
-        write_season_mission_conditions(&mut writer, &self.rewards);
+        write_season_mission_rewards(&mut writer, &self.rewards);
         writer.finalize()
     }
 }
@@ -14309,8 +14336,12 @@ impl TryFrom<RawPacket> for GameRequest {
                 Ok(Self::RemoveBuff { buff_id })
             }
             game::DAMAGE_SKIN_CHANGE => {
-                let skin_id = reader.read_i32()?;
-                Ok(Self::DamageSkinChange { skin_id })
+                let (slot, skin_id) = if reader.remaining_len() >= 5 {
+                    (reader.read_u8()?, reader.read_u32()? as i32)
+                } else {
+                    (0, reader.read_i32()?)
+                };
+                Ok(Self::DamageSkinChange { slot, skin_id })
             }
             game::SEAL_OPEN => {
                 let seal_idx = reader.read_i16()?;
@@ -15974,6 +16005,7 @@ mod tests {
         let frame = InitDigimonExploreDataPacket {
             slots: vec![
                 ExploreSlot {
+                    slot_key: 0x12345678,
                     digimon: 1,
                     flag: 2,
                     started_at: 3,
@@ -15988,6 +16020,7 @@ mod tests {
                     second_word: 8,
                 },
                 ExploreSlot {
+                    slot_key: 0x90abcdef,
                     digimon: 9,
                     flag: 10,
                     started_at: 11,
@@ -16005,9 +16038,11 @@ mod tests {
             raw.payload,
             [
                 2, 0, // slot count
+                0x78, 0x56, 0x34, 0x12, // first slot key
                 1, 0, 0, 0, 2, 3, 0, 0, 0, 4, 0, 0, 0, // first slot head
                 1, 0, 5, 0, 0, 0, 6, 0, 0, 0, // first slot pairs
                 7, 0, 0, 0, 8, 0, 0, 0, // first slot tail
+                0xef, 0xcd, 0xab, 0x90, // second slot key
                 9, 0, 0, 0, 10, 11, 0, 0, 0, 12, 0, 0, 0, // second slot head
                 0, 0, // second slot has no pairs
                 13, 0, 0, 0, 14, 0, 0, 0, // second slot tail
@@ -16308,10 +16343,22 @@ mod tests {
     }
 
     #[test]
+    fn circuit_combine_result_carries_counted_u32_run() {
+        let frame = CircuitCombineResultPacket {
+            flag: 1,
+            values: vec![2],
+        }
+        .encode();
+        let raw = PacketReader::from_frame(&frame).expect("frame should decode");
+        assert_eq!(raw.packet_type, game::RES_CIRCUIT_COMBINE_RESULT);
+        assert_eq!(raw.payload, [1u8, 1, 0, 2, 0, 0, 0]);
+    }
+
+    #[test]
     fn circuit_combine_reward_carries_three_counted_runs() {
         let frame = CircuitCombineRewardPacket {
             flag: 1,
-            bytes: vec![2],
+            values: vec![2],
             infos: vec![ItemInfoRow {
                 id: 3,
                 first_word: 4,
@@ -16326,7 +16373,7 @@ mod tests {
             raw.payload,
             [
                 1u8, // flag
-                1, 0, 2, // one byte
+                1, 0, 2, 0, 0, 0, // one u32 value
                 1, 0, 3, 0, 0, 0, 4, 0, 5, 0, // one eight-byte item reference
                 0, 0, // empty item row run
             ]
@@ -17385,7 +17432,6 @@ mod tests {
             game::NO_PAYLOAD_4128,
             game::NO_PAYLOAD_4139,
             game::NO_PAYLOAD_4142,
-            game::NO_PAYLOAD_4601,
             game::NO_PAYLOAD_5358,
         ];
         for opcode in opcodes {
@@ -24370,12 +24416,14 @@ mod sync_1006_preservation {
         }
     }
 
-    fn season_mission_condition_fixture() -> SeasonMissionCondition {
-        SeasonMissionCondition {
-            condition: 21,
-            first: 22,
-            second: 23,
-            third: 24,
+    fn season_mission_reward_fixture() -> SeasonMissionReward {
+        SeasonMissionReward {
+            values: [21, 22, 23],
+            first_flag: 24,
+            second_flag: 25,
+            tail_values: [26, 27],
+            third_flag: 28,
+            fourth_flag: 29,
         }
     }
 
@@ -24386,7 +24434,7 @@ mod sync_1006_preservation {
             missions: SeasonMissionList {
                 missions: vec![season_mission_fixture()],
             },
-            rewards: vec![season_mission_condition_fixture()],
+            rewards: vec![season_mission_reward_fixture()],
             timer_value: 31,
             state_flag: 1,
             premium_purchased: 2,
@@ -24396,18 +24444,21 @@ mod sync_1006_preservation {
         .encode();
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::NTF_SEASON_MISSION_INIT);
-        // 4 + (2 + 57) + (2 + 28) + 4 + 2 + (2 + 3) + 2 = 106.
-        assert_eq!(raw.payload.len(), 106);
+        assert_eq!(raw.payload.len(), 102);
         assert_eq!(&raw.payload[0..8], &[6, 0, 0, 0, 1, 0, 1, 0]);
         // Mission head values then the inline condition lead dword.
         assert_eq!(&raw.payload[10..26], &[2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0]);
         assert_eq!(&raw.payload[26..30], &[6, 0, 0, 0]);
         assert_eq!(&raw.payload[30..62], &[7, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0]);
-        // Mission flag then the reward-row run: count, lead dword, tail dwords.
         assert_eq!(&raw.payload[62..65], &[12, 1, 0]);
-        assert_eq!(&raw.payload[65..69], &[21, 0, 0, 0]);
-        assert_eq!(&raw.payload[93..101], &[31, 0, 0, 0, 1, 2, 1, 0]);
-        assert_eq!(&raw.payload[101..106], &[3, 0, 4, 5, 0]);
+        assert_eq!(
+            &raw.payload[65..89],
+            &[
+                21, 0, 0, 0, 22, 0, 0, 0, 23, 0, 0, 0, 24, 25, 26, 0, 0, 0, 27, 0, 0, 0, 28, 29
+            ]
+        );
+        assert_eq!(&raw.payload[89..97], &[31, 0, 0, 0, 1, 2, 1, 0]);
+        assert_eq!(&raw.payload[97..102], &[3, 0, 4, 5, 0]);
     }
 
     #[test]
@@ -24416,16 +24467,20 @@ mod sync_1006_preservation {
             missions: SeasonMissionList {
                 missions: vec![season_mission_fixture()],
             },
-            conditions: vec![season_mission_condition_fixture()],
+            rewards: vec![season_mission_reward_fixture()],
         }
         .encode();
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::NTF_SEASON_MISSION_UPDATE);
-        // 2 + 57 + 2 + 28 = 89.
-        assert_eq!(raw.payload.len(), 89);
+        assert_eq!(raw.payload.len(), 85);
         assert_eq!(&raw.payload[0..3], &[1, 0, 1]);
-        // Condition run starts after the fifty-seven byte mission row.
-        assert_eq!(&raw.payload[59..65], &[1, 0, 21, 0, 0, 0]);
+        assert_eq!(
+            &raw.payload[59..],
+            &[
+                1, 0, 21, 0, 0, 0, 22, 0, 0, 0, 23, 0, 0, 0, 24, 25, 26, 0, 0, 0, 27, 0, 0, 0, 28,
+                29
+            ]
+        );
     }
 
     #[test]
@@ -24451,18 +24506,33 @@ mod sync_1006_preservation {
     }
 
     #[test]
-    fn season_mission_multi_reward_is_condition_run_plus_flag() {
+    fn season_mission_multi_reward_is_reward_run_plus_flag() {
         let frame = SeasonMissionMultiRewardPacket {
-            conditions: vec![season_mission_condition_fixture()],
+            rewards: vec![
+                season_mission_reward_fixture(),
+                SeasonMissionReward {
+                    values: [0x12345678, 32, 33],
+                    first_flag: 34,
+                    second_flag: 35,
+                    tail_values: [36, 37],
+                    third_flag: 38,
+                    fourth_flag: 39,
+                },
+            ],
             flag: 2,
         }
         .encode();
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::RES_SEASON_MISSION_CLEAR_MULTI_REWARD);
-        // 2 + 28 + 1 = 31.
-        assert_eq!(raw.payload.len(), 31);
-        assert_eq!(&raw.payload[0..2], &[1, 0]);
-        assert_eq!(raw.payload[30], 2);
+        assert_eq!(raw.payload.len(), 51);
+        assert_eq!(
+            raw.payload,
+            [
+                2, 0, 21, 0, 0, 0, 22, 0, 0, 0, 23, 0, 0, 0, 24, 25, 26, 0, 0, 0, 27, 0, 0, 0, 28,
+                29, 0x78, 0x56, 0x34, 0x12, 32, 0, 0, 0, 33, 0, 0, 0, 34, 35, 36, 0, 0, 0, 37, 0,
+                0, 0, 38, 39, 2,
+            ]
+        );
     }
 
     #[test]
@@ -24474,15 +24544,19 @@ mod sync_1006_preservation {
                 first_value: 3,
                 second_value: 4,
             },
-            rewards: vec![season_mission_condition_fixture()],
+            rewards: vec![season_mission_reward_fixture()],
         }
         .encode();
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::RES_SEASON_MISSION_PURCHASE_PREMIUM);
-        // 1 + (2 + 8) + (2 + 28) = 41.
-        assert_eq!(raw.payload.len(), 41);
+        assert_eq!(raw.payload.len(), 37);
         assert_eq!(&raw.payload[..12], &[1, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 1]);
-        assert_eq!(raw.payload[12], 0);
+        assert_eq!(
+            &raw.payload[12..],
+            &[
+                0, 21, 0, 0, 0, 22, 0, 0, 0, 23, 0, 0, 0, 24, 25, 26, 0, 0, 0, 27, 0, 0, 0, 28, 29
+            ]
+        );
     }
 
     fn serialized_row_fixture(seed: u32) -> SerializedItemRow {

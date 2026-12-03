@@ -116,7 +116,7 @@ pub use game::{
     TextPairListNoticePacket, ClearTamerRow, CurClearRow, ContributionRow, ChangedItemRow,
     GiftItemRow, DungeonClearSuccessContributionPacket, FiveWordFlagBlockPacket,
     CircuitModuleSyncPacket, CircuitModuleRow,
-    CircuitCombineRewardPacket, ItemInfoRow,
+    CircuitCombineResultPacket, CircuitCombineRewardPacket, ItemInfoRow,
     ExtraInventoryInfoPacket, ExtraInventorySortPacket, ExtraInventoryUsePacket,
     BreakthroughAbilitySlot, BreakthroughDigimonRow, BreakthroughInitNoticePacket,
     BreakthroughRerollPacket, ProcessResult,
