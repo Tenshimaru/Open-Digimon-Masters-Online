@@ -774,11 +774,11 @@ impl GameApplication {
                 .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?,
         );
         responses.extend(
-            self.reconcile_mob_visibility(session)
+            self.reconcile_mob_visibility(session).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?,
         );
         responses.extend(
-            self.reconcile_drop_visibility(session)
+            self.reconcile_drop_visibility(session).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?,
         );
 
@@ -811,7 +811,7 @@ impl GameApplication {
 
                 let character = self
                     .repository
-                    .character_by_id(ticket.character_id)
+                    .character_by_id(ticket.character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(ticket.character_id))?;
 
@@ -828,14 +828,14 @@ impl GameApplication {
                     "Sending GameInitialInfoPacket (1003)"
                 );
                 let mut responses = vec![GameInitialInfoPacket { character }.encode()];
-                responses.push(self.build_union_init_data(session)?);
+                responses.push(self.build_union_init_data(session).await?);
                 Ok(responses)
             }
             GameRequest::ComplementarInformation => {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
                 let mut responses = vec![
@@ -935,7 +935,7 @@ impl GameApplication {
                 }
 
                 if let Some(guild) = &character.guild {
-                    let guild = self.sync_and_snapshot_guild(guild);
+                    let guild = self.sync_and_snapshot_guild(guild).await;
                     responses.push(
                         GuildInformationPacket {
                             guild: guild.clone(),
@@ -994,16 +994,16 @@ impl GameApplication {
                 }
 
                 self.repository
-                    .update_character_map_region(character_id, character.map_id, true)
+                    .update_character_map_region(character_id, character.map_id, true).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
                 self.repository
-                    .update_character_state(character_id, 1)
+                    .update_character_state(character_id, 1).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
                 if let Some(account_id) = session.account_id {
                     self.repository
-                        .update_welcome_flag(account_id, false)
+                        .update_welcome_flag(account_id, false).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 }
 
@@ -1013,11 +1013,11 @@ impl GameApplication {
                         .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?,
                 );
                 responses.extend(
-                    self.reconcile_mob_visibility(session)
+                    self.reconcile_mob_visibility(session).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?,
                 );
                 responses.extend(
-                    self.reconcile_drop_visibility(session)
+                    self.reconcile_drop_visibility(session).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?,
                 );
 
@@ -1030,7 +1030,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let mut character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -1077,13 +1077,13 @@ impl GameApplication {
                 }
 
                 self.repository
-                    .update_inventory(character_id, character.inventory)
+                    .update_inventory(character_id, character.inventory).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
                 // Re-read character for the response
                 let updated_character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -1105,7 +1105,7 @@ impl GameApplication {
 
                 // If item was a consumable that affects HP/DS (type check would need asset data),
                 // send UpdateStatusPacket
-                self.broadcast_party_member_info(&updated_character);
+                self.broadcast_party_member_info(&updated_character).await;
                 responses.push(
                     UpdateStatusPacket {
                         character: updated_character,
@@ -1122,7 +1122,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let mut character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -1723,24 +1723,24 @@ impl GameApplication {
                 if success {
                     // Persist all involved inventories unconditionally
                     self.repository
-                        .update_inventory(character_id, character.inventory.clone())
+                        .update_inventory(character_id, character.inventory.clone()).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     self.repository
-                        .update_equipment(character_id, character.equipment.clone())
+                        .update_equipment(character_id, character.equipment.clone()).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     if matches!(src_tab, TAB_DIGIVICE | TAB_CHIPSET | TAB_TSKILL)
                         || matches!(dst_tab, TAB_DIGIVICE | TAB_CHIPSET | TAB_TSKILL)
                     {
                         self.repository
-                            .update_digivice(character_id, character.digivice.clone())
+                            .update_digivice(character_id, character.digivice.clone()).await
                             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     }
                     self.repository
-                        .update_warehouse(character_id, character.warehouse.clone())
+                        .update_warehouse(character_id, character.warehouse.clone()).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     if let Some(aw) = &character.account_warehouse {
                         self.repository
-                            .update_account_warehouse(character_id, aw.clone())
+                            .update_account_warehouse(character_id, aw.clone()).await
                             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     }
 
@@ -1820,7 +1820,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let mut character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2030,14 +2030,14 @@ impl GameApplication {
 
                 // Persist all involved inventories
                 self.repository
-                    .update_inventory(character_id, character.inventory.clone())
+                    .update_inventory(character_id, character.inventory.clone()).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 self.repository
-                    .update_warehouse(character_id, character.warehouse.clone())
+                    .update_warehouse(character_id, character.warehouse.clone()).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 if let Some(aw) = &character.account_warehouse {
                     self.repository
-                        .update_account_warehouse(character_id, aw.clone())
+                        .update_account_warehouse(character_id, aw.clone()).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 }
 
@@ -2085,7 +2085,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let mut character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2125,7 +2125,7 @@ impl GameApplication {
                 }
 
                 self.repository
-                    .update_inventory(character_id, character.inventory.clone())
+                    .update_inventory(character_id, character.inventory.clone()).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
                 // Item-drop is client-optimistic with no confirmation response; resync occurs only on mismatch.
@@ -2138,32 +2138,32 @@ impl GameApplication {
                 shop_slot,
                 purchase_count,
                 item_index,
-            } => self.handle_npc_purchase(session, npc_id, shop_slot, purchase_count, item_index),
+            } => self.handle_npc_purchase(session, npc_id, shop_slot, purchase_count, item_index).await,
             GameRequest::NpcSell {
                 vip: _,
                 npc_id,
                 marker: _,
                 item_slot,
                 sell_amount,
-            } => self.handle_npc_sell(session, npc_id, item_slot, sell_amount),
+            } => self.handle_npc_sell(session, npc_id, item_slot, sell_amount).await,
             GameRequest::NpcMultiSell {
                 vip: _,
                 npc_id,
                 items,
-            } => self.handle_npc_multi_sell(session, npc_id, items),
+            } => self.handle_npc_multi_sell(session, npc_id, items).await,
             GameRequest::LoadNpcRepurchaseList { vip: _, npc_id } => {
-                self.handle_load_npc_repurchase_list(session, npc_id)
+                self.handle_load_npc_repurchase_list(session, npc_id).await
             }
             GameRequest::RepurchaseItem {
                 vip: _,
                 npc_id,
                 index,
-            } => self.handle_repurchase_item(session, npc_id, index),
+            } => self.handle_repurchase_item(session, npc_id, index).await,
             GameRequest::LootItem { drop_handler } => {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2289,7 +2289,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2301,18 +2301,18 @@ impl GameApplication {
 
                 if is_tamer {
                     self.repository
-                        .update_character_position(character_id, x, y, z)
+                        .update_character_position(character_id, x, y, z).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
                     // If riding, also move partner to same position
                     if is_riding {
                         self.repository
-                            .update_partner_position(character_id, x, y, z)
+                            .update_partner_position(character_id, x, y, z).await
                             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     }
                 } else {
                     self.repository
-                        .update_partner_position(character_id, x, y, z)
+                        .update_partner_position(character_id, x, y, z).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 }
 
@@ -2351,10 +2351,10 @@ impl GameApplication {
                 }
                 let updated_character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
-                self.broadcast_party_member_position(&updated_character);
+                self.broadcast_party_member_position(&updated_character).await;
 
                 Ok(Vec::new())
             }
@@ -2362,7 +2362,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2383,7 +2383,7 @@ impl GameApplication {
                         portal.destination_y,
                     )
                     .await?;
-                self.broadcast_party_member_map_change(&updated_character);
+                self.broadcast_party_member_map_change(&updated_character).await;
 
                 session.registered_map_presence = false;
                 session.viewed_characters.clear();
@@ -2413,13 +2413,13 @@ impl GameApplication {
                     ])
                 }
             }
-            GameRequest::DigiSummonSyncRequest => self.handle_digi_summon_sync(session),
+            GameRequest::DigiSummonSyncRequest => self.handle_digi_summon_sync(session).await,
             // ChannelInfo — reply with the character's current available channel list.
             GameRequest::ChannelInfo => {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
                 Ok(vec![
@@ -2434,7 +2434,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
                 Ok(vec![
@@ -2465,26 +2465,26 @@ impl GameApplication {
                 category: _,
                 extra_slot,
                 inventory_slot,
-            } => self.handle_extra_inventory_move(session, extra_slot, inventory_slot),
+            } => self.handle_extra_inventory_move(session, extra_slot, inventory_slot).await,
             // ExtraInventory — batch move all items from extra to regular
             GameRequest::ExtraInventoryBatchMove { category: _ } => {
-                self.handle_extra_inventory_batch_move(session)
+                self.handle_extra_inventory_batch_move(session).await
             }
             // ExtraInventory — sort items in extra inventory
             GameRequest::ExtraInventorySort { category } => {
-                self.handle_extra_inventory_sort(session, category)
+                self.handle_extra_inventory_sort(session, category).await
             }
             // ExtraInventory — use/consume item from extra inventory
             GameRequest::ExtraInventoryUse {
                 category: _,
                 extra_slot,
-            } => self.handle_extra_inventory_use(session, extra_slot),
+            } => self.handle_extra_inventory_use(session, extra_slot).await,
             // ChatMessage — general chat is spoken aloud to everyone nearby
             GameRequest::ChatMessage { message } => {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2517,13 +2517,13 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
                 let target = self
                     .repository
-                    .character_by_name(&target_name)
+                    .character_by_name(&target_name).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
                 // The client turns each code into its own message, so an unknown name and a
@@ -2560,7 +2560,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2588,7 +2588,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let mut character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2607,7 +2607,7 @@ impl GameApplication {
                                 character.inventory.items[slot] = updated;
                             }
                             self.repository
-                                .update_inventory(character_id, character.inventory.clone())
+                                .update_inventory(character_id, character.inventory.clone()).await
                                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                         }
                     }
@@ -2640,7 +2640,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2661,7 +2661,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
                 let old_partner_type = character.partner_current_type;
@@ -2673,7 +2673,7 @@ impl GameApplication {
                 };
                 let Some(updated_character) = self
                     .repository
-                    .switch_partner(character_id, roster_slot)
+                    .switch_partner(character_id, roster_slot).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                 else {
                     return Ok(vec![PartnerSwitchFailurePacket.encode()]);
@@ -2709,8 +2709,8 @@ impl GameApplication {
                     let _ = broadcast.send_to(updated_character.id, &switch_packet);
                 }
 
-                self.broadcast_party_member_digimon_change(&updated_character);
-                self.broadcast_party_member_buff_change(&updated_character, &active_partner_buffs);
+                self.broadcast_party_member_digimon_change(&updated_character).await;
+                self.broadcast_party_member_buff_change(&updated_character, &active_partner_buffs).await;
 
                 Ok(vec![
                     UpdateStatusPacket {
@@ -2730,7 +2730,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2765,7 +2765,7 @@ impl GameApplication {
                     target_handler,
                     Some(skill_slot),
                     None,
-                )
+                ).await
             }
             // PartnerMemorySkill — execute partner memory-chip skill hit and broadcast state.
             GameRequest::PartnerMemorySkill {
@@ -2777,7 +2777,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2800,7 +2800,7 @@ impl GameApplication {
                     target_uid,
                     Some((skill_code % 6) as u8),
                     Some(skill_code),
-                )
+                ).await
             }
             // PartnerAttack — apply damage to the target mob and broadcast the hit.
             GameRequest::PartnerAttack {
@@ -2810,7 +2810,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2824,13 +2824,13 @@ impl GameApplication {
                     ]);
                 }
 
-                self.handle_partner_combat(session, &character, target_handler, None, None)
+                self.handle_partner_combat(session, &character, target_handler, None, None).await
             }
             // PartnerEvolution — apply evolution if valid
             GameRequest::PartnerEvolution {
                 digimon_handler,
                 evolution_slot,
-            } => self.handle_partner_evolution(session, digimon_handler, evolution_slot),
+            } => self.handle_partner_evolution(session, digimon_handler, evolution_slot).await,
             // PartnerDelete — respond with `PartnerDeletePacket(-1)` (wrong validation)
             // until account-side secondary password / email validation is ported. The
             // legacy contract is `[opcode 1042][i32 result]` where positive = success
@@ -2842,7 +2842,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let mut character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -2855,7 +2855,7 @@ impl GameApplication {
                                 character_id,
                                 character.partner_current_slot,
                                 character.partner_slots,
-                            )
+                            ).await
                             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                         i32::from(slot)
                     } else {
@@ -2875,22 +2875,22 @@ impl GameApplication {
                 evo_slot,
                 items,
                 selected_inven_idx,
-            } => self.handle_evolution_unlock(session, evo_slot, &items, selected_inven_idx),
+            } => self.handle_evolution_unlock(session, evo_slot, &items, selected_inven_idx).await,
             // RideModeStart — toggle the partner ride mode on. The wire payload is empty
             // (the open-slot transaction is a different opcode), so this is a pure switch.
-            GameRequest::RideModeStart => self.handle_ride_mode_start(session),
+            GameRequest::RideModeStart => self.handle_ride_mode_start(session).await,
             // RideModeStop — toggle the ride mode off and broadcast.
-            GameRequest::RideModeStop => self.handle_ride_mode_stop(session),
+            GameRequest::RideModeStop => self.handle_ride_mode_stop(session).await,
             // OpenRideMode — request to unlock/configure the ride slot via item.
             GameRequest::OpenRideMode {
                 evo_unit_idx,
                 item_type,
-            } => self.handle_open_ride_mode(session, evo_unit_idx, item_type),
+            } => self.handle_open_ride_mode(session, evo_unit_idx, item_type).await,
             // SetTarget — update the active combat target and emit current target info.
             GameRequest::SetTarget {
                 attacker_handler: _,
                 target_handler,
-            } => self.handle_set_target(session, target_handler),
+            } => self.handle_set_target(session, target_handler).await,
             // StatUp — spend a stat point. The stat allocation table is not yet
             // ported, so the request is accepted without applying changes.
             GameRequest::StatUp { uid: _, stat: _ } => Ok(Vec::new()),
@@ -2903,79 +2903,79 @@ impl GameApplication {
             GameRequest::DigimonChangeName {
                 inven_slot: _,
                 new_name,
-            } => self.handle_digimon_change_name(session, new_name),
+            } => self.handle_digimon_change_name(session, new_name).await,
             // HatchInsertEgg — load an egg into the incubator.
             GameRequest::HatchInsertEgg {
                 vip: _,
                 inven_slot,
                 npc_idx: _,
-            } => self.handle_hatch_insert_egg(session, inven_slot),
+            } => self.handle_hatch_insert_egg(session, inven_slot).await,
             // HatchIncrease — apply incubator data to bump the hatch progress.
             GameRequest::HatchIncrease {
                 vip: _,
                 npc_idx: _,
                 data_level,
-            } => self.handle_hatch_increase(session, data_level),
+            } => self.handle_hatch_increase(session, data_level).await,
             // HatchFinish — complete the hatch and create a new partner.
             GameRequest::HatchFinish {
                 flag: _,
                 portable_pos: _,
                 name,
                 npc_idx: _,
-            } => self.handle_hatch_finish(session, name),
+            } => self.handle_hatch_finish(session, name).await,
             // HatchRemoveEgg — remove the current egg without hatching.
             GameRequest::HatchRemoveEgg { vip: _, npc_idx: _ } => {
-                self.handle_hatch_remove_egg(session)
+                self.handle_hatch_remove_egg(session).await
             }
             // HatchBackupInsert — move the egg to the backup slot for safekeeping.
             GameRequest::HatchBackupInsert {
                 vip: _,
                 inven_slot: _,
                 npc_idx: _,
-            } => self.handle_hatch_backup_insert(session),
+            } => self.handle_hatch_backup_insert(session).await,
             // HatchBackupCancel — abandon the backup egg.
             GameRequest::HatchBackupCancel { vip: _, npc_idx: _ } => {
-                self.handle_hatch_backup_cancel(session)
+                self.handle_hatch_backup_cancel(session).await
             }
             // IncubatorClose — close the incubator UI; resets the increase timer.
-            GameRequest::IncubatorClose => self.handle_incubator_close(session),
+            GameRequest::IncubatorClose => self.handle_incubator_close(session).await,
             // DigimonArchiveMove — move a partner between digivice and archive slots.
             GameRequest::DigimonArchiveMove {
                 vip: _,
                 slot1,
                 slot2,
                 npc_type: _,
-            } => self.handle_digimon_archive_move(session, slot1, slot2),
+            } => self.handle_digimon_archive_move(session, slot1, slot2).await,
             // DigimonArchiveList — return the archive contents.
             GameRequest::DigimonArchiveList {
                 vip: _,
                 inven_idx: _,
                 npc_type: _,
-            } => self.handle_digimon_archive_list(session),
+            } => self.handle_digimon_archive_list(session).await,
             // DigimonArchiveSwap — swap two archive slots.
             GameRequest::DigimonArchiveSwap {
                 npc_idx: _,
                 archive_type: _,
                 src_arr,
                 dst_arr,
-            } => self.handle_digimon_archive_swap(session, src_arr, dst_arr),
+            } => self.handle_digimon_archive_swap(session, src_arr, dst_arr).await,
             // InventorySort — sort the inventory items by item id (in-place) and emit
             // the sorted snapshot back to the client so its local state stays consistent.
             GameRequest::InventorySort { sort_type } => {
-                self.handle_inventory_sort(session, sort_type)
+                self.handle_inventory_sort(session, sort_type).await
             }
             GameRequest::InventorySortLock {
                 lock,
                 container,
                 slot,
-            } => self.handle_inventory_sort_lock(session, lock, container, slot),
+            } => self.handle_inventory_sort_lock(session, lock, container, slot).await,
             GameRequest::ItemCashTradeTimeout { slot } => {
-                self.handle_item_cash_trade_timeout(session, slot)
+                self.handle_item_cash_trade_timeout(session, slot).await
             }
             // ItemIdentify — flip the identification flag on the target accessory and
             // echo the (already random-rolled) accessory stats back to the client.
             GameRequest::ItemIdentify { item_slot } => {
-                self.handle_item_identify(session, item_slot)
+                self.handle_item_identify(session, item_slot).await
             }
             GameRequest::ItemCraft {
                 npc_id,
@@ -2983,9 +2983,9 @@ impl GameApplication {
                 count,
                 sub_index: _,
                 flag: _,
-            } => self.handle_item_craft(session, npc_id, recipe_id, count),
+            } => self.handle_item_craft(session, npc_id, recipe_id, count).await,
             // ItemReroll — re-roll the accessory stats on the target item.
-            GameRequest::ItemReroll { item_slot, .. } => self.handle_item_reroll(session, item_slot),
+            GameRequest::ItemReroll { item_slot, .. } => self.handle_item_reroll(session, item_slot).await,
             GameRequest::ItemSocketIn {
                 vip: _,
                 inven_portable_pos: _,
@@ -2998,7 +2998,7 @@ impl GameApplication {
                 dst_inven_pos as i16,
                 socket_order,
                 src_inven_pos as i32,
-            ),
+            ).await,
             // ItemSocketOut — extract the chip at `socket_slot` from the target item.
             GameRequest::ItemSocketOut {
                 vip: _,
@@ -3007,32 +3007,32 @@ impl GameApplication {
                 src_inven_pos: _,
                 dst_inven_pos,
                 socket_order,
-            } => self.handle_item_socket_out(session, dst_inven_pos as i16, socket_order),
+            } => self.handle_item_socket_out(session, dst_inven_pos as i16, socket_order).await,
             // ItemSocketIdentify — analyse the chip slots on the target item.
             GameRequest::ItemSocketIdentify {
                 vip: _,
                 npc_idx: _,
                 inven_portable_pos: _,
                 inven_pos,
-            } => self.handle_item_socket_identify(session, inven_pos as i16),
+            } => self.handle_item_socket_identify(session, inven_pos as i16).await,
             GameRequest::ItemReturn {
                 kind: _,
                 reserved: _,
                 item_slot,
                 count,
-            } => self.handle_item_return(session, item_slot, count),
+            } => self.handle_item_return(session, item_slot, count).await,
             GameRequest::ItemScan { item_slot: _ } => Ok(Vec::new()),
             // LoadGiftStorage — return the character's gift storage contents.
-            GameRequest::LoadGiftStorage => self.handle_load_gift_storage(session),
+            GameRequest::LoadGiftStorage => self.handle_load_gift_storage(session).await,
             // GiftStorageRetrieve — claim a gift item from gift storage.
             GameRequest::GiftStorageRetrieve { item_slot } => {
-                self.handle_gift_storage_retrieve(session, item_slot)
+                self.handle_gift_storage_retrieve(session, item_slot).await
             }
             // LoadRewardStorage — return the character's reward storage contents.
-            GameRequest::LoadRewardStorage => self.handle_load_reward_storage(session),
+            GameRequest::LoadRewardStorage => self.handle_load_reward_storage(session).await,
             // RecompenseGain — claim a reward item from reward storage.
             GameRequest::RecompenseGain { reward_id } => {
-                self.handle_recompense_gain(session, reward_id)
+                self.handle_recompense_gain(session, reward_id).await
             }
             // TamerShopOpen — open the personal shop for browsing.
             GameRequest::TamerShopOpen => Ok(Vec::new()),
@@ -3040,22 +3040,22 @@ impl GameApplication {
             GameRequest::TamerShopClose => Ok(Vec::new()),
             // TamerShopBuy — purchase an item from a personal shop.
             GameRequest::TamerShopBuy { item_id, amount } => {
-                self.handle_tamer_shop_buy(session, item_id, amount)
+                self.handle_tamer_shop_buy(session, item_id, amount).await
             }
             // ----- Consigned shop slice ------------------------------------------
             // ConsignedShopOpen — open the consigned shop UI.
-            GameRequest::ConsignedShopOpen => self.handle_consigned_shop_open(session),
+            GameRequest::ConsignedShopOpen => self.handle_consigned_shop_open(session).await,
             // ConsignedShopView — view a specific consigned shop's listings.
             GameRequest::ConsignedShopView { shop_id } => {
-                self.handle_consigned_shop_view(session, shop_id)
+                self.handle_consigned_shop_view(session, shop_id).await
             }
             // ConsignedShopPurchase — purchase from a consigned shop.
             GameRequest::ConsignedShopPurchase { item_id, amount } => {
-                self.handle_consigned_shop_purchase(session, item_id, amount)
+                self.handle_consigned_shop_purchase(session, item_id, amount).await
             }
             // ConsignedShopRetrieve — retrieve unsold listings from the consigned shop.
             GameRequest::ConsignedShopRetrieve { item_slot } => {
-                self.handle_consigned_shop_retrieve(session, item_slot)
+                self.handle_consigned_shop_retrieve(session, item_slot).await
             }
             // ----- Cash shop slice -----------------------------------------------
             // CashShopBuy — purchase items from the cash shop using premium currency.
@@ -3064,28 +3064,28 @@ impl GameApplication {
                 total_price,
                 order_id,
                 product_ids,
-            } => self.handle_cash_shop_buy(session, amount, total_price, order_id, product_ids),
+            } => self.handle_cash_shop_buy(session, amount, total_price, order_id, product_ids).await,
             // CashShopReload — return current premium/silk balances.
-            GameRequest::CashShopReload => self.handle_cash_shop_reload(session),
+            GameRequest::CashShopReload => self.handle_cash_shop_reload(session).await,
             // QuestAvailableList (11009) is retired on the modern client, which
             // evaluates available quests locally from the 1432-byte quest snapshot.
             GameRequest::QuestAvailableList { npc_id: _ } => Ok(Vec::new()),
             // QuestAccept — register the quest in the character's quest progress.
-            GameRequest::QuestAccept { quest_id } => self.handle_quest_accept(session, quest_id),
+            GameRequest::QuestAccept { quest_id } => self.handle_quest_accept(session, quest_id).await,
             // QuestDeliver — mark the quest as completed in the character's progress.
-            GameRequest::QuestDeliver { quest_id } => self.handle_quest_deliver(session, quest_id),
+            GameRequest::QuestDeliver { quest_id } => self.handle_quest_deliver(session, quest_id).await,
             // QuestGiveUp — remove the quest from the in-progress list.
-            GameRequest::QuestGiveUp { quest_id } => self.handle_quest_give_up(session, quest_id),
+            GameRequest::QuestGiveUp { quest_id } => self.handle_quest_give_up(session, quest_id).await,
             GameRequest::QuestUpdate {
                 quest_id,
                 cond_index,
                 value,
-            } => self.handle_quest_update(session, quest_id, cond_index, value),
+            } => self.handle_quest_update(session, quest_id, cond_index, value).await,
             GameRequest::QuestAchievement {
                 quest_id,
                 server_time: _,
                 elapsed: _,
-            } => self.handle_quest_achievement(session, quest_id),
+            } => self.handle_quest_achievement(session, quest_id).await,
             // DieConfirm — server-side acknowledgement of death; validates request fields,
             // restores safe HP/DS state and start coordinates when defeated, and refreshes peers.
             GameRequest::DieConfirm {
@@ -3099,19 +3099,19 @@ impl GameApplication {
                 account_idx,
                 access_code,
                 net_version,
-            ),
+            ).await,
             // RemoveBuff — remove the buff from the character's active buff list.
-            GameRequest::RemoveBuff { buff_id } => self.handle_remove_buff(session, buff_id),
+            GameRequest::RemoveBuff { buff_id } => self.handle_remove_buff(session, buff_id).await,
             // DamageSkinChange — equip a damage skin on the character row.
             GameRequest::DamageSkinChange { slot: _, skin_id } => {
-                self.handle_damage_skin_change(session, skin_id)
+                self.handle_damage_skin_change(session, skin_id).await
             }
             GameRequest::DigimonOverclock {
                 slot,
                 option_type,
                 mode,
                 catalysts: _,
-            } => self.handle_digimon_overclock(session, slot, option_type, mode),
+            } => self.handle_digimon_overclock(session, slot, option_type, mode).await,
             GameRequest::PartyRecruitQueryList { category, page } => {
                 let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 Ok(vec![odmo_protocol::PartyRecruitQueryListPacket {
@@ -3144,7 +3144,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
                 Ok(vec![odmo_protocol::InventoryProcessResultPacket {
@@ -3171,7 +3171,7 @@ impl GameApplication {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let character = self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
                 Ok(vec![odmo_protocol::UnionHackResultPacket {
@@ -3213,35 +3213,35 @@ impl GameApplication {
             }
             // SealOpen — open the seal at `seal_idx` and persist the change. Without
             // the legacy seal asset table we mark the seal as opened (amount = 1).
-            GameRequest::SealOpen { seal_idx } => self.handle_seal_open(session, seal_idx),
+            GameRequest::SealOpen { seal_idx } => self.handle_seal_open(session, seal_idx).await,
             // SealClose — close the seal (clear the favorite flag and amount).
             // The trailing `value` of the request has no consumer yet.
             GameRequest::SealClose { seal_idx, value: _ } => {
-                self.handle_seal_close(session, seal_idx)
+                self.handle_seal_close(session, seal_idx).await
             }
             // SealSetLeader — set the leader seal id on the character.
             GameRequest::SealSetLeader { card_code } => {
-                self.handle_seal_set_leader(session, card_code)
+                self.handle_seal_set_leader(session, card_code).await
             }
             // SealRemoveLeader — clear the leader seal id.
-            GameRequest::SealRemoveLeader => self.handle_seal_remove_leader(session),
+            GameRequest::SealRemoveLeader => self.handle_seal_remove_leader(session).await,
             // SealSetFavorite — toggle the favorite flag for a seal.
             GameRequest::SealSetFavorite {
                 card_code,
                 bookmark,
-            } => self.handle_seal_set_favorite(session, card_code, bookmark),
+            } => self.handle_seal_set_favorite(session, card_code, bookmark).await,
             // EncyclopediaLoad — return the current encyclopedia entries.
-            GameRequest::EncyclopediaLoad => self.handle_encyclopedia_load(session),
+            GameRequest::EncyclopediaLoad => self.handle_encyclopedia_load(session).await,
             // EncyclopediaGetReward — claim the encyclopedia reward for a digimon.
             GameRequest::EncyclopediaGetReward { digimon_id } => {
-                self.handle_encyclopedia_get_reward(session, digimon_id)
+                self.handle_encyclopedia_get_reward(session, digimon_id).await
             }
             // EncyclopediaDeckBuff — toggle/select the active deck buff.
             GameRequest::EncyclopediaDeckBuff { deck_idx } => {
-                self.handle_encyclopedia_deck_buff(session, deck_idx)
+                self.handle_encyclopedia_deck_buff(session, deck_idx).await
             }
             GameRequest::OtherTamerDetailInfo { target_handler } => {
-                self.handle_other_tamer_detail_info(session, target_handler)
+                self.handle_other_tamer_detail_info(session, target_handler).await
             }
             // ArenaDailyPoints — add daily arena points and respond with the new total.
             GameRequest::ArenaDailyPoints {
@@ -3253,22 +3253,22 @@ impl GameApplication {
             GameRequest::ArenaDailyRanking => self.handle_arena_daily_ranking(session),
             // ArenaRequestRank — live board for the requested rank type.
             GameRequest::ArenaRequestRank { ranking_type } => {
-                self.handle_arena_request_rank(session, ranking_type)
+                self.handle_arena_request_rank(session, ranking_type).await
             }
             // ArenaRequestOldRank — the previous period's archived board.
             GameRequest::ArenaRequestOldRank { ranking_type } => {
-                self.handle_arena_request_old_rank(session, ranking_type)
+                self.handle_arena_request_old_rank(session, ranking_type).await
             }
             // ArenaRequestFame — hall of fame for a season (0 = latest season).
             GameRequest::ArenaRequestFame { season } => {
-                self.handle_arena_request_fame(session, season)
+                self.handle_arena_request_fame(session, season).await
             }
             // ArenaRequestFameList — seasons that have a hall of fame.
-            GameRequest::ArenaRequestFameList => self.handle_arena_request_fame_list(session),
+            GameRequest::ArenaRequestFameList => self.handle_arena_request_fame_list(session).await,
             // DungeonNextStage — advance the dungeon stage. Real dungeon orchestration is
             // out of scope for the current slice; we acknowledge with the next-stage packet
             // carrying a zero remaining time.
-            GameRequest::DungeonNextStage => self.handle_dungeon_next_stage(session),
+            GameRequest::DungeonNextStage => self.handle_dungeon_next_stage(session).await,
             // DungeonSurrender — leave the dungeon. We just send back an empty next-stage
             // signaling the run is over (legacy: tamers are teleported back to the lobby).
             GameRequest::DungeonSurrender => Ok(Vec::new()),
@@ -3306,20 +3306,20 @@ impl GameApplication {
             // RegionUnlock — persist the unlocked region in the character's map_region
             // bitmap and broadcast the new map availability to peers in the same channel.
             GameRequest::RegionUnlock { region_idx } => {
-                self.handle_region_unlock(session, region_idx)
+                self.handle_region_unlock(session, region_idx).await
             }
             // SetTitle — set the equipped title on the character row, broadcast to peers.
-            GameRequest::SetTitle { title_id } => self.handle_set_title(session, title_id),
+            GameRequest::SetTitle { title_id } => self.handle_set_title(session, title_id).await,
             // ChangeTamerModel — apply a model change item (consumes the item slot, broadcasts).
             GameRequest::ChangeTamerModel {
                 model_id,
                 inven_slot,
-            } => self.handle_change_tamer_model(session, model_id, inven_slot),
+            } => self.handle_change_tamer_model(session, model_id, inven_slot).await,
             // TamerNameChange — apply a rename item, validate uniqueness, persist, broadcast.
             GameRequest::TamerNameChange {
                 inven_slot: _,
                 new_name,
-            } => self.handle_tamer_name_change(session, new_name),
+            } => self.handle_tamer_name_change(session, new_name).await,
             GameRequest::RareMachineOpen { npc_idx: _ } => Ok(vec![]),
             GameRequest::RareMachineRun {
                 npc_idx: _,
@@ -3328,94 +3328,94 @@ impl GameApplication {
             } => Ok(vec![]),
             // Party stubs
             GameRequest::PartyInvite { target_name } => {
-                self.handle_party_invite(session, target_name)
+                self.handle_party_invite(session, target_name).await
             }
             GameRequest::PartyInviteResponse {
                 result_type,
                 inviter_name,
-            } => self.handle_party_invite_response(session, result_type, inviter_name),
-            GameRequest::PartyChat { message } => self.handle_party_chat(session, message),
-            GameRequest::PartyKick { target_name } => self.handle_party_kick(session, target_name),
-            GameRequest::PartyLeave => self.handle_party_leave(session),
+            } => self.handle_party_invite_response(session, result_type, inviter_name).await,
+            GameRequest::PartyChat { message } => self.handle_party_chat(session, message).await,
+            GameRequest::PartyKick { target_name } => self.handle_party_kick(session, target_name).await,
+            GameRequest::PartyLeave => self.handle_party_leave(session).await,
             GameRequest::PartyChangeMaster { new_leader_slot } => {
-                self.handle_party_change_master(session, new_leader_slot)
+                self.handle_party_change_master(session, new_leader_slot).await
             }
             GameRequest::PartyChangeLoot {
                 loot_type,
                 rare_type,
                 disp_rare_grade,
-            } => self.handle_party_change_loot(session, loot_type, rare_type, disp_rare_grade),
-            GameRequest::PartyDismiss => self.handle_party_dismiss(session),
+            } => self.handle_party_change_loot(session, loot_type, rare_type, disp_rare_grade).await,
+            GameRequest::PartyDismiss => self.handle_party_dismiss(session).await,
             // GuildCreate — bootstrap an in-memory guild and emit the bootstrap burst:
             // success packet + GuildInformation + GuildHistoric + GuildRank.
             GameRequest::GuildCreate {
                 guild_name,
                 inven_slot: _,
                 npc_id: _,
-            } => self.handle_guild_create(session, guild_name),
-            GameRequest::GuildDelete => self.handle_guild_delete(session),
+            } => self.handle_guild_create(session, guild_name).await,
+            GameRequest::GuildDelete => self.handle_guild_delete(session).await,
             GameRequest::GuildInvite { target_name } => {
-                self.handle_guild_invite(session, target_name)
+                self.handle_guild_invite(session, target_name).await
             }
             GameRequest::GuildInviteAccept {
                 certified_code: _,
                 target_name: _,
-            } => self.handle_guild_invite_accept(session),
+            } => self.handle_guild_invite_accept(session).await,
             GameRequest::GuildInviteDeny {
                 certified_code: _,
                 target_name: _,
-            } => self.handle_guild_invite_deny(session),
-            GameRequest::GuildKick { target_name } => self.handle_guild_kick(session, target_name),
-            GameRequest::GuildLeave => self.handle_guild_leave(session),
+            } => self.handle_guild_invite_deny(session).await,
+            GameRequest::GuildKick { target_name } => self.handle_guild_kick(session, target_name).await,
+            GameRequest::GuildLeave => self.handle_guild_leave(session).await,
             // GuildMessage — broadcast guild chat to every online member of the same guild
-            GameRequest::GuildMessage { message } => self.handle_guild_message(session, message),
-            GameRequest::GuildNotice { notice } => self.handle_guild_notice(session, notice),
+            GameRequest::GuildMessage { message } => self.handle_guild_message(session, message).await,
+            GameRequest::GuildNotice { notice } => self.handle_guild_notice(session, notice).await,
             // GuildHistory — respond with the in-memory history (or empty if no guild)
-            GameRequest::GuildHistory => self.handle_guild_history(session),
+            GameRequest::GuildHistory => self.handle_guild_history(session).await,
             GameRequest::GuildSetTitle {
                 authority_class,
                 title,
                 duty,
-            } => self.handle_guild_set_title(session, authority_class, title, duty),
+            } => self.handle_guild_set_title(session, authority_class, title, duty).await,
             // ----- Trade slice ---------------------------------------------------
             // TradeRequest — open a pending request between the inviter and the target.
             GameRequest::TradeRequest { target_handler } => {
-                self.handle_trade_request(session, target_handler)
+                self.handle_trade_request(session, target_handler).await
             }
             // TradeAccept — accept a pending trade request and bootstrap the session.
             GameRequest::TradeAccept { accepter_handler } => {
-                self.handle_trade_accept(session, accepter_handler)
+                self.handle_trade_accept(session, accepter_handler).await
             }
             // TradeCancel — cancel the active trade session (or pending request).
-            GameRequest::TradeCancel => self.handle_trade_cancel(session),
+            GameRequest::TradeCancel => self.handle_trade_cancel(session).await,
             // TradeAddItem — add an item from the inventory to the active trade.
             GameRequest::TradeAddItem { inven_pos, amount } => {
-                self.handle_trade_add_item(session, inven_pos, amount)
+                self.handle_trade_add_item(session, inven_pos, amount).await
             }
             // TradeRemoveItem — remove an item from the active trade.
             GameRequest::TradeRemoveItem { trade_slot } => {
-                self.handle_trade_remove_item(session, trade_slot)
+                self.handle_trade_remove_item(session, trade_slot).await
             }
             // TradeAddMoney — set the money offered in the active trade.
             GameRequest::TradeAddMoney { amount } => {
-                self.handle_trade_add_money(session, amount as i64)
+                self.handle_trade_add_money(session, amount as i64).await
             }
             // TradeConfirm — first-stage confirm. Both sides must confirm before final.
-            GameRequest::TradeConfirm => self.handle_trade_confirm(session),
+            GameRequest::TradeConfirm => self.handle_trade_confirm(session).await,
             // TradeLock — lock the local trade slots so both sides see the same state.
-            GameRequest::TradeLock => self.handle_trade_lock(session),
+            GameRequest::TradeLock => self.handle_trade_lock(session).await,
             // TradeUnlock — unlock the local trade slots, reverting the lock state.
-            GameRequest::TradeUnlock => self.handle_trade_unlock(session),
+            GameRequest::TradeUnlock => self.handle_trade_unlock(session).await,
             // ----- Season pass slice ---------------------------------------------
-            GameRequest::SeasonPassDetails => self.handle_season_pass_details(session),
+            GameRequest::SeasonPassDetails => self.handle_season_pass_details(session).await,
             GameRequest::SeasonPassPurchaseExp { purchase_count } => {
-                self.handle_season_pass_purchase_exp(session, purchase_count)
+                self.handle_season_pass_purchase_exp(session, purchase_count).await
             }
             GameRequest::SeasonPassMissionReward { mission_id } => {
-                self.handle_season_pass_mission_reward(session, mission_id)
+                self.handle_season_pass_mission_reward(session, mission_id).await
             }
             GameRequest::SeasonPassSeasonReward { level } => {
-                self.handle_season_pass_season_reward(session, level)
+                self.handle_season_pass_season_reward(session, level).await
             }
             // ----- Channel switch ------------------------------------------------
             GameRequest::ChangeChannel { channel } => {
@@ -3423,59 +3423,59 @@ impl GameApplication {
             }
             GameRequest::ChannelSwitchConfirm => Ok(vec![ChannelSwitchConfirmPacket.encode()]),
             // ----- Personal shop browser ----------------------------------------
-            GameRequest::TamerShopList => self.handle_tamer_shop_list(session),
-            GameRequest::ConsignedWarehouse => self.handle_consigned_warehouse(session),
+            GameRequest::TamerShopList => self.handle_tamer_shop_list(session).await,
+            GameRequest::ConsignedWarehouse => self.handle_consigned_warehouse(session).await,
             GameRequest::ConsignedWarehouseRetrieve { item_slot } => {
-                self.handle_consigned_warehouse_retrieve(session, item_slot)
+                self.handle_consigned_warehouse_retrieve(session, item_slot).await
             }
             // ----- Cash shop history -------------------------------------------
-            GameRequest::CashShopBuyHistory => self.handle_cash_shop_buy_history(session),
+            GameRequest::CashShopBuyHistory => self.handle_cash_shop_buy_history(session).await,
             // ----- Friend slice -------------------------------------------------
-            GameRequest::AddFriend { friend_name } => self.handle_add_friend(session, friend_name),
+            GameRequest::AddFriend { friend_name } => self.handle_add_friend(session, friend_name).await,
             GameRequest::DeleteFriend { friend_name } => {
-                self.handle_delete_friend(session, friend_name)
+                self.handle_delete_friend(session, friend_name).await
             }
             GameRequest::FriendMemo { tamer_name, memo } => {
-                self.handle_friend_memo(session, tamer_name, memo)
+                self.handle_friend_memo(session, tamer_name, memo).await
             }
             GameRequest::GuildInviteFailure { inviter_name } => {
-                self.handle_guild_invite_failure(session, inviter_name)
+                self.handle_guild_invite_failure(session, inviter_name).await
             }
-            GameRequest::FriendList => self.handle_friend_list(session),
+            GameRequest::FriendList => self.handle_friend_list(session).await,
             GameRequest::GuildAuthorityMaster { target_name } => {
-                self.handle_guild_authority(session, target_name, 1)
+                self.handle_guild_authority(session, target_name, 1).await
             }
             GameRequest::GuildAuthoritySubMaster { target_name } => {
-                self.handle_guild_authority(session, target_name, 2)
+                self.handle_guild_authority(session, target_name, 2).await
             }
             GameRequest::GuildAuthorityMember { target_name } => {
-                self.handle_guild_authority(session, target_name, 4)
+                self.handle_guild_authority(session, target_name, 4).await
             }
             GameRequest::GuildAuthorityNewMember { target_name } => {
-                self.handle_guild_authority(session, target_name, 5)
+                self.handle_guild_authority(session, target_name, 5).await
             }
             GameRequest::GuildAuthorityDats { target_name } => {
-                self.handle_guild_authority(session, target_name, 3)
+                self.handle_guild_authority(session, target_name, 3).await
             }
             // ----- Spirit / DigiSummon purchase ---------------------------------
             GameRequest::SpiritToDigimon {
                 model_id,
                 name,
                 npc_id,
-            } => self.handle_spirit_to_digimon(session, model_id, name, npc_id),
+            } => self.handle_spirit_to_digimon(session, model_id, name, npc_id).await,
             GameRequest::DigiSummonPurchase {
                 product_id,
                 ticket_slot,
-            } => self.handle_digi_summon_purchase(session, product_id, ticket_slot),
+            } => self.handle_digi_summon_purchase(session, product_id, ticket_slot).await,
             // ----- Account warehouse --------------------------------------------
-            GameRequest::LoadAccountWarehouse => self.handle_load_account_warehouse(session),
+            GameRequest::LoadAccountWarehouse => self.handle_load_account_warehouse(session).await,
             GameRequest::RetrieveAccountWarehouse { item_slot } => {
-                self.handle_retrieve_account_warehouse(session, item_slot)
+                self.handle_retrieve_account_warehouse(session, item_slot).await
             }
             // ----- Party extra ---------------------------------------------------
             GameRequest::PartyMemberDisconnect => Ok(Vec::new()),
             // ----- Combat misc ---------------------------------------------------
-            GameRequest::MonsterRespawnTimer => self.handle_monster_respawn_timer(session),
+            GameRequest::MonsterRespawnTimer => self.handle_monster_respawn_timer(session).await,
             GameRequest::JumpBooster { vip, slot, order } => {
                 self.handle_jump_booster(session, vip, slot, order).await
             }
@@ -3483,16 +3483,16 @@ impl GameApplication {
                 uid,
                 evo_unit_idx,
                 skill_idx,
-            } => self.handle_skill_level_up(session, uid, evo_unit_idx, skill_idx),
-            GameRequest::TamerChargeXCrystal => self.handle_tamer_charge_xcrystal(session),
+            } => self.handle_skill_level_up(session, uid, evo_unit_idx, skill_idx).await,
+            GameRequest::TamerChargeXCrystal => self.handle_tamer_charge_xcrystal(session).await,
             GameRequest::TamerConsumeXCrystal { amount } => {
-                self.handle_tamer_consume_xcrystal(session, amount)
+                self.handle_tamer_consume_xcrystal(session, amount).await
             }
             GameRequest::TamerSummon(summon) => match summon {
                 TamerSummonRequest::ByName {
                     target_name,
                     skill_index: _,
-                } => self.handle_tamer_summon(session, target_name),
+                } => self.handle_tamer_summon(session, target_name).await,
                 // The remaining cases report summon-dialog state. Nothing changes in the
                 // world and the client waits for no reply, so they are consumed silently.
                 TamerSummonRequest::StateCheck { .. } | TamerSummonRequest::Accept { .. } => {
@@ -3502,9 +3502,9 @@ impl GameApplication {
             GameRequest::TamerSkillRequest {
                 skill_idx,
                 target_uid,
-            } => self.handle_tamer_skill_request(session, skill_idx, target_uid),
-            GameRequest::TranscendenceReceiveExp => self.handle_transcendence_receive_exp(session),
-            GameRequest::TranscendenceSuccess => self.handle_transcendence_success(session),
+            } => self.handle_tamer_skill_request(session, skill_idx, target_uid).await,
+            GameRequest::TranscendenceReceiveExp => self.handle_transcendence_receive_exp(session).await,
+            GameRequest::TranscendenceSuccess => self.handle_transcendence_success(session).await,
             GameRequest::DigimonInchant { .. } => {
                 let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 Ok(vec![odmo_protocol::DigimonInchantPacket::encode_failure(0)])
@@ -3514,38 +3514,38 @@ impl GameApplication {
                 Ok(Vec::new())
             }
             GameRequest::TimeChargeResult { charge_type } => {
-                self.handle_time_charge_result(session, charge_type)
+                self.handle_time_charge_result(session, charge_type).await
             }
-            GameRequest::WarpGateDungeon => self.handle_warp_gate_dungeon(session),
-            GameRequest::DigiCombineSyncRequest => self.handle_digi_combine_sync(session),
+            GameRequest::WarpGateDungeon => self.handle_warp_gate_dungeon(session).await,
+            GameRequest::DigiCombineSyncRequest => self.handle_digi_combine_sync(session).await,
             GameRequest::DigiCombine {
                 ceiling_type,
                 materials,
-            } => self.handle_digi_combine(session, ceiling_type, materials),
+            } => self.handle_digi_combine(session, ceiling_type, materials).await,
             GameRequest::DigiCombineRewardClaim { ceiling_type } => {
-                self.handle_digi_combine_reward_claim(session, ceiling_type)
+                self.handle_digi_combine_reward_claim(session, ceiling_type).await
             }
-            GameRequest::UnionCombineSyncRequest => self.handle_union_combine_sync(session),
+            GameRequest::UnionCombineSyncRequest => self.handle_union_combine_sync(session).await,
             GameRequest::UnionCombine {
                 ceiling_type,
                 materials,
-            } => self.handle_union_combine(session, ceiling_type, materials),
+            } => self.handle_union_combine(session, ceiling_type, materials).await,
             GameRequest::UnionCombineRewardClaim { ceiling_type } => {
-                self.handle_union_combine_reward_claim(session, ceiling_type)
+                self.handle_union_combine_reward_claim(session, ceiling_type).await
             }
-            GameRequest::UnionHackOpenRequest => self.handle_union_hack_open(session),
+            GameRequest::UnionHackOpenRequest => self.handle_union_hack_open(session).await,
             GameRequest::UnionHackModify {
                 slot,
                 part_id,
                 grade,
-            } => self.handle_union_hack_modify(session, slot, part_id, grade),
-            GameRequest::RandomBoxList { .. } => self.handle_random_box_list(session),
-            GameRequest::RandomBoxPurchase { .. } => self.handle_random_box_purchase(session),
+            } => self.handle_union_hack_modify(session, slot, part_id, grade).await,
+            GameRequest::RandomBoxList { .. } => self.handle_random_box_list(session).await,
+            GameRequest::RandomBoxPurchase { .. } => self.handle_random_box_purchase(session).await,
             GameRequest::DigimonToSpirit {
                 slot,
                 validation,
                 npc_id,
-            } => self.handle_digimon_to_spirit(session, slot, validation, npc_id),
+            } => self.handle_digimon_to_spirit(session, slot, validation, npc_id).await,
             GameRequest::SyncVerification { .. } => Ok(vec![
                 CountedWordNoticePacket {
                     opcode: game_opcode::RES_SYNC_VERIFICATION,
@@ -3553,21 +3553,21 @@ impl GameApplication {
                 }
                 .encode(),
             ]),
-            GameRequest::MailList => self.handle_mail_list(session),
-            GameRequest::MailDetail { mail_id } => self.handle_mail_detail(session, mail_id),
+            GameRequest::MailList => self.handle_mail_list(session).await,
+            GameRequest::MailDetail { mail_id } => self.handle_mail_detail(session, mail_id).await,
             GameRequest::MailSend {
                 recipient,
                 title,
                 body,
                 money,
                 items,
-            } => self.handle_mail_send(session, &recipient, &title, &body, money, &items),
-            GameRequest::MailWithdraw { mail_id } => self.handle_mail_withdraw(session, mail_id),
-            GameRequest::MailDelete { mail_ids } => self.handle_mail_delete(session, &mail_ids),
+            } => self.handle_mail_send(session, &recipient, &title, &body, money, &items).await,
+            GameRequest::MailWithdraw { mail_id } => self.handle_mail_withdraw(session, mail_id).await,
+            GameRequest::MailDelete { mail_ids } => self.handle_mail_delete(session, &mail_ids).await,
             GameRequest::MacroQuestion { .. } => Ok(Vec::new()),
             GameRequest::MacroAnswer { .. } => Ok(Vec::new()),
             GameRequest::UserSettingChange { entries } => {
-                self.handle_user_setting_change(session, &entries)
+                self.handle_user_setting_change(session, &entries).await
             }
         }?;
 
@@ -3577,7 +3577,7 @@ impl GameApplication {
 
     // ----- Cash shop slice ------------------------------------------------------------
 
-    fn handle_cash_shop_buy(
+    async fn handle_cash_shop_buy(
         &self,
         session: &GameSession,
         amount: u8,
@@ -3588,7 +3588,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -3609,7 +3609,7 @@ impl GameApplication {
         // Charge the premium currency.
         let new_premium = effective_premium.saturating_sub(total_price);
         self.repository
-            .update_currencies(character_id, new_premium, character.silk)
+            .update_currencies(character_id, new_premium, character.silk).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         // Append a history entry.
@@ -3629,7 +3629,7 @@ impl GameApplication {
             history.drain(0..drop);
         }
         self.repository
-            .update_cash_shop_history(character_id, history)
+            .update_cash_shop_history(character_id, history).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         // Deliver purchased items into Cash Warehouse (account_warehouse)
@@ -3651,7 +3651,7 @@ impl GameApplication {
             }
         }
         self.repository
-            .update_account_warehouse(character_id, warehouse)
+            .update_account_warehouse(character_id, warehouse).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         tracing::info!(
@@ -3678,14 +3678,14 @@ impl GameApplication {
         ])
     }
 
-    fn handle_cash_shop_reload(
+    async fn handle_cash_shop_reload(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -3702,14 +3702,14 @@ impl GameApplication {
         ])
     }
 
-    fn handle_cash_shop_buy_history(
+    async fn handle_cash_shop_buy_history(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -3726,7 +3726,7 @@ impl GameApplication {
 
     // ----- Consigned shop slice -------------------------------------------------------
 
-    fn handle_consigned_shop_open(
+    async fn handle_consigned_shop_open(
         &self,
         _session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
@@ -3737,7 +3737,7 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_consigned_shop_view(
+    async fn handle_consigned_shop_view(
         &self,
         _session: &GameSession,
         shop_id: i32,
@@ -3745,7 +3745,7 @@ impl GameApplication {
         // Look up the seller character by shop id (treated as the seller character id).
         let seller = self
             .repository
-            .character_by_id(shop_id as u64)
+            .character_by_id(shop_id as u64).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer =
@@ -3764,17 +3764,17 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_consigned_shop_purchase(
+    async fn handle_consigned_shop_purchase(
         &self,
         session: &GameSession,
         item_id: i32,
         amount: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         // Reuse the tamer-shop buy logic.
-        self.handle_tamer_shop_buy(session, item_id, amount)
+        self.handle_tamer_shop_buy(session, item_id, amount).await
     }
 
-    fn handle_consigned_shop_retrieve(
+    async fn handle_consigned_shop_retrieve(
         &self,
         session: &GameSession,
         item_slot: i16,
@@ -3782,7 +3782,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -3801,23 +3801,23 @@ impl GameApplication {
                 odmo_types::ItemRecord::new(listing.item_id, listing.amount as i32);
         }
         self.repository
-            .update_inventory(character_id, inventory)
+            .update_inventory(character_id, inventory).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_tamer_shop(character_id, listings)
+            .update_tamer_shop(character_id, listings).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(Vec::new())
     }
 
-    fn handle_consigned_warehouse(
+    async fn handle_consigned_warehouse(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -3834,19 +3834,19 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_consigned_warehouse_retrieve(
+    async fn handle_consigned_warehouse_retrieve(
         &self,
         session: &GameSession,
         item_slot: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        self.handle_consigned_shop_retrieve(session, item_slot)
+        self.handle_consigned_shop_retrieve(session, item_slot).await
     }
 
-    fn handle_tamer_shop_list(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_tamer_shop_list(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -3864,7 +3864,7 @@ impl GameApplication {
 
     // ----- Friend slice ----------------------------------------------------------------
 
-    fn handle_add_friend(
+    async fn handle_add_friend(
         &self,
         session: &GameSession,
         friend_name: String,
@@ -3872,13 +3872,13 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let target = self
             .repository
-            .character_by_name(&friend_name)
+            .character_by_name(&friend_name).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut friends = character.friend_list.clone();
@@ -3895,7 +3895,7 @@ impl GameApplication {
                 favorite: false,
             });
             self.repository
-                .update_friend_list(character_id, friends)
+                .update_friend_list(character_id, friends).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -3915,7 +3915,7 @@ impl GameApplication {
     /// `pBuddy::Delete` (2402): drops the named friend, then refreshes the panel
     /// from storage so a name that was never stored cannot leave the client's
     /// optimistic removal standing.
-    fn handle_delete_friend(
+    async fn handle_delete_friend(
         &self,
         session: &GameSession,
         friend_name: String,
@@ -3923,7 +3923,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -3932,15 +3932,15 @@ impl GameApplication {
         friends.retain(|friend| friend.name != target);
         if friends.len() != character.friend_list.len() {
             self.repository
-                .update_friend_list(character_id, friends)
+                .update_friend_list(character_id, friends).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
-        self.handle_friend_list(session)
+        self.handle_friend_list(session).await
     }
 
     /// `pBuddy::Memo` (2405): rewrites the annotation of one stored friend.
-    fn handle_friend_memo(
+    async fn handle_friend_memo(
         &self,
         session: &GameSession,
         tamer_name: String,
@@ -3949,7 +3949,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -3962,18 +3962,18 @@ impl GameApplication {
         }
         if changed {
             self.repository
-                .update_friend_list(character_id, friends)
+                .update_friend_list(character_id, friends).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
-        self.handle_friend_list(session)
+        self.handle_friend_list(session).await
     }
 
     /// `pGuild::ReqAddFailure` (2110): the sender could not take a pending invite
     /// and names the tamer who sent it, so that tamer receives the failure
     /// notice. Code 3 is the one the client renders as "cannot be invited right
     /// now", which covers a client caught mid-flow.
-    fn handle_guild_invite_failure(
+    async fn handle_guild_invite_failure(
         &self,
         session: &GameSession,
         inviter_name: String,
@@ -3981,13 +3981,13 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let inviter = self
             .repository
-            .character_by_name(inviter_name.trim())
+            .character_by_name(inviter_name.trim()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let Some(inviter) = inviter else {
             return Ok(Vec::new());
@@ -4005,11 +4005,11 @@ impl GameApplication {
         Ok(Vec::new())
     }
 
-    fn handle_friend_list(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_friend_list(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -4039,14 +4039,14 @@ impl GameApplication {
 
     // ----- Season pass slice ----------------------------------------------------------
 
-    fn handle_season_pass_details(
+    async fn handle_season_pass_details(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -4083,7 +4083,7 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_season_pass_purchase_exp(
+    async fn handle_season_pass_purchase_exp(
         &self,
         session: &GameSession,
         purchase_count: i32,
@@ -4091,7 +4091,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -4118,10 +4118,10 @@ impl GameApplication {
             state.current_level += 1;
         }
         self.repository
-            .update_season_pass(character_id, state.clone())
+            .update_season_pass(character_id, state.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_currencies(character_id, character.premium - total_cost, character.silk)
+            .update_currencies(character_id, character.premium - total_cost, character.silk).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer = odmo_protocol::writer::PacketWriter::new(
@@ -4133,7 +4133,7 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_season_pass_mission_reward(
+    async fn handle_season_pass_mission_reward(
         &self,
         session: &GameSession,
         mission_id: i32,
@@ -4141,7 +4141,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -4151,7 +4151,7 @@ impl GameApplication {
         }
         state.claimed_mission_ids.push(mission_id);
         self.repository
-            .update_season_pass(character_id, state)
+            .update_season_pass(character_id, state).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer = odmo_protocol::writer::PacketWriter::new(
@@ -4162,7 +4162,7 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_season_pass_season_reward(
+    async fn handle_season_pass_season_reward(
         &self,
         session: &GameSession,
         level: i32,
@@ -4170,7 +4170,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -4180,7 +4180,7 @@ impl GameApplication {
         }
         state.claimed_season_levels.push(level);
         self.repository
-            .update_season_pass(character_id, state)
+            .update_season_pass(character_id, state).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer = odmo_protocol::writer::PacketWriter::new(
@@ -4207,21 +4207,21 @@ impl GameApplication {
             .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
 
         self.repository
-            .update_character_map(character.id, dest_map_id, dest_x, dest_y)
+            .update_character_map(character.id, dest_map_id, dest_x, dest_y).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_partner_position(character.id, dest_x, dest_y, 0.0)
+            .update_partner_position(character.id, dest_x, dest_y, 0.0).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_character_map_region(character.id, dest_map_id, true)
+            .update_character_map_region(character.id, dest_map_id, true).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let updated = self
             .repository
-            .character_by_id(character.id)
+            .character_by_id(character.id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character.id))?;
-        self.broadcast_party_member_map_change(&updated);
+        self.broadcast_party_member_map_change(&updated).await;
 
         session.registered_map_presence = false;
         session.viewed_characters.clear();
@@ -4239,7 +4239,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -4257,7 +4257,7 @@ impl GameApplication {
             }
             Err(error) => return Err(error),
         };
-        self.broadcast_party_member_map_change(&updated);
+        self.broadcast_party_member_map_change(&updated).await;
         session.registered_map_presence = false;
         session.viewed_characters.clear();
         session.viewed_mobs.clear();
@@ -4277,7 +4277,7 @@ impl GameApplication {
 
     // ----- Spirit / DigiSummon --------------------------------------------------------
 
-    fn handle_spirit_to_digimon(
+    async fn handle_spirit_to_digimon(
         &self,
         session: &GameSession,
         model_id: i32,
@@ -4287,7 +4287,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         let Some(npc) = self
@@ -4348,13 +4348,13 @@ impl GameApplication {
         partner_slots.push(new_partner.clone());
 
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_inventory_bits(character_id, character.inventory_bits)
+            .update_inventory_bits(character_id, character.inventory_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_partner_roster(character_id, character.partner_current_slot, partner_slots)
+            .update_partner_roster(character_id, character.partner_current_slot, partner_slots).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let consumed_packet_items = consumed_items
@@ -4385,7 +4385,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_digi_summon_sync(
+    async fn handle_digi_summon_sync(
         &self,
         _session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
@@ -4403,7 +4403,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_digi_summon_purchase(
+    async fn handle_digi_summon_purchase(
         &self,
         session: &GameSession,
         product_id: i32,
@@ -4412,7 +4412,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         let products = self
@@ -4497,7 +4497,7 @@ impl GameApplication {
         }
 
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -4516,28 +4516,28 @@ impl GameApplication {
         ])
     }
 
-    fn handle_digi_combine_sync(
+    async fn handle_digi_combine_sync(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        self.handle_combine_sync(session, false)
+        self.handle_combine_sync(session, false).await
     }
 
-    fn handle_union_combine_sync(
+    async fn handle_union_combine_sync(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        self.handle_combine_sync(session, true)
+        self.handle_combine_sync(session, true).await
     }
 
     /// Emit the combine ceiling map for the gacha window. The result mirrors the
     /// summon sync convention: zero for a populated catalog, one when empty.
-    fn handle_combine_sync(
+    async fn handle_combine_sync(
         &self,
         _session: &GameSession,
         is_union: bool,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        let catalog = self.combine_catalog(is_union)?;
+        let catalog = self.combine_catalog(is_union).await?;
         let ceiling = combine_ceiling_all(&catalog);
         let result = if catalog.rank_rows.is_empty() {
             COMBINE_SYNC_NO_CATALOG
@@ -4552,22 +4552,22 @@ impl GameApplication {
         Ok(vec![packet.encode()])
     }
 
-    fn handle_digi_combine(
+    async fn handle_digi_combine(
         &self,
         session: &GameSession,
         ceiling_type: u8,
         materials: Vec<CombineItemRef>,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        self.handle_combine(session, ceiling_type, materials, false)
+        self.handle_combine(session, ceiling_type, materials, false).await
     }
 
-    fn handle_union_combine(
+    async fn handle_union_combine(
         &self,
         session: &GameSession,
         ceiling_type: u8,
         materials: Vec<CombineItemRef>,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        self.handle_combine(session, ceiling_type, materials, true)
+        self.handle_combine(session, ceiling_type, materials, true).await
     }
 
     /// Run a Digi/Union combine roll. Union shares Digi's byte-identical layouts,
@@ -4577,7 +4577,7 @@ impl GameApplication {
     /// no mutation. On a valid grid the submitted materials are consumed exactly,
     /// a rank is rolled by weight over the matching ceiling, and its rewards are
     /// granted. Any inventory overflow rolls the inventory back to its pre-state.
-    fn handle_combine(
+    async fn handle_combine(
         &self,
         session: &GameSession,
         ceiling_type: u8,
@@ -4587,11 +4587,11 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let catalog = self.combine_catalog(is_union)?;
+        let catalog = self.combine_catalog(is_union).await?;
         let ceiling = combine_ceiling_for_type(&catalog, ceiling_type);
 
         let reject = |result: u8| -> Vec<u8> {
@@ -4645,7 +4645,7 @@ impl GameApplication {
         }
 
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let result = if is_union {
@@ -4674,26 +4674,26 @@ impl GameApplication {
         ])
     }
 
-    fn handle_digi_combine_reward_claim(
+    async fn handle_digi_combine_reward_claim(
         &self,
         session: &GameSession,
         ceiling_type: u8,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        self.handle_combine_reward_claim(session, ceiling_type, false)
+        self.handle_combine_reward_claim(session, ceiling_type, false).await
     }
 
-    fn handle_union_combine_reward_claim(
+    async fn handle_union_combine_reward_claim(
         &self,
         session: &GameSession,
         ceiling_type: u8,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        self.handle_combine_reward_claim(session, ceiling_type, true)
+        self.handle_combine_reward_claim(session, ceiling_type, true).await
     }
 
     /// Claim the reward for a resolved ceiling tier. The reward block is keyed on
     /// `ceiling_type`; a successful claim grants exactly that reward and an
     /// inventory overflow rolls back fully and rejects.
-    fn handle_combine_reward_claim(
+    async fn handle_combine_reward_claim(
         &self,
         session: &GameSession,
         ceiling_type: u8,
@@ -4702,11 +4702,11 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let catalog = self.combine_catalog(is_union)?;
+        let catalog = self.combine_catalog(is_union).await?;
         let ceiling = combine_ceiling_for_type(&catalog, ceiling_type);
         let rewards: Vec<DigiCombineReward> = catalog
             .rank_rows
@@ -4750,7 +4750,7 @@ impl GameApplication {
         }
 
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -4767,11 +4767,11 @@ impl GameApplication {
 
     /// Open the D-Unit hacking grid window. Returns the unlocked slot count and
     /// the equipped parts per slot for the current character.
-    fn handle_union_hack_open(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_union_hack_open(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let rows = self
             .repository
-            .union_hack_slots(character_id)
+            .union_hack_slots(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let unlocked_slots = rows.len().min(u8::MAX as usize) as u8;
@@ -4798,7 +4798,7 @@ impl GameApplication {
 
     /// Replace the part installed in a given D-Unit slot for the current character.
     /// Returns the modified slot plus the recomputed total rating.
-    fn handle_union_hack_modify(
+    async fn handle_union_hack_modify(
         &self,
         session: &GameSession,
         slot: u8,
@@ -4809,7 +4809,7 @@ impl GameApplication {
 
         let updated = self
             .repository
-            .update_union_hack_slot(character_id, slot, part_id, grade)
+            .update_union_hack_slot(character_id, slot, part_id, grade).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         if !updated {
@@ -4827,7 +4827,7 @@ impl GameApplication {
 
         let rows = self
             .repository
-            .union_hack_slots(character_id)
+            .union_hack_slots(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let total_rating: i32 = rows.iter().map(|row| i32::from(row.grade)).sum();
@@ -4846,11 +4846,11 @@ impl GameApplication {
 
     /// Build the initial union state notification emitted on world entry so
     /// the client marks its union panel initialized before rating reward calls.
-    pub fn build_union_init_data(&self, session: &GameSession) -> Result<Vec<u8>, GameFlowError> {
+    pub async fn build_union_init_data(&self, session: &GameSession) -> Result<Vec<u8>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let _rows = self
             .repository
-            .union_hack_slots(character_id)
+            .union_hack_slots(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(InitUnionDataPacket {
@@ -4861,7 +4861,7 @@ impl GameApplication {
     }
 
     /// Read the Digi or Union combine catalog from the repository.
-    fn combine_catalog(&self, is_union: bool) -> Result<DigiCombineCatalog, GameFlowError> {
+    async fn combine_catalog(&self, is_union: bool) -> Result<DigiCombineCatalog, GameFlowError> {
         if is_union {
             self.repository.union_combine_catalog()
         } else {
@@ -4877,7 +4877,7 @@ impl GameApplication {
     /// item id, amount, and weight. The leading field stays zero. This keeps the
     /// frame well-formed on the correct opcode while the field meanings remain an
     /// open item.
-    fn handle_random_box_list(
+    async fn handle_random_box_list(
         &self,
         _session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
@@ -4909,14 +4909,14 @@ impl GameApplication {
     /// persisting, answering with an empty result block. On success the inventory
     /// is persisted and the granted reward is projected neutrally onto the result
     /// list pending the field-semantics decode.
-    fn handle_random_box_purchase(
+    async fn handle_random_box_purchase(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -4952,7 +4952,7 @@ impl GameApplication {
         }
 
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -4973,7 +4973,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_digimon_to_spirit(
+    async fn handle_digimon_to_spirit(
         &self,
         session: &GameSession,
         slot: u8,
@@ -4985,6 +4985,7 @@ impl GameApplication {
         let account = self
             .repository
             .account_by_id(account_id)
+            .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::Unauthenticated)?;
         if validation != account.email
@@ -4999,7 +5000,7 @@ impl GameApplication {
 
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         let Some(npc) = self
@@ -5063,13 +5064,13 @@ impl GameApplication {
         partner_slots.retain(|partner| partner.slot != slot);
 
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_inventory_bits(character_id, character.inventory_bits)
+            .update_inventory_bits(character_id, character.inventory_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_partner_roster(character_id, character.partner_current_slot, partner_slots)
+            .update_partner_roster(character_id, character.partner_current_slot, partner_slots).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let consumed_packet_items = consumed_items
@@ -5100,14 +5101,14 @@ impl GameApplication {
 
     // ----- Account warehouse ----------------------------------------------------------
 
-    fn handle_load_account_warehouse(
+    async fn handle_load_account_warehouse(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5119,7 +5120,7 @@ impl GameApplication {
         Ok(vec![CashShopWarehousePacket { items }.encode()])
     }
 
-    fn handle_retrieve_account_warehouse(
+    async fn handle_retrieve_account_warehouse(
         &self,
         session: &GameSession,
         item_slot: i16,
@@ -5127,7 +5128,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5170,10 +5171,10 @@ impl GameApplication {
         inventory.items[target_slot] = claimed;
 
         self.repository
-            .update_inventory(character_id, inventory)
+            .update_inventory(character_id, inventory).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_account_warehouse(character_id, warehouse)
+            .update_account_warehouse(character_id, warehouse).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![CashShopCropResponsePacket {
@@ -5193,7 +5194,7 @@ impl GameApplication {
 
     // ----- Combat misc handlers --------------------------------------------------------
 
-    fn handle_monster_respawn_timer(
+    async fn handle_monster_respawn_timer(
         &self,
         _session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
@@ -5212,7 +5213,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5266,7 +5267,7 @@ impl GameApplication {
                 return fail(1);
             }
             self.repository
-                .update_inventory(character_id, character.inventory.clone())
+                .update_inventory(character_id, character.inventory.clone()).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
             consumed_inventory = true;
         }
@@ -5319,7 +5320,7 @@ impl GameApplication {
         Ok(responses)
     }
 
-    fn handle_mail_list(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_mail_list(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let now_unix = current_unix_timestamp() as u32;
         let mut responses = Vec::new();
@@ -5352,7 +5353,7 @@ impl GameApplication {
         Ok(responses)
     }
 
-    fn handle_mail_detail(
+    async fn handle_mail_detail(
         &self,
         session: &GameSession,
         mail_id: u64,
@@ -5397,7 +5398,7 @@ impl GameApplication {
         Ok(vec![packet.encode()])
     }
 
-    fn handle_mail_send(
+    async fn handle_mail_send(
         &self,
         session: &GameSession,
         recipient: &str,
@@ -5409,7 +5410,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut sender = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5429,7 +5430,7 @@ impl GameApplication {
 
         let Some(recipient_char) = self
             .repository
-            .character_by_name(trimmed_recipient)
+            .character_by_name(trimmed_recipient).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         else {
             return Ok(vec![
@@ -5498,10 +5499,10 @@ impl GameApplication {
         sender.inventory_bits = remaining_bits;
 
         self.repository
-            .update_inventory(character_id, next_inventory.clone())
+            .update_inventory(character_id, next_inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_inventory_bits(character_id, remaining_bits)
+            .update_inventory_bits(character_id, remaining_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let now_unix = current_unix_timestamp() as u32;
@@ -5553,7 +5554,7 @@ impl GameApplication {
         Ok(responses)
     }
 
-    fn handle_mail_withdraw(
+    async fn handle_mail_withdraw(
         &self,
         session: &GameSession,
         mail_id: u64,
@@ -5561,7 +5562,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5655,10 +5656,10 @@ impl GameApplication {
         next_inventory.bits = new_bits;
 
         self.repository
-            .update_inventory(character_id, next_inventory.clone())
+            .update_inventory(character_id, next_inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_inventory_bits(character_id, new_bits)
+            .update_inventory_bits(character_id, new_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -5678,7 +5679,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_mail_delete(
+    async fn handle_mail_delete(
         &self,
         session: &GameSession,
         mail_ids: &[u64],
@@ -5706,7 +5707,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_user_setting_change(
+    async fn handle_user_setting_change(
         &self,
         session: &GameSession,
         entries: &[UserSettingEntry],
@@ -5714,7 +5715,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5727,13 +5728,13 @@ impl GameApplication {
             }
         }
         self.repository
-            .update_user_settings(character_id, merged)
+            .update_user_settings(character_id, merged).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(Vec::new())
     }
 
-    fn handle_skill_level_up(
+    async fn handle_skill_level_up(
         &self,
         session: &GameSession,
         uid: u32,
@@ -5743,7 +5744,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5777,7 +5778,7 @@ impl GameApplication {
                         character_id,
                         character.partner_current_slot,
                         partner_slots,
-                    )
+                    ).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 return Ok(vec![
                     DigimonSkillLevelUpPacket {
@@ -5798,20 +5799,20 @@ impl GameApplication {
         let slot = (skill_idx as usize).min(memory_skills.len() - 1);
         memory_skills[slot] = memory_skills[slot].saturating_add(1);
         self.repository
-            .update_partner_memory_skills(character_id, memory_skills)
+            .update_partner_memory_skills(character_id, memory_skills).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(Vec::new())
     }
 
-    fn handle_tamer_charge_xcrystal(
+    async fn handle_tamer_charge_xcrystal(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5825,7 +5826,7 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_tamer_consume_xcrystal(
+    async fn handle_tamer_consume_xcrystal(
         &self,
         session: &GameSession,
         amount: i32,
@@ -5833,7 +5834,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5846,7 +5847,7 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_tamer_summon(
+    async fn handle_tamer_summon(
         &self,
         session: &GameSession,
         target_name: String,
@@ -5854,13 +5855,13 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let summoner = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let target = self
             .repository
-            .character_by_name(&target_name)
+            .character_by_name(&target_name).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let Some(target) = target else {
@@ -5869,7 +5870,7 @@ impl GameApplication {
 
         // Summon = teleport the target to the summoner's position.
         self.repository
-            .update_character_map(target.id, summoner.map_id, summoner.x, summoner.y)
+            .update_character_map(target.id, summoner.map_id, summoner.x, summoner.y).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         // Emit a map-swap packet so the client repositions.
@@ -5887,7 +5888,7 @@ impl GameApplication {
         Ok(Vec::new())
     }
 
-    fn handle_tamer_skill_request(
+    async fn handle_tamer_skill_request(
         &self,
         session: &GameSession,
         skill_idx: u32,
@@ -5896,7 +5897,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -5931,7 +5932,7 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_transcendence_receive_exp(
+    async fn handle_transcendence_receive_exp(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
@@ -5941,7 +5942,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_transcendence_success(
+    async fn handle_transcendence_success(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
@@ -5951,7 +5952,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_time_charge_result(
+    async fn handle_time_charge_result(
         &self,
         _session: &GameSession,
         _charge_type: u8,
@@ -5959,14 +5960,14 @@ impl GameApplication {
         Ok(Vec::new())
     }
 
-    fn handle_warp_gate_dungeon(
+    async fn handle_warp_gate_dungeon(
         &self,
         _session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         Ok(Vec::new())
     }
 
-    fn handle_party_invite(
+    async fn handle_party_invite(
         &self,
         session: &GameSession,
         target_name: String,
@@ -5974,13 +5975,13 @@ impl GameApplication {
         let inviter_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let inviter = self
             .repository
-            .character_by_id(inviter_id)
+            .character_by_id(inviter_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(inviter_id))?;
 
         let Some(target) = self
             .repository
-            .character_by_name(&target_name)
+            .character_by_name(&target_name).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         else {
             return Ok(vec![
@@ -6046,7 +6047,7 @@ impl GameApplication {
         Ok(vec![])
     }
 
-    fn handle_party_invite_response(
+    async fn handle_party_invite_response(
         &self,
         session: &GameSession,
         result_type: i32,
@@ -6055,12 +6056,12 @@ impl GameApplication {
         let invitee_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let invitee = self
             .repository
-            .character_by_id(invitee_id)
+            .character_by_id(invitee_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(invitee_id))?;
         let Some(inviter) = self
             .repository
-            .character_by_name(&inviter_name)
+            .character_by_name(&inviter_name).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         else {
             return Ok(vec![]);
@@ -6151,7 +6152,7 @@ impl GameApplication {
             }
         };
 
-        let invitee_list_packet = self.build_party_member_list_packet(&party, invitee.id)?;
+        let invitee_list_packet = self.build_party_member_list_packet(&party, invitee.id).await?;
 
         if broadcast.is_online(inviter.id) {
             if created_new {
@@ -6185,7 +6186,7 @@ impl GameApplication {
         Ok(vec![invitee_list_packet])
     }
 
-    fn handle_party_leave(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_party_leave(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let Some(broadcast) = &self.broadcast else {
             return Ok(vec![]);
@@ -6262,7 +6263,7 @@ impl GameApplication {
         Ok(vec![])
     }
 
-    fn handle_party_kick(
+    async fn handle_party_kick(
         &self,
         session: &GameSession,
         target_name: String,
@@ -6270,7 +6271,7 @@ impl GameApplication {
         let requester_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let Some(target) = self
             .repository
-            .character_by_name(&target_name)
+            .character_by_name(&target_name).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         else {
             return Ok(vec![]);
@@ -6334,7 +6335,7 @@ impl GameApplication {
         Ok(vec![])
     }
 
-    fn handle_party_change_master(
+    async fn handle_party_change_master(
         &self,
         session: &GameSession,
         new_leader_slot: i32,
@@ -6373,7 +6374,7 @@ impl GameApplication {
         Ok(vec![])
     }
 
-    fn handle_party_chat(
+    async fn handle_party_chat(
         &self,
         session: &GameSession,
         message: String,
@@ -6381,7 +6382,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -6394,16 +6395,16 @@ impl GameApplication {
         let packet = writer.finalize();
 
         // Broadcast to other party members through the live broadcast sink.
-        let recipients = self.party_other_members(character.id);
-        self.broadcast_party_packet(&recipients, &packet);
+        let recipients = self.party_other_members(character.id).await;
+        self.broadcast_party_packet(&recipients, &packet).await;
 
         // The sender doesn't need to receive their own message back (legacy behaviour).
         Ok(Vec::new())
     }
 
-    fn handle_party_dismiss(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_party_dismiss(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let Some((party_id, slot)) = self.party_context_for_member(character_id) else {
+        let Some((party_id, slot)) = self.party_context_for_member(character_id).await else {
             return Ok(Vec::new());
         };
 
@@ -6422,7 +6423,7 @@ impl GameApplication {
                 member_slot: idx as u8,
             }
             .encode();
-            self.broadcast_party_packet(&[*member_id], &leave);
+            self.broadcast_party_packet(&[*member_id], &leave).await;
         }
 
         // Drop the party from the runtime.
@@ -6435,7 +6436,7 @@ impl GameApplication {
         Ok(Vec::new())
     }
 
-    fn handle_party_change_loot(
+    async fn handle_party_change_loot(
         &self,
         session: &GameSession,
         loot_type: i32,
@@ -6486,7 +6487,7 @@ impl GameApplication {
 
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -6497,7 +6498,7 @@ impl GameApplication {
                 .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
         }
 
-        self.broadcast_party_member_disconnected(character_id);
+        self.broadcast_party_member_disconnected(character_id).await;
 
         let mut runtime = self.party_runtime.write().expect("party runtime poisoned");
         runtime.pending_invites.retain(|_, invite| {
@@ -6524,14 +6525,14 @@ impl GameApplication {
         Ok(())
     }
 
-    fn build_party_member_list_packet(
+    async fn build_party_member_list_packet(
         &self,
         party: &PartyGroup,
         receiver_id: u64,
     ) -> Result<Vec<u8>, GameFlowError> {
         let receiver = self
             .repository
-            .character_by_id(receiver_id)
+            .character_by_id(receiver_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(receiver_id))?;
         let my_slot = party
@@ -6554,7 +6555,7 @@ impl GameApplication {
             }
             let member = self
                 .repository
-                .character_by_id(*member_id)
+                .character_by_id(*member_id).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?
                 .ok_or(GameFlowError::CharacterNotFound(*member_id))?;
             members.push(PartyMemberListEntry {
@@ -6622,7 +6623,7 @@ impl GameApplication {
         visible
     }
 
-    fn party_context_for_member(&self, character_id: u64) -> Option<(PartyGroup, usize)> {
+    async fn party_context_for_member(&self, character_id: u64) -> Option<(PartyGroup, usize)> {
         let runtime = self.party_runtime.read().expect("party runtime poisoned");
         let party_id = runtime.party_by_member.get(&character_id).copied()?;
         let party = runtime.parties.get(&party_id)?.clone();
@@ -6633,8 +6634,8 @@ impl GameApplication {
         Some((party, slot))
     }
 
-    fn party_other_members(&self, character_id: u64) -> Vec<u64> {
-        self.party_context_for_member(character_id)
+    async fn party_other_members(&self, character_id: u64) -> Vec<u64> {
+        self.party_context_for_member(character_id).await
             .map(|(party, _)| {
                 party
                     .members
@@ -6645,7 +6646,7 @@ impl GameApplication {
             .unwrap_or_default()
     }
 
-    fn broadcast_party_packet(&self, recipients: &[u64], packet: &[u8]) {
+    async fn broadcast_party_packet(&self, recipients: &[u64], packet: &[u8]) {
         let Some(broadcast) = &self.broadcast else {
             return;
         };
@@ -6656,8 +6657,8 @@ impl GameApplication {
         }
     }
 
-    fn broadcast_party_member_info(&self, character: &odmo_types::CharacterSummary) {
-        let Some((_, slot)) = self.party_context_for_member(character.id) else {
+    async fn broadcast_party_member_info(&self, character: &odmo_types::CharacterSummary) {
+        let Some((_, slot)) = self.party_context_for_member(character.id).await else {
             return;
         };
         let packet = PartyMemberInfoPacket {
@@ -6675,12 +6676,12 @@ impl GameApplication {
             digimon_level: u16::from(character.partner_level),
         }
         .encode();
-        let recipients = self.party_other_members(character.id);
-        self.broadcast_party_packet(&recipients, &packet);
+        let recipients = self.party_other_members(character.id).await;
+        self.broadcast_party_packet(&recipients, &packet).await;
     }
 
-    fn broadcast_party_member_position(&self, character: &odmo_types::CharacterSummary) {
-        let Some((_, slot)) = self.party_context_for_member(character.id) else {
+    async fn broadcast_party_member_position(&self, character: &odmo_types::CharacterSummary) {
+        let Some((_, slot)) = self.party_context_for_member(character.id).await else {
             return;
         };
         let packet = PartyMemberPositionPacket {
@@ -6691,15 +6692,15 @@ impl GameApplication {
             digimon_y: character.partner_y,
         }
         .encode();
-        let recipients = self.party_other_members(character.id);
-        self.broadcast_party_packet(&recipients, &packet);
+        let recipients = self.party_other_members(character.id).await;
+        self.broadcast_party_packet(&recipients, &packet).await;
     }
 
-    fn broadcast_party_member_map_change(&self, character: &odmo_types::CharacterSummary) {
-        let Some((_, slot)) = self.party_context_for_member(character.id) else {
+    async fn broadcast_party_member_map_change(&self, character: &odmo_types::CharacterSummary) {
+        let Some((_, slot)) = self.party_context_for_member(character.id).await else {
             return;
         };
-        let recipients = self.party_other_members(character.id);
+        let recipients = self.party_other_members(character.id).await;
         let Some(broadcast) = &self.broadcast else {
             return;
         };
@@ -6708,7 +6709,7 @@ impl GameApplication {
             if !broadcast.is_online(member_id) {
                 continue;
             }
-            let viewer = match self.repository.character_by_id(member_id) {
+            let viewer = match self.repository.character_by_id(member_id).await {
                 Ok(Some(viewer)) => viewer,
                 Ok(None) => continue,
                 Err(error) => {
@@ -6719,13 +6720,13 @@ impl GameApplication {
                     continue;
                 }
             };
-            let packet = self.party_member_map_change_packet_for_viewer(&viewer, character, slot);
+            let packet = self.party_member_map_change_packet_for_viewer(&viewer, character, slot).await;
             let _ = broadcast.send_to(member_id, &packet);
         }
     }
 
-    fn broadcast_party_member_digimon_change(&self, character: &odmo_types::CharacterSummary) {
-        let Some((_, slot)) = self.party_context_for_member(character.id) else {
+    async fn broadcast_party_member_digimon_change(&self, character: &odmo_types::CharacterSummary) {
+        let Some((_, slot)) = self.party_context_for_member(character.id).await else {
             return;
         };
         let packet = odmo_protocol::PartyMemberDigimonChangePacket {
@@ -6738,16 +6739,16 @@ impl GameApplication {
             digimon_max_ds: character.partner_ds.clamp(0, u16::MAX as i32) as u16,
         }
         .encode();
-        let recipients = self.party_other_members(character.id);
-        self.broadcast_party_packet(&recipients, &packet);
+        let recipients = self.party_other_members(character.id).await;
+        self.broadcast_party_packet(&recipients, &packet).await;
     }
 
-    fn broadcast_party_member_buff_change(
+    async fn broadcast_party_member_buff_change(
         &self,
         character: &odmo_types::CharacterSummary,
         active_buffs: &[odmo_types::ActiveBuffSnapshot],
     ) {
-        let Some((_, slot)) = self.party_context_for_member(character.id) else {
+        let Some((_, slot)) = self.party_context_for_member(character.id).await else {
             return;
         };
         let packet = PartyMemberBuffChangePacket {
@@ -6761,23 +6762,23 @@ impl GameApplication {
                 .collect(),
         }
         .encode();
-        let recipients = self.party_other_members(character.id);
-        self.broadcast_party_packet(&recipients, &packet);
+        let recipients = self.party_other_members(character.id).await;
+        self.broadcast_party_packet(&recipients, &packet).await;
     }
 
-    fn broadcast_party_member_disconnected(&self, character_id: u64) {
-        let Some((_, slot)) = self.party_context_for_member(character_id) else {
+    async fn broadcast_party_member_disconnected(&self, character_id: u64) {
+        let Some((_, slot)) = self.party_context_for_member(character_id).await else {
             return;
         };
         let packet = PartyMemberDisconnectedPacket {
             member_slot: slot as i32,
         }
         .encode();
-        let recipients = self.party_other_members(character_id);
-        self.broadcast_party_packet(&recipients, &packet);
+        let recipients = self.party_other_members(character_id).await;
+        self.broadcast_party_packet(&recipients, &packet).await;
     }
 
-    fn party_member_map_change_packet_for_viewer(
+    async fn party_member_map_change_packet_for_viewer(
         &self,
         viewer: &odmo_types::CharacterSummary,
         member: &odmo_types::CharacterSummary,
@@ -6798,7 +6799,7 @@ impl GameApplication {
     /// always a mob (PvP and event paths are not yet ported). The HP transition is calculated
     /// server-side and the resulting hit/miss/kill packet is broadcast to every player who
     /// shares visibility with the attacker.
-    fn handle_set_target(
+    async fn handle_set_target(
         &self,
         session: &GameSession,
         target_handler: u32,
@@ -6806,11 +6807,11 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        if let Some(mob) = self.resolve_target_mob(session, &character, target_handler) {
+        if let Some(mob) = self.resolve_target_mob(session, &character, target_handler).await {
             return Ok(vec![
                 GameTargetInfoPacket {
                     target_handler,
@@ -6852,7 +6853,7 @@ impl GameApplication {
         Ok(Vec::new())
     }
 
-    fn resolve_target_mob(
+    async fn resolve_target_mob(
         &self,
         session: &GameSession,
         character: &odmo_types::CharacterSummary,
@@ -6875,7 +6876,7 @@ impl GameApplication {
         Some(viewed)
     }
 
-    fn handle_partner_combat(
+    async fn handle_partner_combat(
         &self,
         session: &mut GameSession,
         character: &odmo_types::CharacterSummary,
@@ -6884,7 +6885,7 @@ impl GameApplication {
         memory_skill_code: Option<u32>,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let attacker_handler = character.partner_handler;
-        let Some(mob) = self.resolve_target_mob(session, character, target_handler) else {
+        let Some(mob) = self.resolve_target_mob(session, character, target_handler).await else {
             // Target left visibility window or never existed; respond with miss/skill error
             // to keep the client consistent without crashing the runtime.
             if let Some(slot) = skill_slot {
@@ -7089,7 +7090,7 @@ impl GameApplication {
                     new_tamer_exp,
                     new_partner_level,
                     new_partner_exp,
-                )
+                ).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
             session_packets.push(
@@ -7197,7 +7198,7 @@ impl GameApplication {
 
     // ----- Tamer state slice ---------------------------------------------------------
 
-    fn handle_set_title(
+    async fn handle_set_title(
         &self,
         session: &GameSession,
         title_id: i16,
@@ -7205,14 +7206,14 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         // Persist the new title id. Negative values are treated as 0 (no title).
         let new_title = title_id.max(0) as u16;
         self.repository
-            .update_current_title(character_id, new_title)
+            .update_current_title(character_id, new_title).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let packet = UpdateCurrentTitlePacket {
@@ -7234,7 +7235,7 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_change_tamer_model(
+    async fn handle_change_tamer_model(
         &self,
         session: &GameSession,
         model_id: i32,
@@ -7243,7 +7244,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7254,7 +7255,7 @@ impl GameApplication {
         }
 
         self.repository
-            .update_tamer_model(character_id, model_id)
+            .update_tamer_model(character_id, model_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let packet = ChangeTamerModelPacket {
@@ -7275,7 +7276,7 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_tamer_name_change(
+    async fn handle_tamer_name_change(
         &self,
         session: &GameSession,
         new_name: String,
@@ -7283,7 +7284,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7296,7 +7297,7 @@ impl GameApplication {
         // Reject duplicates.
         let conflict = self
             .repository
-            .character_by_name(trimmed)
+            .character_by_name(trimmed).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         if let Some(other) = conflict
             && other.id != character.id
@@ -7307,7 +7308,7 @@ impl GameApplication {
         let previous_name = character.name.clone();
         let new_name_string = trimmed.to_string();
         self.repository
-            .update_tamer_name(character_id, &new_name_string)
+            .update_tamer_name(character_id, &new_name_string).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let packet = TamerChangeNamePacket::Applied {
@@ -7335,7 +7336,7 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_region_unlock(
+    async fn handle_region_unlock(
         &self,
         session: &GameSession,
         region_idx: i16,
@@ -7343,7 +7344,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7357,7 +7358,7 @@ impl GameApplication {
                 character.map_id,
                 region_idx as u8,
                 true,
-            )
+            ).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(Vec::new())
@@ -7365,7 +7366,7 @@ impl GameApplication {
 
     // ----- Quest & NPC shop slices ---------------------------------------------------
 
-    fn handle_npc_purchase(
+    async fn handle_npc_purchase(
         &self,
         session: &GameSession,
         npc_id: i32,
@@ -7376,7 +7377,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7432,7 +7433,7 @@ impl GameApplication {
             current_bits - total_cost
         };
         character.inventory = next_inventory;
-        sync_bits_and_inventory(&*self.repository, &mut character, new_bits)?;
+        sync_bits_and_inventory(&*self.repository, &mut character, new_bits).await?;
 
         let rows = placed_slots
             .into_iter()
@@ -7456,7 +7457,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_npc_sell(
+    async fn handle_npc_sell(
         &self,
         session: &GameSession,
         npc_id: i32,
@@ -7466,7 +7467,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7502,9 +7503,9 @@ impl GameApplication {
 
         let new_bits = effective_inventory_bits(&character).saturating_add(earned);
         character.npc_repurchase_log = repurchase_log.clone();
-        sync_bits_and_inventory(&*self.repository, &mut character, new_bits)?;
+        sync_bits_and_inventory(&*self.repository, &mut character, new_bits).await?;
         self.repository
-            .update_npc_repurchase_log(character_id, repurchase_log)
+            .update_npc_repurchase_log(character_id, repurchase_log).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -7520,7 +7521,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_npc_multi_sell(
+    async fn handle_npc_multi_sell(
         &self,
         session: &GameSession,
         npc_id: i32,
@@ -7529,7 +7530,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7576,9 +7577,9 @@ impl GameApplication {
         let new_bits = effective_inventory_bits(&character).saturating_add(total_earned);
         character.inventory = next_inventory;
         character.npc_repurchase_log = next_log.clone();
-        sync_bits_and_inventory(&*self.repository, &mut character, new_bits)?;
+        sync_bits_and_inventory(&*self.repository, &mut character, new_bits).await?;
         self.repository
-            .update_npc_repurchase_log(character_id, next_log)
+            .update_npc_repurchase_log(character_id, next_log).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -7592,7 +7593,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_load_npc_repurchase_list(
+    async fn handle_load_npc_repurchase_list(
         &self,
         session: &GameSession,
         _npc_id: i32,
@@ -7600,7 +7601,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7612,7 +7613,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_repurchase_item(
+    async fn handle_repurchase_item(
         &self,
         session: &GameSession,
         npc_id: i32,
@@ -7621,7 +7622,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7666,9 +7667,9 @@ impl GameApplication {
         character.npc_repurchase_log.remove(idx);
         let repurchase_log = character.npc_repurchase_log.clone();
         let new_bits = current_bits - cost;
-        sync_bits_and_inventory(&*self.repository, &mut character, new_bits)?;
+        sync_bits_and_inventory(&*self.repository, &mut character, new_bits).await?;
         self.repository
-            .update_npc_repurchase_log(character_id, repurchase_log)
+            .update_npc_repurchase_log(character_id, repurchase_log).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -7680,7 +7681,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_item_craft(
+    async fn handle_item_craft(
         &self,
         session: &GameSession,
         _npc_id: u32,
@@ -7690,7 +7691,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7765,7 +7766,7 @@ impl GameApplication {
         let new_bits = current_bits - total_cost;
         let wire_money = if total_cost > 0 { new_bits } else { -1 };
         character.inventory = next_inventory;
-        sync_bits_and_inventory(&*self.repository, &mut character, new_bits)?;
+        sync_bits_and_inventory(&*self.repository, &mut character, new_bits).await?;
 
         Ok(vec![
             ItemCraftResponsePacket {
@@ -7781,7 +7782,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_quest_accept(
+    async fn handle_quest_accept(
         &self,
         session: &GameSession,
         quest_id: i16,
@@ -7789,7 +7790,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7816,7 +7817,7 @@ impl GameApplication {
             }
             character.inventory = next_inventory.clone();
             self.repository
-                .update_inventory(character_id, next_inventory)
+                .update_inventory(character_id, next_inventory).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -7826,13 +7827,13 @@ impl GameApplication {
         });
 
         self.repository
-            .update_quest_progress(character_id, progress)
+            .update_quest_progress(character_id, progress).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(Vec::new())
     }
 
-    fn handle_quest_deliver(
+    async fn handle_quest_deliver(
         &self,
         session: &GameSession,
         quest_id: i16,
@@ -7840,7 +7841,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7881,9 +7882,9 @@ impl GameApplication {
 
         let new_bits = effective_inventory_bits(&character).saturating_add(reward_bits);
         character.inventory = next_inventory;
-        sync_bits_and_inventory(&*self.repository, &mut character, new_bits)?;
+        sync_bits_and_inventory(&*self.repository, &mut character, new_bits).await?;
         self.repository
-            .update_quest_progress(character_id, progress)
+            .update_quest_progress(character_id, progress).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -7891,7 +7892,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_quest_give_up(
+    async fn handle_quest_give_up(
         &self,
         session: &GameSession,
         quest_id: i16,
@@ -7899,7 +7900,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7907,13 +7908,13 @@ impl GameApplication {
         progress.in_progress.retain(|q| q.quest_id != quest_id);
 
         self.repository
-            .update_quest_progress(character_id, progress)
+            .update_quest_progress(character_id, progress).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(Vec::new())
     }
 
-    fn handle_quest_update(
+    async fn handle_quest_update(
         &self,
         session: &GameSession,
         quest_id: i16,
@@ -7923,7 +7924,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7946,7 +7947,7 @@ impl GameApplication {
         let current = quest.goals[cond_idx].clamp(0, u8::MAX as i16) as u8;
 
         self.repository
-            .update_quest_progress(character_id, progress)
+            .update_quest_progress(character_id, progress).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -7959,7 +7960,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_quest_achievement(
+    async fn handle_quest_achievement(
         &self,
         session: &GameSession,
         quest_id: u32,
@@ -7967,7 +7968,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -7975,7 +7976,7 @@ impl GameApplication {
             let mut progress = character.quest_progress;
             set_quest_completed(&mut progress, qid);
             self.repository
-                .update_quest_progress(character_id, progress)
+                .update_quest_progress(character_id, progress).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -7984,7 +7985,7 @@ impl GameApplication {
 
     // ----- Combat status helpers ----------------------------------------------------
 
-    fn handle_die_confirm(
+    async fn handle_die_confirm(
         &self,
         session: &GameSession,
         _masked_token: u32,
@@ -7995,7 +7996,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8012,13 +8013,13 @@ impl GameApplication {
                 restored_hp,
                 restored_ds,
                 character.current_xgauge,
-            )
+            ).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let restored_partner_hp = (character.partner_hp / 2).max(1);
         let restored_partner_ds = character.partner_ds.max(1);
         self.repository
-            .update_partner_resources(character_id, restored_partner_hp, restored_partner_ds)
+            .update_partner_resources(character_id, restored_partner_hp, restored_partner_ds).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         if defeated {
@@ -8028,7 +8029,7 @@ impl GameApplication {
                     odmo_types::DEFAULT_START_X,
                     odmo_types::DEFAULT_START_Y,
                     0.0,
-                )
+                ).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
             self.repository
                 .update_partner_position(
@@ -8036,13 +8037,13 @@ impl GameApplication {
                     odmo_types::DEFAULT_START_X,
                     odmo_types::DEFAULT_START_Y,
                     0.0,
-                )
+                ).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
         let updated = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         let status = UpdateStatusPacket { character: updated }.encode();
@@ -8057,7 +8058,7 @@ impl GameApplication {
         Ok(vec![status])
     }
 
-    fn handle_remove_buff(
+    async fn handle_remove_buff(
         &self,
         session: &GameSession,
         buff_id: i32,
@@ -8065,7 +8066,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8079,7 +8080,7 @@ impl GameApplication {
         }
 
         self.repository
-            .update_active_buffs(character_id, buffs)
+            .update_active_buffs(character_id, buffs).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let packet = odmo_protocol::BuffClearPacket {
@@ -8100,7 +8101,7 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_damage_skin_change(
+    async fn handle_damage_skin_change(
         &self,
         session: &GameSession,
         skin_id: i32,
@@ -8111,7 +8112,7 @@ impl GameApplication {
             return Ok(Vec::new());
         }
         self.repository
-            .update_damage_skin(character_id, skin_id)
+            .update_damage_skin(character_id, skin_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         if skin_id > 0 {
             self.repository
@@ -8121,7 +8122,7 @@ impl GameApplication {
         Ok(vec![odmo_protocol::ChangeSkinResultPacket { result: 0 }.encode()])
     }
 
-    fn handle_digimon_overclock(
+    async fn handle_digimon_overclock(
         &self,
         session: &GameSession,
         slot: u8,
@@ -8131,7 +8132,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         Ok(vec![odmo_protocol::DigimonOverclockResultPacket {
@@ -8148,7 +8149,7 @@ impl GameApplication {
 
     // ----- Items extended slice ------------------------------------------------------
 
-    fn handle_inventory_sort(
+    async fn handle_inventory_sort(
         &self,
         session: &GameSession,
         sort_type: u8,
@@ -8156,7 +8157,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8164,14 +8165,14 @@ impl GameApplication {
             1 | 2 => {
                 sort_snapshot_with_locks(&mut character.warehouse, WAREHOUSE_MAX_SLOTS);
                 self.repository
-                    .update_warehouse(character_id, character.warehouse.clone())
+                    .update_warehouse(character_id, character.warehouse.clone()).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 (character.warehouse, InventoryType::Warehouse)
             }
             3 => {
                 sort_snapshot_with_locks(&mut character.extra_inventory, usize::MAX);
                 self.repository
-                    .update_extra_inventory(character_id, character.extra_inventory.clone())
+                    .update_extra_inventory(character_id, character.extra_inventory.clone()).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 (character.extra_inventory, InventoryType::ExtraInventory)
             }
@@ -8179,7 +8180,7 @@ impl GameApplication {
                 Some(aw) => {
                     sort_snapshot_with_locks(aw, ACCOUNT_WAREHOUSE_MAX_SLOTS);
                     self.repository
-                        .update_account_warehouse(character_id, aw.clone())
+                        .update_account_warehouse(character_id, aw.clone()).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     (aw.clone(), InventoryType::AccountWarehouse)
                 }
@@ -8190,7 +8191,7 @@ impl GameApplication {
             _ => {
                 sort_snapshot_with_locks(&mut character.inventory, INVENTORY_MAX_SLOTS);
                 self.repository
-                    .update_inventory(character_id, character.inventory.clone())
+                    .update_inventory(character_id, character.inventory.clone()).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 (character.inventory, InventoryType::Inventory)
             }
@@ -8205,7 +8206,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_item_identify(
+    async fn handle_item_identify(
         &self,
         session: &GameSession,
         item_slot: i16,
@@ -8213,7 +8214,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8238,7 +8239,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_item_reroll(
+    async fn handle_item_reroll(
         &self,
         session: &GameSession,
         item_slot: i16,
@@ -8246,7 +8247,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8276,7 +8277,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_item_socket_in(
+    async fn handle_item_socket_in(
         &self,
         session: &GameSession,
         item_slot: i16,
@@ -8286,7 +8287,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8299,7 +8300,7 @@ impl GameApplication {
         let cost = 100i64;
         let new_bits = (character.inventory_bits - cost).max(0);
         self.repository
-            .update_inventory_bits(character_id, new_bits)
+            .update_inventory_bits(character_id, new_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -8310,7 +8311,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_item_socket_out(
+    async fn handle_item_socket_out(
         &self,
         session: &GameSession,
         item_slot: i16,
@@ -8319,7 +8320,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8331,7 +8332,7 @@ impl GameApplication {
         let cost = 100i64;
         let new_bits = (character.inventory_bits - cost).max(0);
         self.repository
-            .update_inventory_bits(character_id, new_bits)
+            .update_inventory_bits(character_id, new_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -8342,7 +8343,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_item_socket_identify(
+    async fn handle_item_socket_identify(
         &self,
         session: &GameSession,
         item_slot: i16,
@@ -8350,7 +8351,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8362,7 +8363,7 @@ impl GameApplication {
         let cost = 100i64;
         let new_bits = (character.inventory_bits - cost).max(0);
         self.repository
-            .update_inventory_bits(character_id, new_bits)
+            .update_inventory_bits(character_id, new_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -8374,7 +8375,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_item_return(
+    async fn handle_item_return(
         &self,
         session: &GameSession,
         item_slot: i16,
@@ -8383,7 +8384,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8410,7 +8411,7 @@ impl GameApplication {
         };
 
         let new_bits = effective_inventory_bits(&character).saturating_add(refund);
-        sync_bits_and_inventory(&*self.repository, &mut character, new_bits)?;
+        sync_bits_and_inventory(&*self.repository, &mut character, new_bits).await?;
 
         Ok(vec![
             ItemReturnPacket {
@@ -8421,14 +8422,14 @@ impl GameApplication {
         ])
     }
 
-    fn handle_load_gift_storage(
+    async fn handle_load_gift_storage(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8441,7 +8442,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_gift_storage_retrieve(
+    async fn handle_gift_storage_retrieve(
         &self,
         session: &GameSession,
         item_slot: i16,
@@ -8449,7 +8450,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8470,23 +8471,23 @@ impl GameApplication {
         inventory.items[target_slot] = claimed;
 
         self.repository
-            .update_inventory(character_id, inventory)
+            .update_inventory(character_id, inventory).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_gift_storage(character_id, gifts)
+            .update_gift_storage(character_id, gifts).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![GiftStorageRetrievePacket { result: 1 }.encode()])
     }
 
-    fn handle_load_reward_storage(
+    async fn handle_load_reward_storage(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8506,7 +8507,7 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_recompense_gain(
+    async fn handle_recompense_gain(
         &self,
         session: &GameSession,
         reward_id: i32,
@@ -8514,7 +8515,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8537,16 +8538,16 @@ impl GameApplication {
         inventory.items[target_slot] = claimed;
 
         self.repository
-            .update_inventory(character_id, inventory)
+            .update_inventory(character_id, inventory).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_reward_storage(character_id, rewards)
+            .update_reward_storage(character_id, rewards).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![RecompenseGainPacket { result: 1 }.encode()])
     }
 
-    fn handle_tamer_shop_buy(
+    async fn handle_tamer_shop_buy(
         &self,
         session: &GameSession,
         item_id: i32,
@@ -8555,7 +8556,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8567,7 +8568,7 @@ impl GameApplication {
         let mut bought_listing: Option<odmo_types::ConsignedShopListing> = None;
         let owners = self
             .repository
-            .search_characters_by_name("", 1024)
+            .search_characters_by_name("", 1024).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let mut owner_id = 0u64;
         for owner in &owners {
@@ -8612,7 +8613,7 @@ impl GameApplication {
         };
         let Some(seller) = self
             .repository
-            .character_by_id(owner_id)
+            .character_by_id(owner_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         else {
             let mut writer = odmo_protocol::writer::PacketWriter::new(
@@ -8636,10 +8637,10 @@ impl GameApplication {
         inventory.items[target_slot] = odmo_types::ItemRecord::new(item_id, amount as i32);
 
         self.repository
-            .update_inventory(character_id, inventory)
+            .update_inventory(character_id, inventory).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_inventory_bits(character_id, new_bits)
+            .update_inventory_bits(character_id, new_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         // Deduct from the seller's listing and credit them.
@@ -8649,10 +8650,10 @@ impl GameApplication {
         }
         listings.retain(|l| l.amount > 0);
         self.repository
-            .update_tamer_shop(owner_id, listings)
+            .update_tamer_shop(owner_id, listings).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_inventory_bits(owner_id, seller.inventory_bits + total_cost)
+            .update_inventory_bits(owner_id, seller.inventory_bits + total_cost).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer =
@@ -8663,7 +8664,7 @@ impl GameApplication {
 
     // ----- Hatch slice ----------------------------------------------------------------
 
-    fn handle_hatch_insert_egg(
+    async fn handle_hatch_insert_egg(
         &self,
         session: &GameSession,
         inven_slot: u32,
@@ -8671,7 +8672,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8708,10 +8709,10 @@ impl GameApplication {
         hatch.backup_active = false;
 
         self.repository
-            .update_inventory(character_id, inventory.clone())
+            .update_inventory(character_id, inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_hatch_state(character_id, hatch)
+            .update_hatch_state(character_id, hatch).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -8723,7 +8724,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_hatch_increase(
+    async fn handle_hatch_increase(
         &self,
         session: &GameSession,
         data_level: i8,
@@ -8731,7 +8732,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8748,7 +8749,7 @@ impl GameApplication {
         hatch.increase_level = (hatch.increase_level + data_level.max(1)).min(5);
 
         self.repository
-            .update_hatch_state(character_id, hatch.clone())
+            .update_hatch_state(character_id, hatch.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer =
@@ -8758,7 +8759,7 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_hatch_finish(
+    async fn handle_hatch_finish(
         &self,
         session: &GameSession,
         name: String,
@@ -8766,7 +8767,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8855,10 +8856,10 @@ impl GameApplication {
         hatch.backup_active = false;
 
         self.repository
-            .update_hatch_state(character_id, hatch)
+            .update_hatch_state(character_id, hatch).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_partner_roster(character_id, character.partner_current_slot, partner_slots)
+            .update_partner_roster(character_id, character.partner_current_slot, partner_slots).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let wire_slot =
@@ -8910,14 +8911,14 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_hatch_remove_egg(
+    async fn handle_hatch_remove_egg(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -8927,50 +8928,50 @@ impl GameApplication {
         hatch.increase_level = 0;
         hatch.backup_active = false;
         self.repository
-            .update_hatch_state(character_id, hatch)
+            .update_hatch_state(character_id, hatch).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         Ok(Vec::new())
     }
 
-    fn handle_hatch_backup_insert(
+    async fn handle_hatch_backup_insert(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let mut hatch = character.hatch_state.clone();
         hatch.backup_active = true;
         self.repository
-            .update_hatch_state(character_id, hatch)
+            .update_hatch_state(character_id, hatch).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         Ok(Vec::new())
     }
 
-    fn handle_hatch_backup_cancel(
+    async fn handle_hatch_backup_cancel(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let mut hatch = character.hatch_state.clone();
         hatch.backup_active = false;
         self.repository
-            .update_hatch_state(character_id, hatch)
+            .update_hatch_state(character_id, hatch).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         Ok(Vec::new())
     }
 
-    fn handle_incubator_close(
+    async fn handle_incubator_close(
         &self,
         _session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
@@ -8980,7 +8981,7 @@ impl GameApplication {
 
     // ----- Digimon archive slice -----------------------------------------------------
 
-    fn handle_digimon_archive_move(
+    async fn handle_digimon_archive_move(
         &self,
         session: &GameSession,
         slot1: i32,
@@ -8989,7 +8990,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9053,10 +9054,10 @@ impl GameApplication {
         };
 
         self.repository
-            .update_digimon_archive(character_id, archive)
+            .update_digimon_archive(character_id, archive).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_partner_roster(character_id, character.partner_current_slot, roster)
+            .update_partner_roster(character_id, character.partner_current_slot, roster).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer = odmo_protocol::writer::PacketWriter::new(
@@ -9068,14 +9069,14 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_digimon_archive_list(
+    async fn handle_digimon_archive_list(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9088,7 +9089,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_digimon_archive_swap(
+    async fn handle_digimon_archive_swap(
         &self,
         session: &GameSession,
         src_arr: u8,
@@ -9097,7 +9098,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9119,7 +9120,7 @@ impl GameApplication {
         }
 
         self.repository
-            .update_digimon_archive(character_id, archive)
+            .update_digimon_archive(character_id, archive).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer = odmo_protocol::writer::PacketWriter::new(
@@ -9132,7 +9133,7 @@ impl GameApplication {
 
     // ----- Ride mode + partner rename ------------------------------------------------
 
-    fn handle_partner_evolution(
+    async fn handle_partner_evolution(
         &self,
         session: &GameSession,
         digimon_handler: u32,
@@ -9141,7 +9142,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9287,12 +9288,12 @@ impl GameApplication {
                     character.current_hp,
                     character.current_ds,
                     character.current_xgauge,
-                )
+                ).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
         if digivice_dirty {
             self.repository
-                .update_digivice(character_id, character.digivice.clone())
+                .update_digivice(character_id, character.digivice.clone()).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
         self.repository
@@ -9300,7 +9301,7 @@ impl GameApplication {
                 character_id,
                 character.partner_current_slot,
                 character.partner_slots.clone(),
-            )
+            ).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let hp_rate = if character.partner_hp <= 0 {
@@ -9329,11 +9330,11 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_ride_mode_start(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_ride_mode_start(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9353,7 +9354,7 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_open_ride_mode(
+    async fn handle_open_ride_mode(
         &self,
         session: &GameSession,
         evo_unit_idx: u32,
@@ -9362,7 +9363,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9401,14 +9402,14 @@ impl GameApplication {
 
         character.partner_slots[active_slot_index].evolutions[evo_index].unlocked |= 0x08;
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
             .update_partner_roster(
                 character_id,
                 character.partner_current_slot,
                 character.partner_slots.clone(),
-            )
+            ).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer =
@@ -9426,7 +9427,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_evolution_unlock(
+    async fn handle_evolution_unlock(
         &self,
         session: &GameSession,
         evolution_index: i32,
@@ -9444,7 +9445,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9560,14 +9561,14 @@ impl GameApplication {
 
         character.partner_slots[active_slot_index].evolutions[evo_index].unlocked |= 0x01;
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
             .update_partner_roster(
                 character_id,
                 character.partner_current_slot,
                 character.partner_slots.clone(),
-            )
+            ).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer =
@@ -9588,11 +9589,11 @@ impl GameApplication {
         ])
     }
 
-    fn handle_ride_mode_stop(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_ride_mode_stop(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9612,7 +9613,7 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_digimon_change_name(
+    async fn handle_digimon_change_name(
         &self,
         session: &GameSession,
         new_name: String,
@@ -9624,7 +9625,7 @@ impl GameApplication {
         }
 
         self.repository
-            .update_partner_name(character_id, &trimmed)
+            .update_partner_name(character_id, &trimmed).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(Vec::new())
@@ -9632,7 +9633,7 @@ impl GameApplication {
 
     // ----- Trade slice -----------------------------------------------------------------
 
-    fn handle_trade_request(
+    async fn handle_trade_request(
         &self,
         session: &GameSession,
         target_handler: u32,
@@ -9640,7 +9641,7 @@ impl GameApplication {
         let inviter_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let inviter = self
             .repository
-            .character_by_id(inviter_id)
+            .character_by_id(inviter_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(inviter_id))?;
 
@@ -9685,7 +9686,7 @@ impl GameApplication {
         Ok(vec![outbound])
     }
 
-    fn handle_trade_accept(
+    async fn handle_trade_accept(
         &self,
         session: &GameSession,
         accepter_handler: u32,
@@ -9693,7 +9694,7 @@ impl GameApplication {
         let target_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let target = self
             .repository
-            .character_by_id(target_id)
+            .character_by_id(target_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(target_id))?;
 
@@ -9713,7 +9714,7 @@ impl GameApplication {
 
         let inviter = self
             .repository
-            .character_by_id(inviter_id)
+            .character_by_id(inviter_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(inviter_id))?;
 
@@ -9765,7 +9766,7 @@ impl GameApplication {
         Ok(vec![to_target])
     }
 
-    fn handle_trade_cancel(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_trade_cancel(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let trade_session_id = {
             let runtime = self.trade_runtime.read().expect("trade runtime poisoned");
@@ -9822,7 +9823,7 @@ impl GameApplication {
         Some(op(trade_session, is_side_a))
     }
 
-    fn handle_trade_add_item(
+    async fn handle_trade_add_item(
         &self,
         session: &GameSession,
         inven_pos: u16,
@@ -9831,7 +9832,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9870,7 +9871,7 @@ impl GameApplication {
 
         let other_character = self
             .repository
-            .character_by_id(target_id)
+            .character_by_id(target_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(target_id))?;
 
@@ -9897,7 +9898,7 @@ impl GameApplication {
         Ok(vec![mine_packet])
     }
 
-    fn handle_trade_remove_item(
+    async fn handle_trade_remove_item(
         &self,
         session: &GameSession,
         trade_slot: i8,
@@ -9905,7 +9906,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9935,7 +9936,7 @@ impl GameApplication {
 
         let other_character = self
             .repository
-            .character_by_id(target_id)
+            .character_by_id(target_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(target_id))?;
 
@@ -9955,7 +9956,7 @@ impl GameApplication {
         Ok(vec![mine])
     }
 
-    fn handle_trade_add_money(
+    async fn handle_trade_add_money(
         &self,
         session: &GameSession,
         amount: i64,
@@ -9963,7 +9964,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -9988,7 +9989,7 @@ impl GameApplication {
 
         let other_character = self
             .repository
-            .character_by_id(target_id)
+            .character_by_id(target_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(target_id))?;
 
@@ -10009,11 +10010,11 @@ impl GameApplication {
         Ok(vec![mine])
     }
 
-    fn handle_trade_confirm(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_trade_confirm(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10068,7 +10069,7 @@ impl GameApplication {
             }
 
             // Apply the trade atomically and fail explicitly on storage error.
-            self.commit_trade(character_id)
+            self.commit_trade(character_id).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
             return Ok(vec![mine, final_mine]);
@@ -10077,11 +10078,11 @@ impl GameApplication {
         Ok(vec![mine])
     }
 
-    fn handle_trade_lock(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_trade_lock(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10115,11 +10116,11 @@ impl GameApplication {
         ])
     }
 
-    fn handle_trade_unlock(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_trade_unlock(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10156,7 +10157,7 @@ impl GameApplication {
 
     /// Commit a confirmed trade: move items + bits between both sides atomically.
     /// Returns silently on any persistence error after rolling back the in-memory state.
-    fn commit_trade(&self, requesting_character_id: u64) -> anyhow::Result<()> {
+    async fn commit_trade(&self, requesting_character_id: u64) -> anyhow::Result<()> {
         let trade_session = {
             let mut runtime = self.trade_runtime.write().expect("trade runtime poisoned");
             let Some(&id) = runtime.session_by_character.get(&requesting_character_id) else {
@@ -10176,11 +10177,11 @@ impl GameApplication {
 
         let mut a = self
             .repository
-            .character_by_id(trade_session.side_a.character_id)?
+            .character_by_id(trade_session.side_a.character_id).await?
             .ok_or_else(|| anyhow::anyhow!("trade side a not found"))?;
         let mut b = self
             .repository
-            .character_by_id(trade_session.side_b.character_id)?
+            .character_by_id(trade_session.side_b.character_id).await?
             .ok_or_else(|| anyhow::anyhow!("trade side b not found"))?;
 
         // Validate that both sides have enough bits and the inventory slots are valid.
@@ -10251,17 +10252,17 @@ impl GameApplication {
 
         let inventory_a = a.inventory.clone();
         let inventory_b = b.inventory.clone();
-        self.repository.update_inventory(a.id, inventory_a)?;
-        self.repository.update_inventory(b.id, inventory_b)?;
-        self.repository.update_inventory_bits(a.id, new_a_bits)?;
-        self.repository.update_inventory_bits(b.id, new_b_bits)?;
+        self.repository.update_inventory(a.id, inventory_a).await?;
+        self.repository.update_inventory(b.id, inventory_b).await?;
+        self.repository.update_inventory_bits(a.id, new_a_bits).await?;
+        self.repository.update_inventory_bits(b.id, new_b_bits).await?;
 
         Ok(())
     }
 
     // ----- Seal slice -----------------------------------------------------------------
 
-    fn handle_seal_open(
+    async fn handle_seal_open(
         &self,
         session: &GameSession,
         seal_idx: i16,
@@ -10269,7 +10270,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10298,7 +10299,7 @@ impl GameApplication {
         }
 
         self.repository
-            .update_seal_list(character_id, seal_list)
+            .update_seal_list(character_id, seal_list).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -10310,7 +10311,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_seal_close(
+    async fn handle_seal_close(
         &self,
         session: &GameSession,
         seal_idx: i16,
@@ -10318,21 +10319,21 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let mut seal_list = character.seal_list.clone();
         seal_list.seals.retain(|s| s.seal_id != seal_idx as i32);
         self.repository
-            .update_seal_list(character_id, seal_list)
+            .update_seal_list(character_id, seal_list).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         // Same as 3971: the client never reads 3972 back.
         Ok(Vec::new())
     }
 
-    fn handle_seal_set_leader(
+    async fn handle_seal_set_leader(
         &self,
         session: &GameSession,
         card_code: u16,
@@ -10340,14 +10341,14 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let mut seal_list = character.seal_list.clone();
         seal_list.seal_leader_id = card_code as i16;
         self.repository
-            .update_seal_list(character_id, seal_list)
+            .update_seal_list(character_id, seal_list).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer =
@@ -10357,14 +10358,14 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_seal_remove_leader(
+    async fn handle_seal_remove_leader(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10372,7 +10373,7 @@ impl GameApplication {
         let mut seal_list = character.seal_list.clone();
         seal_list.seal_leader_id = 0;
         self.repository
-            .update_seal_list(character_id, seal_list)
+            .update_seal_list(character_id, seal_list).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer = odmo_protocol::writer::PacketWriter::new(
@@ -10383,7 +10384,7 @@ impl GameApplication {
         Ok(vec![writer.finalize()])
     }
 
-    fn handle_seal_set_favorite(
+    async fn handle_seal_set_favorite(
         &self,
         session: &GameSession,
         card_code: u16,
@@ -10392,7 +10393,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10405,7 +10406,7 @@ impl GameApplication {
             seal.favorite = bookmark != 0;
         }
         self.repository
-            .update_seal_list(character_id, seal_list)
+            .update_seal_list(character_id, seal_list).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer = odmo_protocol::writer::PacketWriter::new(
@@ -10418,14 +10419,14 @@ impl GameApplication {
 
     // ----- Encyclopedia slice ----------------------------------------------------------
 
-    fn handle_encyclopedia_load(
+    async fn handle_encyclopedia_load(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10437,7 +10438,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_encyclopedia_get_reward(
+    async fn handle_encyclopedia_get_reward(
         &self,
         session: &GameSession,
         digimon_id: u32,
@@ -10445,7 +10446,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10475,10 +10476,10 @@ impl GameApplication {
             inventory.items.push(ItemRecord::new(97_206, 10));
         }
         self.repository
-            .update_inventory(character_id, inventory)
+            .update_inventory(character_id, inventory).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_encyclopedia(character_id, encyclopedia)
+            .update_encyclopedia(character_id, encyclopedia).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -10490,7 +10491,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_encyclopedia_deck_buff(
+    async fn handle_encyclopedia_deck_buff(
         &self,
         session: &GameSession,
         deck_idx: u16,
@@ -10498,7 +10499,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10512,7 +10513,7 @@ impl GameApplication {
             deck_idx as i32
         };
         self.repository
-            .update_deck_buff(character_id, new_buff)
+            .update_deck_buff(character_id, new_buff).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         // The reply carries {u2 option_index; u4 value} and the client resolves it
@@ -10527,7 +10528,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_other_tamer_detail_info(
+    async fn handle_other_tamer_detail_info(
         &self,
         session: &GameSession,
         target_handler: u32,
@@ -10542,7 +10543,7 @@ impl GameApplication {
             None => match session.character_id {
                 Some(character_id) => self
                     .repository
-                    .character_by_id(character_id)
+                    .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .filter(|character| matches_tamer_target_handler(character, target_handler)),
                 None => None,
@@ -10611,7 +10612,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_arena_request_rank(
+    async fn handle_arena_request_rank(
         &self,
         _session: &GameSession,
         ranking_type: u8,
@@ -10637,7 +10638,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_arena_request_old_rank(
+    async fn handle_arena_request_old_rank(
         &self,
         _session: &GameSession,
         ranking_type: u8,
@@ -10653,7 +10654,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_arena_request_fame(
+    async fn handle_arena_request_fame(
         &self,
         _session: &GameSession,
         season: u16,
@@ -10670,14 +10671,14 @@ impl GameApplication {
         ])
     }
 
-    fn handle_arena_request_fame_list(
+    async fn handle_arena_request_fame_list(
         &self,
         _session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         Ok(vec![ArenaFameSeasonListPacket::default().encode()])
     }
 
-    fn handle_dungeon_next_stage(
+    async fn handle_dungeon_next_stage(
         &self,
         _session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
@@ -10691,7 +10692,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_extra_inventory_move(
+    async fn handle_extra_inventory_move(
         &self,
         session: &GameSession,
         extra_slot: u16,
@@ -10700,7 +10701,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10746,15 +10747,15 @@ impl GameApplication {
         }
 
         self.repository
-            .update_extra_inventory(character_id, character.extra_inventory.clone())
+            .update_extra_inventory(character_id, character.extra_inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let updated = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10772,14 +10773,14 @@ impl GameApplication {
         ])
     }
 
-    fn handle_extra_inventory_batch_move(
+    async fn handle_extra_inventory_batch_move(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10817,15 +10818,15 @@ impl GameApplication {
         }
 
         self.repository
-            .update_extra_inventory(character_id, character.extra_inventory.clone())
+            .update_extra_inventory(character_id, character.extra_inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let updated = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10846,7 +10847,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_extra_inventory_sort(
+    async fn handle_extra_inventory_sort(
         &self,
         session: &GameSession,
         category: u8,
@@ -10854,7 +10855,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10862,14 +10863,14 @@ impl GameApplication {
             0 => {
                 sort_snapshot_with_locks(&mut character.inventory, INVENTORY_MAX_SLOTS);
                 self.repository
-                    .update_inventory(character_id, character.inventory.clone())
+                    .update_inventory(character_id, character.inventory.clone()).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 snapshot_to_serialized_rows(&character.inventory, INVENTORY_MAX_SLOTS)
             }
             2 => {
                 sort_snapshot_with_locks(&mut character.warehouse, WAREHOUSE_MAX_SLOTS);
                 self.repository
-                    .update_warehouse(character_id, character.warehouse.clone())
+                    .update_warehouse(character_id, character.warehouse.clone()).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 snapshot_to_serialized_rows(&character.warehouse, WAREHOUSE_MAX_SLOTS)
             }
@@ -10877,7 +10878,7 @@ impl GameApplication {
                 Some(aw) => {
                     sort_snapshot_with_locks(aw, ACCOUNT_WAREHOUSE_MAX_SLOTS);
                     self.repository
-                        .update_account_warehouse(character_id, aw.clone())
+                        .update_account_warehouse(character_id, aw.clone()).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     snapshot_to_serialized_rows(aw, ACCOUNT_WAREHOUSE_MAX_SLOTS)
                 }
@@ -10895,7 +10896,7 @@ impl GameApplication {
             11..=15 => {
                 sort_snapshot_with_locks(&mut character.extra_inventory, usize::MAX);
                 self.repository
-                    .update_extra_inventory(character_id, character.extra_inventory.clone())
+                    .update_extra_inventory(character_id, character.extra_inventory.clone()).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 snapshot_to_serialized_rows(&character.extra_inventory, usize::MAX)
             }
@@ -10921,7 +10922,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_inventory_sort_lock(
+    async fn handle_inventory_sort_lock(
         &self,
         session: &GameSession,
         lock: bool,
@@ -10931,7 +10932,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -10944,7 +10945,7 @@ impl GameApplication {
                 {
                     set_item_sort_locked(&mut character.inventory.items[slot_idx], lock);
                     self.repository
-                        .update_inventory(character_id, character.inventory)
+                        .update_inventory(character_id, character.inventory).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     true
                 } else {
@@ -10958,7 +10959,7 @@ impl GameApplication {
                 {
                     set_item_sort_locked(&mut character.warehouse.items[slot_idx], lock);
                     self.repository
-                        .update_warehouse(character_id, character.warehouse)
+                        .update_warehouse(character_id, character.warehouse).await
                         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                     true
                 } else {
@@ -10974,7 +10975,7 @@ impl GameApplication {
                         set_item_sort_locked(&mut aw.items[slot_idx], lock);
                         let cloned = aw.clone();
                         self.repository
-                            .update_account_warehouse(character_id, cloned)
+                            .update_account_warehouse(character_id, cloned).await
                             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                         true
                     } else {
@@ -10996,7 +10997,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_item_cash_trade_timeout(
+    async fn handle_item_cash_trade_timeout(
         &self,
         session: &GameSession,
         slot: u16,
@@ -11004,7 +11005,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -11054,7 +11055,7 @@ impl GameApplication {
         item.record[65..69].copy_from_slice(&end_time.to_le_bytes());
 
         self.repository
-            .update_inventory(character_id, character.inventory.clone())
+            .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
@@ -11067,7 +11068,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_extra_inventory_use(
+    async fn handle_extra_inventory_use(
         &self,
         session: &GameSession,
         extra_slot: u16,
@@ -11075,7 +11076,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -11112,12 +11113,12 @@ impl GameApplication {
         }
 
         self.repository
-            .update_extra_inventory(character_id, character.extra_inventory.clone())
+            .update_extra_inventory(character_id, character.extra_inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let updated = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -11237,7 +11238,7 @@ impl GameApplication {
 
         let character = self
             .repository
-            .character_by_id(character_id)?
+            .character_by_id(character_id).await?
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "character {character_id} not found during visibility reconciliation"
@@ -11321,7 +11322,7 @@ impl GameApplication {
         Ok(responses)
     }
 
-    fn reconcile_mob_visibility(&self, session: &mut GameSession) -> anyhow::Result<Vec<Vec<u8>>> {
+    async fn reconcile_mob_visibility(&self, session: &mut GameSession) -> anyhow::Result<Vec<Vec<u8>>> {
         let Some(character_id) = session.character_id else {
             return Ok(Vec::new());
         };
@@ -11331,14 +11332,14 @@ impl GameApplication {
 
         let _ = self
             .repository
-            .character_by_id(character_id)?
+            .character_by_id(character_id).await?
             .ok_or_else(|| {
                 anyhow::anyhow!("character {character_id} not found during mob reconciliation")
             })?;
 
         let character = self
             .repository
-            .character_by_id(character_id)?
+            .character_by_id(character_id).await?
             .ok_or_else(|| {
                 anyhow::anyhow!("character {character_id} not found during mob reconciliation")
             })?;
@@ -11378,7 +11379,7 @@ impl GameApplication {
         Ok(responses)
     }
 
-    fn reconcile_drop_visibility(&self, session: &mut GameSession) -> anyhow::Result<Vec<Vec<u8>>> {
+    async fn reconcile_drop_visibility(&self, session: &mut GameSession) -> anyhow::Result<Vec<Vec<u8>>> {
         let Some(character_id) = session.character_id else {
             return Ok(Vec::new());
         };
@@ -11388,14 +11389,14 @@ impl GameApplication {
 
         let _ = self
             .repository
-            .character_by_id(character_id)?
+            .character_by_id(character_id).await?
             .ok_or_else(|| {
                 anyhow::anyhow!("character {character_id} not found during drop reconciliation")
             })?;
 
         let character = self
             .repository
-            .character_by_id(character_id)?
+            .character_by_id(character_id).await?
             .ok_or_else(|| {
                 anyhow::anyhow!("character {character_id} not found during drop reconciliation")
             })?;
@@ -11442,7 +11443,7 @@ impl GameApplication {
 
     // ----- Guild slice -----------------------------------------------------------------
 
-    fn handle_guild_create(
+    async fn handle_guild_create(
         &self,
         session: &GameSession,
         guild_name: String,
@@ -11450,7 +11451,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -11465,67 +11466,69 @@ impl GameApplication {
             ]);
         }
 
-        let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
+        let guild_id = {
+            let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
 
-        // Reject if character is already in a guild or the name is taken.
-        if runtime.guild_by_member.contains_key(&character.id) {
-            return Ok(vec![
-                GuildCreateFailPacket {
-                    leader_name: character.name.clone(),
-                    guild_name: trimmed,
-                }
-                .encode(),
-            ]);
-        }
-        if runtime
-            .guilds
-            .values()
-            .any(|room| room.name.eq_ignore_ascii_case(&trimmed))
-        {
-            return Ok(vec![
-                GuildCreateFailPacket {
-                    leader_name: character.name.clone(),
-                    guild_name: trimmed,
-                }
-                .encode(),
-            ]);
-        }
+            // Reject if character is already in a guild or the name is taken.
+            if runtime.guild_by_member.contains_key(&character.id) {
+                return Ok(vec![
+                    GuildCreateFailPacket {
+                        leader_name: character.name.clone(),
+                        guild_name: trimmed,
+                    }
+                    .encode(),
+                ]);
+            }
+            if runtime
+                .guilds
+                .values()
+                .any(|room| room.name.eq_ignore_ascii_case(&trimmed))
+            {
+                return Ok(vec![
+                    GuildCreateFailPacket {
+                        leader_name: character.name.clone(),
+                        guild_name: trimmed,
+                    }
+                    .encode(),
+                ]);
+            }
 
-        let guild_id = runtime.alloc_id();
-        let creator_member = GuildRoomMember {
-            character_id: character.id,
-            authority: 1, // Master
-            contribution: 0,
-            name: character.name.clone(),
+            let guild_id = runtime.alloc_id();
+            let creator_member = GuildRoomMember {
+                character_id: character.id,
+                authority: 1, // Master
+                contribution: 0,
+                name: character.name.clone(),
+            };
+            let historic_entry = odmo_types::GuildHistoricEntry {
+                historic_type: 100, // Create
+                date_utc_seconds: current_unix_timestamp() as u32,
+                master_class: 1,
+                master_name: character.name.clone(),
+                member_class: 1,
+                member_name: character.name.clone(),
+            };
+            let defaults = odmo_types::GuildSnapshot::default();
+            runtime.guilds.insert(
+                guild_id,
+                GuildRoom {
+                    id: guild_id,
+                    name: trimmed.clone(),
+                    level: defaults.level,
+                    current_experience: defaults.current_experience,
+                    notice: defaults.notice,
+                    extra_slots: defaults.extra_slots,
+                    rank_position: defaults.rank_position,
+                    leader_id: character.id,
+                    authorities: defaults.authorities,
+                    members: vec![creator_member],
+                    historic: vec![historic_entry],
+                },
+            );
+            runtime.guild_by_member.insert(character.id, guild_id);
+            guild_id
         };
-        let historic_entry = odmo_types::GuildHistoricEntry {
-            historic_type: 100, // Create
-            date_utc_seconds: current_unix_timestamp() as u32,
-            master_class: 1,
-            master_name: character.name.clone(),
-            member_class: 1,
-            member_name: character.name.clone(),
-        };
-        let defaults = odmo_types::GuildSnapshot::default();
-        runtime.guilds.insert(
-            guild_id,
-            GuildRoom {
-                id: guild_id,
-                name: trimmed.clone(),
-                level: defaults.level,
-                current_experience: defaults.current_experience,
-                notice: defaults.notice,
-                extra_slots: defaults.extra_slots,
-                rank_position: defaults.rank_position,
-                leader_id: character.id,
-                authorities: defaults.authorities,
-                members: vec![creator_member],
-                historic: vec![historic_entry],
-            },
-        );
-        runtime.guild_by_member.insert(character.id, guild_id);
-        let guild_snapshot = self.snapshot_guild(&runtime, guild_id);
-        drop(runtime);
+        let guild_snapshot = self.snapshot_guild(guild_id).await;
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
@@ -11564,7 +11567,7 @@ impl GameApplication {
         Ok(responses)
     }
 
-    fn handle_guild_delete(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_guild_delete(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let (guild_id, guild_name, member_ids) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
@@ -11605,7 +11608,7 @@ impl GameApplication {
         Ok(vec![])
     }
 
-    fn handle_guild_invite(
+    async fn handle_guild_invite(
         &self,
         session: &GameSession,
         target_name: String,
@@ -11613,7 +11616,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let inviter = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -11630,7 +11633,7 @@ impl GameApplication {
 
         let target = match self
             .repository
-            .character_by_name(&trimmed)
+            .character_by_name(&trimmed).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         {
             Some(character) => character,
@@ -11740,18 +11743,18 @@ impl GameApplication {
         ])
     }
 
-    fn handle_guild_invite_accept(
+    async fn handle_guild_invite_accept(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let (member_packets, guild_snapshot, guild_name) = {
+        let (member_packets, target_guild_id, guild_name) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(pending) = runtime.pending_invites.remove(&character.id) else {
                 return Ok(vec![]);
@@ -11811,16 +11814,16 @@ impl GameApplication {
             runtime
                 .guild_by_member
                 .insert(character.id, target_guild_id);
-            let snapshot = self.snapshot_guild(&runtime, target_guild_id);
             (
                 recipients
                     .into_iter()
                     .map(|id| (id, mem_packet.clone()))
                     .collect::<Vec<_>>(),
-                snapshot,
+                target_guild_id,
                 guild_name,
             )
         };
+        let guild_snapshot = self.snapshot_guild(target_guild_id).await;
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
@@ -11870,14 +11873,14 @@ impl GameApplication {
         Ok(responses)
     }
 
-    fn handle_guild_invite_deny(
+    async fn handle_guild_invite_deny(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -11901,7 +11904,7 @@ impl GameApplication {
         Ok(vec![])
     }
 
-    fn handle_guild_kick(
+    async fn handle_guild_kick(
         &self,
         session: &GameSession,
         target_name: String,
@@ -11910,14 +11913,14 @@ impl GameApplication {
 
         let target = self
             .repository
-            .character_by_name(&target_name)
+            .character_by_name(&target_name).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let Some(target) = target else {
             return Ok(vec![]);
         };
         let target_id = target.id;
 
-        let (target_name, member_ids, guild_name, guild_snapshot) = {
+        let (target_name, member_ids, guild_name, guild_id) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
@@ -11958,9 +11961,9 @@ impl GameApplication {
                 (target_name, member_ids, guild.name.clone())
             };
             runtime.guild_by_member.remove(&target_id);
-            let snapshot = self.snapshot_guild(&runtime, guild_id);
-            (target_name, member_ids, guild_name, snapshot)
+            (target_name, member_ids, guild_name, guild_id)
         };
+        let guild_snapshot = self.snapshot_guild(guild_id).await;
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
@@ -11991,15 +11994,15 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_guild_leave(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_guild_leave(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let (guild_id, member_ids, guild_name, guild_snapshot) = {
+        let (guild_id, member_ids, guild_name, disbanded) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
@@ -12031,13 +12034,16 @@ impl GameApplication {
                 (leftover, guild.name.clone())
             };
             runtime.guild_by_member.remove(&character_id);
-            let snapshot = if leftover.is_empty() {
+            let disbanded = leftover.is_empty();
+            if disbanded {
                 runtime.guilds.remove(&guild_id);
-                None
-            } else {
-                self.snapshot_guild(&runtime, guild_id)
-            };
-            (guild_id, leftover, name, snapshot)
+            }
+            (guild_id, leftover, name, disbanded)
+        };
+        let guild_snapshot = if disbanded {
+            None
+        } else {
+            self.snapshot_guild(guild_id).await
         };
 
         if let Some(ref guild) = guild_snapshot {
@@ -12064,7 +12070,7 @@ impl GameApplication {
         Ok(vec![GuildDeletePacket { guild_name }.encode()])
     }
 
-    fn handle_guild_message(
+    async fn handle_guild_message(
         &self,
         session: &GameSession,
         message: String,
@@ -12072,7 +12078,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
@@ -12103,14 +12109,14 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_guild_notice(
+    async fn handle_guild_notice(
         &self,
         session: &GameSession,
         notice: String,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
 
-        let (member_ids, guild_snapshot) = {
+        let (member_ids, guild_id) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
@@ -12139,9 +12145,9 @@ impl GameApplication {
                 .get(&guild_id)
                 .map(|guild| guild.members.iter().map(|m| m.character_id).collect())
                 .unwrap_or_default();
-            let snapshot = self.snapshot_guild(&runtime, guild_id);
-            (member_ids, snapshot)
+            (member_ids, guild_id)
         };
+        let guild_snapshot = self.snapshot_guild(guild_id).await;
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
@@ -12160,7 +12166,7 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_guild_history(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
+    async fn handle_guild_history(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let entries = {
             let runtime = self.guild_runtime.read().expect("guild runtime poisoned");
@@ -12175,7 +12181,7 @@ impl GameApplication {
         Ok(vec![GuildHistoricPacket { entries }.encode()])
     }
 
-    fn handle_guild_set_title(
+    async fn handle_guild_set_title(
         &self,
         session: &GameSession,
         authority_class: i32,
@@ -12189,7 +12195,7 @@ impl GameApplication {
         let Some(authority_class) = authority_class else {
             return Ok(vec![]);
         };
-        let (member_ids, guild_snapshot) = {
+        let (member_ids, guild_id) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
@@ -12221,9 +12227,9 @@ impl GameApplication {
                     .map(|m| m.character_id)
                     .collect::<Vec<_>>()
             };
-            let snapshot = self.snapshot_guild(&runtime, guild_id);
-            (member_ids, snapshot)
+            (member_ids, guild_id)
         };
+        let guild_snapshot = self.snapshot_guild(guild_id).await;
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
@@ -12247,7 +12253,7 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn handle_guild_authority(
+    async fn handle_guild_authority(
         &self,
         session: &GameSession,
         target_name: String,
@@ -12260,14 +12266,14 @@ impl GameApplication {
 
         let target = self
             .repository
-            .character_by_name(&target_name)
+            .character_by_name(&target_name).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let Some(target) = target else {
             return Ok(vec![]);
         };
         let target_id = target.id;
 
-        let (member_ids, member_name, opcode, guild_snapshot) = {
+        let (member_ids, member_name, opcode, guild_id) = {
             let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
             let Some(guild_id) = runtime.guild_by_member.get(&character_id).copied() else {
                 return Ok(vec![]);
@@ -12324,9 +12330,9 @@ impl GameApplication {
                 let member_ids: Vec<u64> = guild.members.iter().map(|m| m.character_id).collect();
                 (member_ids, name, opcode)
             };
-            let snapshot = self.snapshot_guild(&runtime, guild_id);
-            (member_ids, name, opcode, snapshot)
+            (member_ids, name, opcode, guild_id)
         };
+        let guild_snapshot = self.snapshot_guild(guild_id).await;
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
@@ -12349,46 +12355,46 @@ impl GameApplication {
         Ok(vec![packet])
     }
 
-    fn snapshot_guild(
+    async fn snapshot_guild(
         &self,
-        runtime: &GuildRuntimeState,
         guild_id: u32,
     ) -> Option<odmo_types::GuildSnapshot> {
-        let guild = runtime.guilds.get(&guild_id)?;
-        let members = guild
-            .members
-            .iter()
-            .map(|member| {
-                let stored = self
-                    .repository
-                    .character_by_id(member.character_id)
-                    .ok()
-                    .flatten();
-                let is_online = self
-                    .broadcast
+        let guild = {
+            let runtime = self.guild_runtime.read().expect("guild runtime poisoned");
+            runtime.guilds.get(&guild_id).cloned()
+        }?;
+        let mut members = Vec::with_capacity(guild.members.len());
+        for member in &guild.members {
+            let stored = self
+                .repository
+                .character_by_id(member.character_id)
+                .await
+                .ok()
+                .flatten();
+            let is_online = self
+                .broadcast
+                .as_ref()
+                .is_some_and(|b| b.is_online(member.character_id));
+            members.push(odmo_types::GuildMemberSnapshot {
+                character_id: member.character_id,
+                authority: member.authority,
+                contribution: member.contribution,
+                character_name: member.name.clone(),
+                character_level: stored.as_ref().map_or(1, |c| c.level),
+                character_model: stored
                     .as_ref()
-                    .is_some_and(|b| b.is_online(member.character_id));
-                odmo_types::GuildMemberSnapshot {
-                    character_id: member.character_id,
-                    authority: member.authority,
-                    contribution: member.contribution,
-                    character_name: member.name.clone(),
-                    character_level: stored.as_ref().map_or(1, |c| c.level),
-                    character_model: stored
-                        .as_ref()
-                        .map_or(odmo_types::DEFAULT_TAMER_MODEL_ID, |c| c.model),
-                    map_id: stored
-                        .as_ref()
-                        .map_or(odmo_types::DEFAULT_START_MAP_ID, |c| c.map_id),
-                    channel: stored.as_ref().map_or(0, |c| c.channel),
-                    state: if is_online {
-                        odmo_types::CharacterConnectionState::Ready
-                    } else {
-                        odmo_types::CharacterConnectionState::Disconnected
-                    },
-                }
-            })
-            .collect();
+                    .map_or(odmo_types::DEFAULT_TAMER_MODEL_ID, |c| c.model),
+                map_id: stored
+                    .as_ref()
+                    .map_or(odmo_types::DEFAULT_START_MAP_ID, |c| c.map_id),
+                channel: stored.as_ref().map_or(0, |c| c.channel),
+                state: if is_online {
+                    odmo_types::CharacterConnectionState::Ready
+                } else {
+                    odmo_types::CharacterConnectionState::Disconnected
+                },
+            });
+        }
         Some(odmo_types::GuildSnapshot {
             id: guild.id,
             name: guild.name.clone(),
@@ -12403,16 +12409,64 @@ impl GameApplication {
         })
     }
 
-    fn sync_and_snapshot_guild(
+    async fn sync_and_snapshot_guild(
         &self,
         persisted: &odmo_types::GuildSnapshot,
     ) -> odmo_types::GuildSnapshot {
-        let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
-        if persisted.id != 0 && !runtime.guilds.contains_key(&persisted.id) {
-            runtime.insert_snapshot(persisted.clone());
+        let guild = {
+            let mut runtime = self.guild_runtime.write().expect("guild runtime poisoned");
+            if persisted.id != 0 && !runtime.guilds.contains_key(&persisted.id) {
+                runtime.insert_snapshot(persisted.clone());
+            }
+            runtime.guilds.get(&persisted.id).cloned()
+        };
+        let Some(guild) = guild else {
+            return persisted.clone();
+        };
+        let mut members = Vec::with_capacity(guild.members.len());
+        for member in &guild.members {
+            let stored = self
+                .repository
+                .character_by_id(member.character_id)
+                .await
+                .ok()
+                .flatten();
+            let is_online = self
+                .broadcast
+                .as_ref()
+                .is_some_and(|b| b.is_online(member.character_id));
+            members.push(odmo_types::GuildMemberSnapshot {
+                character_id: member.character_id,
+                authority: member.authority,
+                contribution: member.contribution,
+                character_name: member.name.clone(),
+                character_level: stored.as_ref().map_or(1, |c| c.level),
+                character_model: stored
+                    .as_ref()
+                    .map_or(odmo_types::DEFAULT_TAMER_MODEL_ID, |c| c.model),
+                map_id: stored
+                    .as_ref()
+                    .map_or(odmo_types::DEFAULT_START_MAP_ID, |c| c.map_id),
+                channel: stored.as_ref().map_or(0, |c| c.channel),
+                state: if is_online {
+                    odmo_types::CharacterConnectionState::Ready
+                } else {
+                    odmo_types::CharacterConnectionState::Disconnected
+                },
+            });
         }
-        self.snapshot_guild(&runtime, persisted.id)
-            .unwrap_or_else(|| persisted.clone())
+        odmo_types::GuildSnapshot {
+            id: guild.id,
+            name: guild.name,
+            level: guild.level,
+            current_experience: guild.current_experience,
+            notice: guild.notice,
+            extra_slots: guild.extra_slots,
+            authorities: guild.authorities,
+            members,
+            historic: guild.historic,
+            rank_position: guild.rank_position,
+        }
     }
 }
 
@@ -13224,16 +13278,16 @@ fn effective_inventory_bits(character: &odmo_types::CharacterSummary) -> i64 {
     }
 }
 
-fn sync_bits_and_inventory(
+async fn sync_bits_and_inventory(
     repo: &dyn GameRepository,
     character: &mut odmo_types::CharacterSummary,
     new_bits: i64,
 ) -> Result<(), GameFlowError> {
     character.inventory.bits = new_bits;
     character.inventory_bits = new_bits;
-    repo.update_inventory(character.id, character.inventory.clone())
+    repo.update_inventory(character.id, character.inventory.clone()).await
         .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-    repo.update_inventory_bits(character.id, new_bits)
+    repo.update_inventory_bits(character.id, new_bits).await
         .map_err(|error| GameFlowError::Storage(error.to_string()))
 }
 
@@ -14477,21 +14531,22 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl CharacterRepository for InMemoryCharacterRepository {
-        fn list_characters_by_account(
+        async fn list_characters_by_account(
             &self,
             _account_id: AccountId,
         ) -> anyhow::Result<Vec<CharacterSummary>> {
             unreachable!()
         }
-        fn character_by_slot(
+        async fn character_by_slot(
             &self,
             _account_id: AccountId,
             _slot: u8,
         ) -> anyhow::Result<Option<CharacterSummary>> {
             unreachable!()
         }
-        fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
+        async fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
             Ok(self
                 .characters
                 .read()
@@ -14499,7 +14554,7 @@ mod tests {
                 .get(&character_id)
                 .cloned())
         }
-        fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>> {
+        async fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>> {
             Ok(self
                 .characters
                 .read()
@@ -14508,10 +14563,10 @@ mod tests {
                 .find(|character| character.name.eq_ignore_ascii_case(name))
                 .cloned())
         }
-        fn is_name_available(&self, _name: &str) -> anyhow::Result<bool> {
+        async fn is_name_available(&self, _name: &str) -> anyhow::Result<bool> {
             unreachable!()
         }
-        fn create_character(
+        async fn create_character(
             &self,
             _account_id: AccountId,
             _slot: u8,
@@ -14522,10 +14577,10 @@ mod tests {
         ) -> anyhow::Result<CharacterSummary> {
             unreachable!()
         }
-        fn delete_character(&self, _account_id: AccountId, _slot: u8) -> anyhow::Result<bool> {
+        async fn delete_character(&self, _account_id: AccountId, _slot: u8) -> anyhow::Result<bool> {
             unreachable!()
         }
-        fn update_character_position(
+        async fn update_character_position(
             &self,
             character_id: u64,
             x: i32,
@@ -14539,7 +14594,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_partner_position(
+        async fn update_partner_position(
             &self,
             character_id: u64,
             x: i32,
@@ -14553,7 +14608,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_character_map(
+        async fn update_character_map(
             &self,
             character_id: u64,
             map_id: i16,
@@ -14568,7 +14623,7 @@ mod tests {
             }
             Ok(())
         }
-        fn transition_character_map(
+        async fn transition_character_map(
             &self,
             character_id: u64,
             map_id: i16,
@@ -14587,7 +14642,7 @@ mod tests {
             character.partner_z = 0.0;
             Ok(character.clone())
         }
-        fn transition_character_channel(
+        async fn transition_character_channel(
             &self,
             character_id: u64,
             channel: u8,
@@ -14599,7 +14654,7 @@ mod tests {
             crate::map_departure::apply_channel_change(character, channel)?;
             Ok(character.clone())
         }
-        fn switch_partner(
+        async fn switch_partner(
             &self,
             character_id: u64,
             slot: u8,
@@ -14706,7 +14761,7 @@ mod tests {
             character.partner_active_buffs = target.active_buffs;
             Ok(Some(character.clone()))
         }
-        fn update_inventory(
+        async fn update_inventory(
             &self,
             character_id: u64,
             inventory: odmo_types::InventorySnapshot,
@@ -14717,14 +14772,14 @@ mod tests {
             }
             Ok(())
         }
-        fn update_equipment(&self, character_id: u64, equipment: Vec<u8>) -> anyhow::Result<()> {
+        async fn update_equipment(&self, character_id: u64, equipment: Vec<u8>) -> anyhow::Result<()> {
             let mut characters = self.characters.write().expect("repo poisoned");
             if let Some(character) = characters.get_mut(&character_id) {
                 character.equipment = equipment;
             }
             Ok(())
         }
-        fn update_digivice(
+        async fn update_digivice(
             &self,
             character_id: u64,
             digivice: odmo_types::DigiviceSnapshot,
@@ -14737,7 +14792,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_extra_inventory(
+        async fn update_extra_inventory(
             &self,
             character_id: u64,
             extra_inventory: odmo_types::InventorySnapshot,
@@ -14748,7 +14803,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_warehouse(
+        async fn update_warehouse(
             &self,
             character_id: u64,
             warehouse: odmo_types::InventorySnapshot,
@@ -14759,7 +14814,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_account_warehouse(
+        async fn update_account_warehouse(
             &self,
             character_id: u64,
             account_warehouse: odmo_types::InventorySnapshot,
@@ -14770,15 +14825,15 @@ mod tests {
             }
             Ok(())
         }
-        fn update_character_map_region(
+        async fn update_character_map_region(
             &self,
             character_id: u64,
             map_id: i16,
             unlocked: bool,
         ) -> anyhow::Result<()> {
-            self.update_character_map_region_bit(character_id, map_id, 0, unlocked)
+            self.update_character_map_region_bit(character_id, map_id, 0, unlocked).await
         }
-        fn update_character_map_region_bit(
+        async fn update_character_map_region_bit(
             &self,
             character_id: u64,
             map_id: i16,
@@ -14802,14 +14857,14 @@ mod tests {
             }
             Ok(())
         }
-        fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
+        async fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
             let mut characters = self.characters.write().expect("repo poisoned");
             if let Some(character) = characters.get_mut(&character_id) {
                 character.channel = channel;
             }
             Ok(())
         }
-        fn update_user_settings(
+        async fn update_user_settings(
             &self,
             character_id: u64,
             settings: Vec<odmo_types::UserSettingEntry>,
@@ -14820,16 +14875,16 @@ mod tests {
             }
             Ok(())
         }
-        fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
+        async fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_welcome_flag(&self, _account_id: u64, _welcome: bool) -> anyhow::Result<()> {
+        async fn update_welcome_flag(&self, _account_id: u64, _welcome: bool) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_partner_type(&self, _character_id: u64, _new_type: i32) -> anyhow::Result<()> {
+        async fn update_partner_type(&self, _character_id: u64, _new_type: i32) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_tamer_resources(
+        async fn update_tamer_resources(
             &self,
             character_id: u64,
             current_hp: i32,
@@ -14845,7 +14900,7 @@ mod tests {
             character.current_xgauge = current_xgauge.max(0);
             Ok(())
         }
-        fn update_inventory_bits(&self, character_id: u64, bits: i64) -> anyhow::Result<()> {
+        async fn update_inventory_bits(&self, character_id: u64, bits: i64) -> anyhow::Result<()> {
             let mut guard = self.characters.write().expect("repo poisoned");
             let character = guard
                 .get_mut(&character_id)
@@ -14854,7 +14909,7 @@ mod tests {
             character.inventory.bits = character.inventory_bits;
             Ok(())
         }
-        fn update_quest_progress(
+        async fn update_quest_progress(
             &self,
             character_id: u64,
             quest_progress: odmo_types::QuestProgressSnapshot,
@@ -14865,7 +14920,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_npc_repurchase_log(
+        async fn update_npc_repurchase_log(
             &self,
             character_id: u64,
             log: Vec<ItemRecord>,
@@ -14876,7 +14931,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_partner_roster(
+        async fn update_partner_roster(
             &self,
             character_id: u64,
             partner_current_slot: u8,
@@ -14929,7 +14984,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_partner_resources(
+        async fn update_partner_resources(
             &self,
             character_id: u64,
             current_hp: i32,
@@ -14942,7 +14997,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_partner_memory_skills(
+        async fn update_partner_memory_skills(
             &self,
             character_id: u64,
             skills: [i32; 4],
@@ -14953,7 +15008,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_digimon_archive(
+        async fn update_digimon_archive(
             &self,
             character_id: u64,
             archive: Vec<odmo_types::DigimonArchiveEntry>,
@@ -14964,7 +15019,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_hatch_state(
+        async fn update_hatch_state(
             &self,
             character_id: u64,
             state: odmo_types::HatchState,
@@ -14975,7 +15030,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_partner_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
+        async fn update_partner_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
             let mut guard = self.characters.write().expect("repo poisoned");
             if let Some(character) = guard.get_mut(&character_id) {
                 character.partner_name = new_name.to_string();
@@ -14990,7 +15045,7 @@ mod tests {
             }
             Ok(())
         }
-        fn update_character_experience(
+        async fn update_character_experience(
             &self,
             character_id: u64,
             tamer_level: u8,
@@ -15016,8 +15071,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl CharacterAccountRepository for InMemoryCharacterRepository {
-        fn account_by_id(&self, account_id: u64) -> anyhow::Result<Option<Account>> {
+        async fn account_by_id(&self, account_id: u64) -> anyhow::Result<Option<Account>> {
             Ok(self.accounts.get(&account_id).cloned())
         }
     }
@@ -17382,7 +17438,7 @@ mod tests {
     async fn partner_evolution_consumes_tamer_ds_without_item_gate() {
         let repo = InMemoryCharacterRepository::demo();
         let before = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         let before_ds = before.current_ds;
@@ -17409,7 +17465,7 @@ mod tests {
 
         assert_eq!(responses.len(), 1);
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.partner_current_type, 31_011);
@@ -17486,7 +17542,7 @@ mod tests {
             odmo_protocol::opcode::game::EVOLUTION_FAILURE
         );
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.partner_current_type, DEFAULT_PARTNER_MODEL_ID);
@@ -17533,7 +17589,7 @@ mod tests {
             odmo_protocol::opcode::game::EVOLUTION_FAILURE
         );
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.partner_current_type, DEFAULT_PARTNER_MODEL_ID);
@@ -17571,7 +17627,7 @@ mod tests {
             odmo_protocol::opcode::game::EVOLUTION_FAILURE
         );
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.partner_current_type, DEFAULT_PARTNER_MODEL_ID);
@@ -17609,7 +17665,7 @@ mod tests {
             odmo_protocol::opcode::game::EVOLUTION_FAILURE
         );
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.partner_current_type, DEFAULT_PARTNER_MODEL_ID);
@@ -17653,7 +17709,7 @@ mod tests {
             odmo_protocol::opcode::game::PARTNER_EVOLUTION
         );
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.partner_current_type, 31_011);
@@ -17753,7 +17809,7 @@ mod tests {
             odmo_protocol::opcode::game::EVOLUTION_FAILURE
         );
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.partner_current_type, DEFAULT_PARTNER_MODEL_ID);
@@ -17975,7 +18031,7 @@ mod tests {
 
         assert_eq!(responses.len(), 1);
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.partner_current_type, 41_000);
@@ -18035,7 +18091,7 @@ mod tests {
 
         assert!(!responses.is_empty(), "move should emit responses");
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.digivice.chipsets[0].item_id, 0);
@@ -18097,7 +18153,7 @@ mod tests {
 
         assert!(!responses.is_empty(), "move should emit responses");
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.digivice.equipped_item.item_id, 40_001);
@@ -18156,7 +18212,7 @@ mod tests {
             odmo_protocol::opcode::game::MOVE_ITEM_FAILURE
         );
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.digivice.equipped_item.item_id, 0);
@@ -18325,7 +18381,7 @@ mod tests {
         );
 
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.inventory.items[0].amount, 2);
@@ -18374,7 +18430,7 @@ mod tests {
         assert!(responses.is_empty());
 
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.inventory.items[0].amount, 3);
@@ -18429,7 +18485,7 @@ mod tests {
         assert!(responses.is_empty());
 
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.inventory.items[0].amount, 3);
@@ -18483,7 +18539,7 @@ mod tests {
         );
 
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.inventory.items[0].amount, 2);
@@ -18561,7 +18617,7 @@ mod tests {
         );
 
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("load character")
             .expect("character exists");
         assert_eq!(stored.inventory.items[1].amount, 1);
@@ -18637,7 +18693,7 @@ mod tests {
         assert_eq!(reader.read_i32().expect("reward item"), 5101);
 
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("lookup")
             .expect("character should exist");
         assert_eq!(
@@ -18717,7 +18773,7 @@ mod tests {
         );
 
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("lookup")
             .expect("character should exist");
         assert_eq!(
@@ -18773,7 +18829,7 @@ mod tests {
         );
 
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("lookup")
             .expect("character should exist");
         assert_eq!(stored.inventory_bits, 500);
@@ -18840,7 +18896,7 @@ mod tests {
         );
 
         let stored = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("lookup")
             .expect("character should exist");
         assert_eq!(stored.inventory_bits, 750);
@@ -18960,7 +19016,7 @@ mod tests {
             .expect("exp frame");
         assert_eq!(exp_frame.payload.len(), 56);
         let updated = repo
-            .character_by_id(100)
+            .character_by_id(100).await
             .expect("repo")
             .expect("character");
         assert!(updated.level > 1);
@@ -19228,7 +19284,7 @@ mod tests {
             .expect("mismatch");
         assert!(mismatch.is_empty());
         assert_eq!(
-            repo.character_by_id(100)
+            repo.character_by_id(100).await
                 .unwrap()
                 .unwrap()
                 .partner_memory_skills[0],
@@ -19244,7 +19300,7 @@ mod tests {
         ).await
         .expect("evo skill level up");
         assert_eq!(
-            repo.character_by_id(100)
+            repo.character_by_id(100).await
                 .unwrap()
                 .unwrap()
                 .partner_slots[0]
@@ -19262,7 +19318,7 @@ mod tests {
         ).await
         .expect("memory skill level up");
         assert_eq!(
-            repo.character_by_id(100)
+            repo.character_by_id(100).await
                 .unwrap()
                 .unwrap()
                 .partner_memory_skills[1],
@@ -19290,7 +19346,7 @@ mod tests {
             ).await
             .expect("die confirm");
         assert!(!die_res.is_empty());
-        let revived = repo.character_by_id(100).unwrap().unwrap();
+        let revived = repo.character_by_id(100).await.unwrap().unwrap();
         assert!(revived.current_hp > 0);
         assert!(revived.partner_current_hp > 0);
         assert_eq!(revived.x, DEFAULT_START_X);
@@ -19596,7 +19652,7 @@ mod tests {
             PacketReader::from_frame(&swap_ok[0]).unwrap().packet_type,
             odmo_protocol::opcode::game::MOVE_ITEM
         );
-        let stored = repo.character_by_id(100).unwrap().unwrap();
+        let stored = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(stored.inventory.items[1].item_id, 71_001);
         assert_eq!(stored.inventory.items[1].record[8], 1);
         assert_eq!(
@@ -19634,7 +19690,7 @@ mod tests {
         let _uid = r.read_u16().unwrap();
         assert_eq!(r.read_u8().unwrap(), 8);
         assert_eq!(r.read_u32().unwrap(), 0);
-        let stored_after = repo.character_by_id(100).unwrap().unwrap();
+        let stored_after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(stored_after.inventory.items[0].item_id, 71_002);
         assert_eq!(
             u32::from_le_bytes(
@@ -19770,7 +19826,7 @@ mod tests {
             odmo_protocol::opcode::game::MOVE_ITEM
         );
 
-        let stored = repo.character_by_id(100).unwrap().unwrap();
+        let stored = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(stored.inventory.items[0].amount, 3);
         assert_eq!(stored.warehouse.items[1].item_id, 5101);
         assert_eq!(stored.warehouse.items[1].amount, 2);
@@ -19853,7 +19909,7 @@ mod tests {
             ).await
             .expect("valid drop should succeed");
         assert!(drop_ok.is_empty());
-        assert_eq!(repo.character_by_id(100).unwrap().unwrap().inventory.items[1].amount, 3);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory.items[1].amount, 3);
 
         // Over-dropping (> remaining amount) resyncs via LoadInventory without mutating.
         let drop_mismatch = app
@@ -19872,7 +19928,7 @@ mod tests {
             PacketReader::from_frame(&drop_mismatch[0]).unwrap().packet_type,
             odmo_protocol::opcode::game::LOAD_INVENTORY
         );
-        assert_eq!(repo.character_by_id(100).unwrap().unwrap().inventory.items[1].amount, 3);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory.items[1].amount, 3);
     }
 
     #[tokio::test]
@@ -19939,7 +19995,7 @@ mod tests {
         assert_eq!(r.read_u32().unwrap(), 0);
         assert_eq!(r.read_u8().unwrap(), 0);
         assert_eq!(r.read_u16().unwrap(), 3);
-        let stored_after_bag = repo.character_by_id(100).unwrap().unwrap();
+        let stored_after_bag = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(stored_after_bag.inventory.items[0].item_id, 9003);
         assert_eq!(stored_after_bag.inventory.items[0].record[11], 1);
         assert_eq!(stored_after_bag.inventory.items[1].item_id, 9001);
@@ -19953,7 +20009,7 @@ mod tests {
             PacketReader::from_frame(&wh_sort[0]).unwrap().packet_type,
             odmo_protocol::opcode::game::LOAD_INVENTORY
         );
-        let stored_after_wh = repo.character_by_id(100).unwrap().unwrap();
+        let stored_after_wh = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(stored_after_wh.warehouse.items[0].item_id, 8001);
         assert_eq!(stored_after_wh.warehouse.items[1].item_id, 8002);
     }
@@ -20006,7 +20062,7 @@ mod tests {
         let end_time = r.read_u32().unwrap();
         assert!(end_time >= before + 86_400);
 
-        let stored = repo.character_by_id(100).unwrap().unwrap();
+        let stored = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(stored.inventory.items[5].record[8], 1);
         assert_eq!(
             u32::from_le_bytes(
@@ -20060,8 +20116,8 @@ mod tests {
             items: vec![ItemRecord::default(); 10],
         };
         inventory.items[0] = ItemRecord::new(5101, 2);
-        repo.update_inventory(100, inventory).unwrap();
-        repo.update_inventory_bits(100, 500_000).unwrap();
+        repo.update_inventory(100, inventory).await.unwrap();
+        repo.update_inventory_bits(100, 500_000).await.unwrap();
         let repo = Arc::new(repo);
         let app = GameApplication::new(
             GameServiceConfig {
@@ -20198,8 +20254,8 @@ mod tests {
         };
         inventory.items[0] = ItemRecord::new(80907, 1);
         inventory.items[1] = ItemRecord::new(70261, 2);
-        repo.update_inventory(100, inventory).unwrap();
-        repo.update_inventory_bits(100, 500_000).unwrap();
+        repo.update_inventory(100, inventory).await.unwrap();
+        repo.update_inventory_bits(100, 500_000).await.unwrap();
         let repo = Arc::new(repo);
         let app = GameApplication::new(
             GameServiceConfig {
@@ -20243,7 +20299,7 @@ mod tests {
         assert_eq!(craft_raw.packet_type, odmo_protocol::opcode::game::ITEM_CRAFT);
         assert_eq!(&craft_raw.payload[..4], &0u32.to_le_bytes());
         assert_eq!(&craft_raw.payload[4..6], &2u16.to_le_bytes());
-        let stored = repo.character_by_id(100).unwrap().unwrap();
+        let stored = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(stored.inventory.items[0].item_id, 80901);
         assert_eq!(stored.inventory.items[1].item_id, 70261);
         assert_eq!(stored.inventory.items[1].amount, 1);
@@ -20260,8 +20316,8 @@ mod tests {
             items: vec![ItemRecord::default(); 10],
         };
         inventory.items[0] = ItemRecord::new(5101, 3);
-        repo.update_inventory(100, inventory).unwrap();
-        repo.update_inventory_bits(100, 500_000).unwrap();
+        repo.update_inventory(100, inventory).await.unwrap();
+        repo.update_inventory_bits(100, 500_000).await.unwrap();
         let app = GameApplication::new(
             GameServiceConfig {
                 portal_state_dir: unique_test_dir("quest-lifecycle-return"),
@@ -20327,7 +20383,7 @@ mod tests {
         assert_eq!(&deliver_raw.payload[1..3], &4024u16.to_le_bytes());
         assert_eq!(deliver_raw.payload[43], 5);
 
-        let stored = repo.character_by_id(100).unwrap().unwrap();
+        let stored = repo.character_by_id(100).await.unwrap().unwrap();
         assert!(quest_completed(&stored.quest_progress, 4024));
         assert!(stored.quest_progress.in_progress.is_empty());
         assert_eq!(stored.inventory.items[1].item_id, 129094);
@@ -20433,12 +20489,12 @@ mod tests {
                 },
             ],
         });
-        let mut inv = repo.character_by_id(100).unwrap().unwrap().inventory;
+        let mut inv = repo.character_by_id(100).await.unwrap().unwrap().inventory;
         if inv.items.len() < 15 {
             inv.items.resize(15, ItemRecord::default());
         }
         inv.items[12] = ItemRecord::new(7001, 1);
-        repo.update_inventory(100, inv).unwrap();
+        repo.update_inventory(100, inv).await.unwrap();
         let repo = Arc::new(repo);
         let app = GameApplication::new(
             GameServiceConfig {
@@ -20531,7 +20587,7 @@ mod tests {
             odmo_protocol::opcode::game::DIGIMON_ARCHIVE_MOVE
         );
         assert_eq!(move_raw.payload.len(), 12);
-        let after_move = repo.character_by_id(100).unwrap().unwrap();
+        let after_move = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after_move.partner_slots.len(), 1);
         assert_eq!(after_move.digimon_archive.len(), 1);
         assert_eq!(after_move.digimon_archive[0].archive_slot, 0);
@@ -20605,7 +20661,7 @@ mod tests {
         assert_eq!(payload.read_u16().unwrap(), 1);
         assert_eq!(payload.read_u32().unwrap(), 5101);
 
-        let sender_after = repo.character_by_id(100).unwrap().unwrap();
+        let sender_after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(sender_after.inventory_bits, 8_500);
         assert_eq!(sender_after.inventory.items[0].amount, 3);
 
@@ -20671,7 +20727,7 @@ mod tests {
         assert_eq!(wr.read_u64().unwrap(), 1_500);
         assert_eq!(wr.read_u64().unwrap(), 2_000);
         assert_eq!(wr.read_u16().unwrap(), 1);
-        let recipient_after = repo.character_by_id(200).unwrap().unwrap();
+        let recipient_after = repo.character_by_id(200).await.unwrap().unwrap();
         assert_eq!(recipient_after.inventory_bits, 2_000);
         assert!(recipient_after
             .inventory
@@ -20837,7 +20893,7 @@ mod tests {
         let raw_ok = PacketReader::from_frame(&ok_frames[0]).unwrap();
         assert_eq!(raw_ok.packet_type, odmo_protocol::opcode::game::WARP_GATE);
         assert!(!session.registered_map_presence);
-        assert_eq!(repo.character_by_id(100).unwrap().unwrap().channel, 1);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().channel, 1);
 
         let confirm_frames = app
             .handle_request(&mut session, GameRequest::ChannelSwitchConfirm).await
@@ -20859,7 +20915,7 @@ mod tests {
             raw_bad.packet_type,
             odmo_protocol::opcode::game::SVR_SELECT_PORTAL_FAILURE
         );
-        assert_eq!(repo.character_by_id(100).unwrap().unwrap().channel, 1);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().channel, 1);
     }
 
     #[tokio::test]
@@ -20894,7 +20950,7 @@ mod tests {
             .expect("disallowed map");
         let mut r = PacketReader::new(PacketReader::from_frame(&disallowed[0]).unwrap().payload);
         assert_eq!(r.read_u32().unwrap(), 3);
-        assert_eq!(repo.character_by_id(100).unwrap().unwrap().inventory.items[0].amount, 2);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].amount, 2);
 
         // Allowed cross-map jump from 105 to Map 3 -> result 0, LoadInventory, 1709 MapSwap, map_region[3] bit 0 set.
         let cross = app
@@ -20924,7 +20980,7 @@ mod tests {
         assert_eq!(jr.read_u32().unwrap(), 3);
         assert_eq!(jr.read_i32().unwrap(), 19_981);
         assert_eq!(jr.read_i32().unwrap(), 14_501);
-        let ch = repo.character_by_id(100).unwrap().unwrap();
+        let ch = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(ch.map_id, 3);
         assert_eq!(ch.inventory.items[0].amount, 1);
         assert_ne!(ch.map_region[3] & 1, 0);
@@ -21140,7 +21196,7 @@ mod tests {
             },
             repo.clone(),
         );
-        repo.update_character_map(100, 105, 39_375, 30_935).unwrap();
+        repo.update_character_map(100, 105, 39_375, 30_935).await.unwrap();
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -21149,7 +21205,7 @@ mod tests {
         app.handle_request(&mut session, GameRequest::RegionUnlock { region_idx: 7 }).await
             .expect("out-of-range region bit ignored");
 
-        let ch = repo.character_by_id(100).unwrap().unwrap();
+        let ch = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(ch.map_region.len(), 319);
         assert_eq!(ch.map_region[105], 1 << 3);
     }

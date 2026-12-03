@@ -35,8 +35,8 @@ fn fresh_json_repository() -> JsonRepository {
     JsonRepository::open_or_create(path).expect("seed JSON repository")
 }
 
-#[test]
-fn json_digi_combine_catalog_returns_seeded_catalog() {
+#[tokio::test]
+async fn json_digi_combine_catalog_returns_seeded_catalog() {
     let repo = fresh_json_repository();
 
     // Binding to the explicit `odmo_types` type proves the return value never
@@ -71,8 +71,8 @@ fn json_digi_combine_catalog_returns_seeded_catalog() {
     assert_eq!(catalog.ceil_groups[0].entries[0].value_b, 100);
 }
 
-#[test]
-fn json_union_combine_catalog_returns_seeded_catalog() {
+#[tokio::test]
+async fn json_union_combine_catalog_returns_seeded_catalog() {
     let repo = fresh_json_repository();
 
     // `UnionCombineCatalog` aliases `DigiCombineCatalog`; bind it explicitly to
@@ -88,8 +88,8 @@ fn json_union_combine_catalog_returns_seeded_catalog() {
     assert_eq!(catalog.ceil_groups[0].entries[0].value_b, 100);
 }
 
-#[test]
-fn json_random_box_rewards_returns_seeded_pool() {
+#[tokio::test]
+async fn json_random_box_rewards_returns_seeded_pool() {
     let repo = fresh_json_repository();
 
     let rewards: Vec<RandomBoxReward> = repo
@@ -111,8 +111,8 @@ fn json_random_box_rewards_returns_seeded_pool() {
     assert_eq!(total, 100);
 }
 
-#[test]
-fn json_map_105_shops_and_smoke_tamer_quest_seed_are_consistent() {
+#[tokio::test]
+async fn json_map_105_shops_and_smoke_tamer_quest_seed_are_consistent() {
     let repo = fresh_json_repository();
 
     let s90921 = repo.shop_by_npc(90921, 105).unwrap().expect("90921 shop");
@@ -137,7 +137,7 @@ fn json_map_105_shops_and_smoke_tamer_quest_seed_are_consistent() {
     assert_eq!(s91208.items[0].barter_item_id, 80907);
 
     let smoke = repo
-        .character_by_id(300)
+        .character_by_id(300).await
         .unwrap()
         .expect("SmokeTamer should be seeded");
     assert_eq!(smoke.inventory_bits, 500_000);
@@ -173,11 +173,11 @@ const _: fn() = || {
     assert_impl::<JsonRepository>();
 };
 
-#[test]
-fn smoke_tamer_feature08_seed_and_symmetric_partner_switch() {
+#[tokio::test]
+async fn smoke_tamer_feature08_seed_and_symmetric_partner_switch() {
     let repo = fresh_json_repository();
     let smoke = repo
-        .character_by_id(300)
+        .character_by_id(300).await
         .expect("load smoke tamer")
         .expect("SmokeTamer must exist");
 
@@ -203,10 +203,10 @@ fn smoke_tamer_feature08_seed_and_symmetric_partner_switch() {
     );
 
     // Same-slot switch is rejected; slot 2 swaps symmetrically Active <-> backup.
-    assert!(repo.switch_partner(300, 1).expect("same slot").is_none());
+    assert!(repo.switch_partner(300, 1).await.expect("same slot").is_none());
 
     let after_first = repo
-        .switch_partner(300, 2)
+        .switch_partner(300, 2).await
         .expect("first switch")
         .expect("slot 2 exists");
     assert_eq!(after_first.partner_current_slot, 1);
@@ -232,7 +232,7 @@ fn smoke_tamer_feature08_seed_and_symmetric_partner_switch() {
     );
 
     let after_second = repo
-        .switch_partner(300, 2)
+        .switch_partner(300, 2).await
         .expect("second switch")
         .expect("slot 2 swaps back");
     assert_eq!(after_second.partner_current_slot, 1);
@@ -243,8 +243,8 @@ fn smoke_tamer_feature08_seed_and_symmetric_partner_switch() {
     assert_eq!(after_second.partner_slots[0].evolutions[8].unlocked, 0);
 }
 
-#[test]
-fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
+#[tokio::test]
+async fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
@@ -255,7 +255,7 @@ fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
 
     let smoke = {
         let repo = JsonRepository::open_or_create(path.clone()).expect("seed fresh json");
-        let smoke = repo.character_by_id(300).unwrap().expect("SmokeTamer");
+        let smoke = repo.character_by_id(300).await.unwrap().expect("SmokeTamer");
         assert_eq!(smoke.partner_clone_level, 1);
         assert_eq!(
             smoke
@@ -287,10 +287,10 @@ fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
                 prefix: 42,
                 value: "volume=70".to_string(),
             }],
-        )
+        ).await
         .unwrap();
-        repo.update_character_channel(300, 2).unwrap();
-        repo.update_character_map_region_bit(300, 105, 4, true).unwrap();
+        repo.update_character_channel(300, 2).await.unwrap();
+        repo.update_character_map_region_bit(300, 105, 4, true).await.unwrap();
 
         let mail = repo
             .create_mail(MailRecord {
@@ -329,7 +329,7 @@ fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
 
     // Reopen from disk to prove persistence across restarts.
     let reopened = JsonRepository::open_or_create(path.clone()).expect("reopen json");
-    let reloaded_smoke = reopened.character_by_id(300).unwrap().unwrap();
+    let reloaded_smoke = reopened.character_by_id(300).await.unwrap().unwrap();
     assert_eq!(reloaded_smoke.channel, 2);
     assert_eq!(reloaded_smoke.user_settings.len(), 1);
     assert_eq!(reloaded_smoke.user_settings[0].prefix, 42);
@@ -357,12 +357,12 @@ fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
     reopened.delete_guild(55, &[300]).unwrap();
     let reopened2 = JsonRepository::open_or_create(path).expect("reopen after delete");
     assert!(reopened2.load_guilds().unwrap().is_empty());
-    assert!(reopened2.character_by_id(300).unwrap().unwrap().guild.is_none());
+    assert!(reopened2.character_by_id(300).await.unwrap().unwrap().guild.is_none());
     assert!(reopened2.list_mails_by_character(300).unwrap().is_empty());
 }
 
-#[test]
-fn pg_repository_implements_c10_persistence_traits() {
+#[tokio::test]
+async fn pg_repository_implements_c10_persistence_traits() {
     fn assert_traits<
         T: CharacterRepository + PortalRepository + MailRepository + GuildRepository,
     >() {

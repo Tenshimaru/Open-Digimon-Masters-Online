@@ -552,8 +552,9 @@ impl AccountRepository for JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl CharacterRepository for JsonRepository {
-    fn list_characters_by_account(
+    async fn list_characters_by_account(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Vec<CharacterSummary>> {
@@ -565,7 +566,7 @@ impl CharacterRepository for JsonRepository {
             .unwrap_or_default())
     }
 
-    fn character_by_slot(
+    async fn character_by_slot(
         &self,
         account_id: AccountId,
         slot: u8,
@@ -578,7 +579,7 @@ impl CharacterRepository for JsonRepository {
             .cloned())
     }
 
-    fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
+    async fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state
             .characters_by_account
@@ -588,7 +589,7 @@ impl CharacterRepository for JsonRepository {
             .cloned())
     }
 
-    fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>> {
+    async fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state
             .characters_by_account
@@ -598,7 +599,7 @@ impl CharacterRepository for JsonRepository {
             .cloned())
     }
 
-    fn is_name_available(&self, name: &str) -> anyhow::Result<bool> {
+    async fn is_name_available(&self, name: &str) -> anyhow::Result<bool> {
         let state = self.state.read().expect("repository poisoned");
         Ok(!state
             .characters_by_account
@@ -607,7 +608,7 @@ impl CharacterRepository for JsonRepository {
             .any(|character| character.name.eq_ignore_ascii_case(name)))
     }
 
-    fn create_character(
+    async fn create_character(
         &self,
         account_id: AccountId,
         slot: u8,
@@ -667,7 +668,7 @@ impl CharacterRepository for JsonRepository {
         Ok(character)
     }
 
-    fn delete_character(&self, account_id: AccountId, slot: u8) -> anyhow::Result<bool> {
+    async fn delete_character(&self, account_id: AccountId, slot: u8) -> anyhow::Result<bool> {
         let mut state = self.state.write().expect("repository poisoned");
         let Some(characters) = state.characters_by_account.get_mut(&account_id) else {
             return Ok(false);
@@ -697,7 +698,7 @@ impl CharacterRepository for JsonRepository {
         Ok(deleted)
     }
 
-    fn update_character_position(
+    async fn update_character_position(
         &self,
         character_id: u64,
         x: i32,
@@ -717,7 +718,7 @@ impl CharacterRepository for JsonRepository {
         Ok(())
     }
 
-    fn update_partner_position(
+    async fn update_partner_position(
         &self,
         character_id: u64,
         x: i32,
@@ -737,7 +738,7 @@ impl CharacterRepository for JsonRepository {
         Ok(())
     }
 
-    fn switch_partner(
+    async fn switch_partner(
         &self,
         character_id: u64,
         slot: u8,
@@ -787,7 +788,7 @@ impl CharacterRepository for JsonRepository {
         Ok(updated_character)
     }
 
-    fn update_character_map(
+    async fn update_character_map(
         &self,
         character_id: u64,
         map_id: i16,
@@ -809,7 +810,7 @@ impl CharacterRepository for JsonRepository {
         Ok(())
     }
 
-    fn transition_character_map(
+    async fn transition_character_map(
         &self,
         character_id: u64,
         map_id: i16,
@@ -836,7 +837,7 @@ impl CharacterRepository for JsonRepository {
         Ok(committed)
     }
 
-    fn transition_character_channel(
+    async fn transition_character_channel(
         &self,
         character_id: u64,
         channel: u8,
@@ -856,7 +857,7 @@ impl CharacterRepository for JsonRepository {
         Ok(committed)
     }
 
-    fn update_inventory(
+    async fn update_inventory(
         &self,
         character_id: u64,
         inventory: odmo_types::InventorySnapshot,
@@ -872,7 +873,7 @@ impl CharacterRepository for JsonRepository {
         Ok(())
     }
 
-    fn update_equipment(&self, character_id: u64, equipment: Vec<u8>) -> anyhow::Result<()> {
+    async fn update_equipment(&self, character_id: u64, equipment: Vec<u8>) -> anyhow::Result<()> {
         let mut state = self.state.write().expect("repository poisoned");
         for characters in state.characters_by_account.values_mut() {
             if let Some(ch) = characters.iter_mut().find(|c| c.id == character_id) {
@@ -884,7 +885,7 @@ impl CharacterRepository for JsonRepository {
         Ok(())
     }
 
-    fn update_digivice(
+    async fn update_digivice(
         &self,
         character_id: u64,
         digivice: odmo_types::DigiviceSnapshot,
@@ -902,7 +903,7 @@ impl CharacterRepository for JsonRepository {
         Ok(())
     }
 
-    fn update_extra_inventory(
+    async fn update_extra_inventory(
         &self,
         character_id: u64,
         extra_inventory: odmo_types::InventorySnapshot,
@@ -918,7 +919,7 @@ impl CharacterRepository for JsonRepository {
         Ok(())
     }
 
-    fn update_warehouse(
+    async fn update_warehouse(
         &self,
         character_id: u64,
         warehouse: odmo_types::InventorySnapshot,
@@ -934,7 +935,7 @@ impl CharacterRepository for JsonRepository {
         Ok(())
     }
 
-    fn update_account_warehouse(
+    async fn update_account_warehouse(
         &self,
         character_id: u64,
         account_warehouse: odmo_types::InventorySnapshot,
@@ -961,16 +962,16 @@ impl CharacterRepository for JsonRepository {
         Ok(())
     }
 
-    fn update_character_map_region(
+    async fn update_character_map_region(
         &self,
         character_id: u64,
         map_id: i16,
         unlocked: bool,
     ) -> anyhow::Result<()> {
-        self.update_character_map_region_bit(character_id, map_id, 0, unlocked)
+        self.update_character_map_region_bit(character_id, map_id, 0, unlocked).await
     }
 
-    fn update_character_map_region_bit(
+    async fn update_character_map_region_bit(
         &self,
         character_id: u64,
         map_id: i16,
@@ -993,24 +994,24 @@ impl CharacterRepository for JsonRepository {
         })
     }
 
-    fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
+    async fn update_character_channel(&self, character_id: u64, channel: u8) -> anyhow::Result<()> {
         self.mutate_character(character_id, move |c| c.channel = channel)
     }
 
-    fn update_user_settings(
+    async fn update_user_settings(
         &self,
         character_id: u64,
         settings: Vec<UserSettingEntry>,
     ) -> anyhow::Result<()> {
         self.mutate_character(character_id, move |c| c.user_settings = settings)
     }
-    fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
+    async fn update_character_state(&self, _character_id: u64, _state: u8) -> anyhow::Result<()> {
         Ok(())
     }
-    fn update_welcome_flag(&self, _account_id: AccountId, _welcome: bool) -> anyhow::Result<()> {
+    async fn update_welcome_flag(&self, _account_id: AccountId, _welcome: bool) -> anyhow::Result<()> {
         Ok(())
     }
-    fn update_partner_type(&self, character_id: u64, new_type: i32) -> anyhow::Result<()> {
+    async fn update_partner_type(&self, character_id: u64, new_type: i32) -> anyhow::Result<()> {
         self.mutate_character(character_id, move |c| {
             c.partner_current_type = new_type;
             c.partner_model = new_type;
@@ -1024,7 +1025,7 @@ impl CharacterRepository for JsonRepository {
             }
         })
     }
-    fn update_partner_roster(
+    async fn update_partner_roster(
         &self,
         character_id: u64,
         partner_current_slot: u8,
@@ -1046,7 +1047,7 @@ impl CharacterRepository for JsonRepository {
 
     // ---- Extended persistence ---------------------------------------------
 
-    fn update_quest_progress(
+    async fn update_quest_progress(
         &self,
         character_id: u64,
         progress: odmo_types::QuestProgressSnapshot,
@@ -1054,7 +1055,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.quest_progress = progress)
     }
 
-    fn update_encyclopedia(
+    async fn update_encyclopedia(
         &self,
         character_id: u64,
         encyclopedia: odmo_types::EncyclopediaSnapshot,
@@ -1062,7 +1063,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.encyclopedia = encyclopedia)
     }
 
-    fn update_friend_list(
+    async fn update_friend_list(
         &self,
         character_id: u64,
         friends: Vec<odmo_types::FriendListEntry>,
@@ -1070,7 +1071,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.friend_list = friends)
     }
 
-    fn update_cash_shop_history(
+    async fn update_cash_shop_history(
         &self,
         character_id: u64,
         history: Vec<odmo_types::CashShopHistoryEntry>,
@@ -1078,7 +1079,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.cash_shop_history = history)
     }
 
-    fn update_digimon_archive(
+    async fn update_digimon_archive(
         &self,
         character_id: u64,
         archive: Vec<odmo_types::DigimonArchiveEntry>,
@@ -1086,7 +1087,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.digimon_archive = archive)
     }
 
-    fn update_hatch_state(
+    async fn update_hatch_state(
         &self,
         character_id: u64,
         hatch: odmo_types::HatchState,
@@ -1094,28 +1095,28 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.hatch_state = hatch)
     }
 
-    fn update_damage_skin(&self, character_id: u64, skin_id: i32) -> anyhow::Result<()> {
+    async fn update_damage_skin(&self, character_id: u64, skin_id: i32) -> anyhow::Result<()> {
         self.mutate_character(character_id, |c| c.damage_skin_id = skin_id)
     }
 
-    fn update_current_title(&self, character_id: u64, title_id: u16) -> anyhow::Result<()> {
+    async fn update_current_title(&self, character_id: u64, title_id: u16) -> anyhow::Result<()> {
         self.mutate_character(character_id, |c| c.current_title = title_id)
     }
 
-    fn update_owned_titles(&self, character_id: u64, owned: Vec<i16>) -> anyhow::Result<()> {
+    async fn update_owned_titles(&self, character_id: u64, owned: Vec<i16>) -> anyhow::Result<()> {
         self.mutate_character(character_id, |c| c.owned_titles = owned)
     }
 
-    fn update_tamer_model(&self, character_id: u64, model_id: i32) -> anyhow::Result<()> {
+    async fn update_tamer_model(&self, character_id: u64, model_id: i32) -> anyhow::Result<()> {
         self.mutate_character(character_id, |c| c.model = model_id)
     }
 
-    fn update_tamer_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
+    async fn update_tamer_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
         let new_name = new_name.to_string();
         self.mutate_character(character_id, move |c| c.name = new_name)
     }
 
-    fn update_tamer_resources(
+    async fn update_tamer_resources(
         &self,
         character_id: u64,
         current_hp: i32,
@@ -1129,21 +1130,21 @@ impl CharacterRepository for JsonRepository {
         })
     }
 
-    fn update_inventory_bits(&self, character_id: u64, bits: i64) -> anyhow::Result<()> {
+    async fn update_inventory_bits(&self, character_id: u64, bits: i64) -> anyhow::Result<()> {
         self.mutate_character(character_id, |c| {
             c.inventory_bits = bits.max(0);
             c.inventory.bits = c.inventory_bits;
         })
     }
 
-    fn update_currencies(&self, character_id: u64, premium: i32, silk: i32) -> anyhow::Result<()> {
+    async fn update_currencies(&self, character_id: u64, premium: i32, silk: i32) -> anyhow::Result<()> {
         self.mutate_character(character_id, |c| {
             c.premium = premium.max(0);
             c.silk = silk.max(0);
         })
     }
 
-    fn update_seal_list(
+    async fn update_seal_list(
         &self,
         character_id: u64,
         seal_list: odmo_types::SealListSnapshot,
@@ -1151,7 +1152,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.seal_list = seal_list)
     }
 
-    fn update_active_buffs(
+    async fn update_active_buffs(
         &self,
         character_id: u64,
         buffs: Vec<odmo_types::ActiveBuffSnapshot>,
@@ -1159,14 +1160,14 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.active_buffs = buffs)
     }
 
-    fn update_deck_buff(&self, character_id: u64, deck_buff_id: i32) -> anyhow::Result<()> {
+    async fn update_deck_buff(&self, character_id: u64, deck_buff_id: i32) -> anyhow::Result<()> {
         self.mutate_character(character_id, |c| {
             c.active_deck_buff = deck_buff_id;
             c.deck_buff_id = deck_buff_id;
         })
     }
 
-    fn update_reward_storage(
+    async fn update_reward_storage(
         &self,
         character_id: u64,
         items: Vec<odmo_types::ItemRecord>,
@@ -1174,7 +1175,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.reward_storage = items)
     }
 
-    fn update_gift_storage(
+    async fn update_gift_storage(
         &self,
         character_id: u64,
         items: Vec<odmo_types::ItemRecord>,
@@ -1182,7 +1183,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.gift_storage = items)
     }
 
-    fn update_npc_repurchase_log(
+    async fn update_npc_repurchase_log(
         &self,
         character_id: u64,
         items: Vec<odmo_types::ItemRecord>,
@@ -1190,7 +1191,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.npc_repurchase_log = items)
     }
 
-    fn update_tamer_shop(
+    async fn update_tamer_shop(
         &self,
         character_id: u64,
         listings: Vec<odmo_types::ConsignedShopListing>,
@@ -1198,7 +1199,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.tamer_shop_listings = listings)
     }
 
-    fn update_season_pass(
+    async fn update_season_pass(
         &self,
         character_id: u64,
         state: odmo_types::SeasonPassState,
@@ -1206,7 +1207,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.season_pass = state)
     }
 
-    fn update_partner_resources(
+    async fn update_partner_resources(
         &self,
         character_id: u64,
         current_hp: i32,
@@ -1226,7 +1227,7 @@ impl CharacterRepository for JsonRepository {
         })
     }
 
-    fn update_partner_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
+    async fn update_partner_name(&self, character_id: u64, new_name: &str) -> anyhow::Result<()> {
         let new_name = new_name.to_string();
         self.mutate_character(character_id, move |c| {
             c.partner_name = new_name.clone();
@@ -1240,7 +1241,7 @@ impl CharacterRepository for JsonRepository {
         })
     }
 
-    fn update_partner_memory_skills(
+    async fn update_partner_memory_skills(
         &self,
         character_id: u64,
         skills: [i32; 4],
@@ -1248,7 +1249,7 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.partner_memory_skills = skills)
     }
 
-    fn update_character_experience(
+    async fn update_character_experience(
         &self,
         character_id: u64,
         tamer_level: u8,
@@ -1271,7 +1272,7 @@ impl CharacterRepository for JsonRepository {
         })
     }
 
-    fn union_hack_slots(&self, character_id: u64) -> anyhow::Result<Vec<UnionHackSlotRow>> {
+    async fn union_hack_slots(&self, character_id: u64) -> anyhow::Result<Vec<UnionHackSlotRow>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state
             .characters_by_account
@@ -1282,7 +1283,7 @@ impl CharacterRepository for JsonRepository {
             .unwrap_or_default())
     }
 
-    fn update_union_hack_slot(
+    async fn update_union_hack_slot(
         &self,
         character_id: u64,
         slot: u8,
@@ -1314,7 +1315,7 @@ impl CharacterRepository for JsonRepository {
         Ok(false)
     }
 
-    fn search_characters_by_name(
+    async fn search_characters_by_name(
         &self,
         name_fragment: &str,
         limit: u32,
@@ -1333,8 +1334,9 @@ impl CharacterRepository for JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl CharacterAccountRepository for JsonRepository {
-    fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
+    async fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state
             .accounts
@@ -1693,7 +1695,14 @@ impl odmo_application::Feature14Repository for JsonRepository {
         skin_id: i32,
         _equipped_slot: Option<i16>,
     ) -> anyhow::Result<()> {
-        CharacterRepository::update_damage_skin(self, character_id, skin_id)
+        let mut state = self.state.write().expect("repository poisoned");
+        for characters in state.characters_by_account.values_mut() {
+            if let Some(character) = characters.iter_mut().find(|c| c.id == character_id) {
+                character.damage_skin_id = skin_id;
+                break;
+            }
+        }
+        self.persist(&state)
     }
 
     fn claim_recompense(&self, _character_id: u64, _reward_id: i32) -> anyhow::Result<bool> {

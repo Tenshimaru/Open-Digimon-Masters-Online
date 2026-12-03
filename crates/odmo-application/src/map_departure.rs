@@ -128,12 +128,12 @@ impl MapDeparture for SequentialMapDeparture {
     ) -> Result<CharacterSummary, GameFlowError> {
         let before = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         let committed = self
             .repository
-            .transition_character_channel(character_id, channel)
+            .transition_character_channel(character_id, channel).await
             .map_err(channel_change_error)?;
         self.portal_bridge
             .remove_map_presence(before.map_id, before.channel, character_id)
@@ -151,12 +151,12 @@ impl MapDeparture for SequentialMapDeparture {
     ) -> Result<CharacterSummary, GameFlowError> {
         let before = self
             .repository
-            .character_by_id(character_id)
+            .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         let committed = self
             .repository
-            .transition_character_map(character_id, map_id, x, y)
+            .transition_character_map(character_id, map_id, x, y).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.portal_bridge
             .remove_map_presence(before.map_id, before.channel, character_id)

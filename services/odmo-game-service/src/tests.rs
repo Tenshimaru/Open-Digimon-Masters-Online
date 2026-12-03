@@ -35,7 +35,7 @@ impl GameFixture {
             root.join("world.json"),
         )?);
         let bridge = PortalBridge::from_json(root.join("presence"))?;
-        let character = repo.character_by_id(100)?.expect("seeded character");
+        let character = repo.character_by_id(100).await?.expect("seeded character");
         bridge.upsert_map_presence(&character).await?;
         assert_eq!(
             bridge
