@@ -4042,29 +4042,20 @@ impl GameApplication {
         dest_map_id: i16,
         dest_x: i32,
         dest_y: i32,
-        new_channel: Option<u8>,
-        unlock_region: bool,
     ) -> Result<odmo_types::CharacterSummary, GameFlowError> {
         self.portal_bridge
             .remove_map_presence(character.map_id, character.channel, character.id)
             .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
 
-        if let Some(channel) = new_channel {
-            self.repository
-                .update_character_channel(character.id, channel)
-                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        }
         self.repository
             .update_character_map(character.id, dest_map_id, dest_x, dest_y)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
             .update_partner_position(character.id, dest_x, dest_y, 0.0)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        if unlock_region {
-            self.repository
-                .update_character_map_region(character.id, dest_map_id, true)
-                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        }
+        self.repository
+            .update_character_map_region(character.id, dest_map_id, true)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let updated = self
             .repository
@@ -4100,15 +4091,18 @@ impl GameApplication {
             return Ok(vec![SvrSelectPortalFailurePacket { skipped: 0 }.encode()]);
         };
 
-        let updated = self.transition_character_map(
-            session,
-            &character,
-            character.map_id,
-            character.x,
-            character.y,
-            Some(target_channel),
-            false,
-        )?;
+        let updated = match self.map_departure.change_channel(character_id, target_channel) {
+            Ok(character) => character,
+            Err(GameFlowError::ChannelUnavailable(_)) => {
+                return Ok(vec![SvrSelectPortalFailurePacket { skipped: 0 }.encode()]);
+            }
+            Err(error) => return Err(error),
+        };
+        self.broadcast_party_member_map_change(&updated);
+        session.registered_map_presence = false;
+        session.viewed_characters.clear();
+        session.viewed_mobs.clear();
+        session.viewed_drops.clear();
 
         Ok(vec![
             MapSwapPacket {
@@ -5125,8 +5119,6 @@ impl GameApplication {
             dest_map_id,
             dest_x,
             dest_y,
-            None,
-            true,
         )?;
 
         let mut responses = vec![
@@ -12259,6 +12251,8 @@ impl GameSessionFactory {
 
 #[derive(Debug, Error)]
 pub enum GameFlowError {
+    #[error("channel {0} is unavailable")]
+    ChannelUnavailable(u8),
     #[error("missing game session ticket for account {0}")]
     MissingSessionTicket(AccountId),
     #[error("character {0} not found for bootstrap")]
@@ -14400,6 +14394,18 @@ mod tests {
             character.partner_x = x;
             character.partner_y = y;
             character.partner_z = 0.0;
+            Ok(character.clone())
+        }
+        fn transition_character_channel(
+            &self,
+            character_id: u64,
+            channel: u8,
+        ) -> anyhow::Result<CharacterSummary> {
+            let mut characters = self.characters.write().expect("repo poisoned");
+            let character = characters
+                .get_mut(&character_id)
+                .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+            crate::map_departure::apply_channel_change(character, channel)?;
             Ok(character.clone())
         }
         fn switch_partner(

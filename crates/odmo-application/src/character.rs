@@ -106,6 +106,11 @@ pub trait CharacterRepository: Send + Sync {
         x: i32,
         y: i32,
     ) -> anyhow::Result<CharacterSummary>;
+    fn transition_character_channel(
+        &self,
+        character_id: u64,
+        channel: u8,
+    ) -> anyhow::Result<CharacterSummary>;
     fn update_character_channel(&self, _character_id: u64, _channel: u8) -> anyhow::Result<()> {
         Ok(())
     }
@@ -957,6 +962,20 @@ mod tests {
             character.partner_x = x;
             character.partner_y = y;
             character.partner_z = 0.0;
+            Ok(character.clone())
+        }
+        fn transition_character_channel(
+            &self,
+            character_id: u64,
+            channel: u8,
+        ) -> anyhow::Result<CharacterSummary> {
+            let mut accounts = self.characters_by_account.write().expect("repo poisoned");
+            let character = accounts
+                .values_mut()
+                .flatten()
+                .find(|character| character.id == character_id)
+                .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+            crate::map_departure::apply_channel_change(character, channel)?;
             Ok(character.clone())
         }
         fn update_user_settings(

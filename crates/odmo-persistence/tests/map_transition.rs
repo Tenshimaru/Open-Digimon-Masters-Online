@@ -310,6 +310,248 @@ async fn tagged_pool(db: &TestDb, tag: &'static str) -> anyhow::Result<sqlx::PgP
         .await?)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_rejected_channel_change_preserves_presence_and_session() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = Arc::new(db.repository());
+    repo.seed_demo_world().await?;
+    let before = repo.character_by_id(100)?.unwrap();
+    let target = before
+        .available_channels
+        .iter()
+        .find(|entry| entry.channel != before.channel)
+        .expect("seeded alternate channel")
+        .channel;
+    let store = db.portal_store();
+    store.upsert_map_presence(&before)?;
+    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone()))?;
+    sqlx::query("CREATE FUNCTION reject_channel_change() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'channel change rejected'; END; $$ LANGUAGE plpgsql")
+        .execute(db.pool()).await?;
+    sqlx::query("CREATE TRIGGER reject_channel_change BEFORE UPDATE OF channel ON characters FOR EACH ROW EXECUTE FUNCTION reject_channel_change()")
+        .execute(db.pool()).await?;
+    let mut session = GameSession::new(300);
+    session.account_id = Some(before.account_id);
+    session.character_id = Some(before.id);
+    session.registered_map_presence = true;
+    assert!(
+        app.handle_request(
+            &mut session,
+            GameRequest::ChangeChannel {
+                channel: u32::from(target)
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        repo.character_by_id(before.id)?.unwrap().channel,
+        before.channel
+    );
+    assert_eq!(
+        store
+            .load_map_presence(before.map_id, before.channel)?
+            .len(),
+        1
+    );
+    assert!(session.registered_map_presence);
+    sqlx::query("DROP TRIGGER reject_channel_change ON characters")
+        .execute(db.pool())
+        .await?;
+    sqlx::query("CREATE FUNCTION reject_channel_presence_delete() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'channel presence cleanup rejected'; END; $$ LANGUAGE plpgsql")
+        .execute(db.pool()).await?;
+    sqlx::query("CREATE TRIGGER reject_channel_presence_delete BEFORE DELETE ON map_presence FOR EACH ROW EXECUTE FUNCTION reject_channel_presence_delete()")
+        .execute(db.pool()).await?;
+    assert!(
+        app.handle_request(
+            &mut session,
+            GameRequest::ChangeChannel {
+                channel: u32::from(target)
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        repo.character_by_id(before.id)?.unwrap().channel,
+        before.channel
+    );
+    assert_eq!(
+        store
+            .load_map_presence(before.map_id, before.channel)?
+            .len(),
+        1
+    );
+    assert!(session.registered_map_presence);
+    sqlx::query("DROP TRIGGER reject_channel_presence_delete ON map_presence")
+        .execute(db.pool())
+        .await?;
+    let packets = app.handle_request(
+        &mut session,
+        GameRequest::ChangeChannel {
+            channel: u32::from(target),
+        },
+    )?;
+    assert_eq!(
+        odmo_protocol::PacketReader::from_frame(packets.last().unwrap())?.packet_type,
+        1709
+    );
+    assert_eq!(repo.character_by_id(before.id)?.unwrap().channel, target);
+    assert!(
+        store
+            .load_map_presence(before.map_id, before.channel)?
+            .is_empty()
+    );
+    assert!(!session.registered_map_presence);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_channel_commit_preserves_current_position_and_rejections() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+    let before = repo.character_by_id(100)?.unwrap();
+    let target = before
+        .available_channels
+        .iter()
+        .find(|entry| entry.channel != before.channel)
+        .unwrap()
+        .channel;
+    db.portal_store().upsert_map_presence(&before)?;
+    repo.update_character_position(before.id, 123, 456, 7.0)?;
+    repo.update_partner_position(before.id, 321, 654, 9.0)?;
+    let changed = repo.change_channel(before.id, target)?;
+    assert_eq!(changed.channel, target);
+    assert_eq!(
+        location(&changed),
+        (before.map_id, 123, 456, 7.0, 123, 456, 0.0)
+    );
+    assert_eq!(
+        serde_json::to_value(&changed)?,
+        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?
+    );
+    assert!(
+        db.portal_store()
+            .load_map_presence(before.map_id, before.channel)?
+            .is_empty()
+    );
+    db.portal_store().upsert_map_presence(&changed)?;
+    let unavailable = (0..=u8::MAX)
+        .find(|channel| {
+            !changed
+                .available_channels
+                .iter()
+                .any(|entry| entry.channel == *channel)
+        })
+        .unwrap();
+    assert!(
+        matches!(repo.change_channel(before.id, unavailable), Err(GameFlowError::ChannelUnavailable(channel)) if channel == unavailable)
+    );
+    assert_eq!(
+        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?,
+        serde_json::to_value(&changed)?
+    );
+    assert_eq!(
+        db.portal_store()
+            .load_map_presence(changed.map_id, changed.channel)?
+            .len(),
+        1
+    );
+    assert!(repo.transition_character_channel(999_999, target).is_err());
+    sqlx::query(r#"CREATE FUNCTION corrupt_channel_inventory() RETURNS trigger AS $$ BEGIN NEW.inventory = '"invalid"'::jsonb; RETURN NEW; END; $$ LANGUAGE plpgsql"#)
+        .execute(db.pool()).await?;
+    sqlx::query("CREATE TRIGGER corrupt_channel_inventory BEFORE UPDATE OF channel ON characters FOR EACH ROW EXECUTE FUNCTION corrupt_channel_inventory()")
+        .execute(db.pool()).await?;
+    assert!(repo.change_channel(before.id, before.channel).is_err());
+    assert_eq!(
+        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?,
+        serde_json::to_value(&changed)?
+    );
+    assert_eq!(
+        db.portal_store()
+            .load_map_presence(changed.map_id, changed.channel)?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn json_channel_replacement_failure_preserves_memory_file_and_presence() -> anyhow::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = JsonFixture::new()?;
+    let repo = Arc::new(JsonRepository::open_or_create(
+        fixture.repo.path().to_path_buf(),
+    )?);
+    let bridge = PortalBridge::from_json(fixture.root.join("presence"))?;
+    let before = repo.character_by_id(100)?.unwrap();
+    let target = before
+        .available_channels
+        .iter()
+        .find(|entry| entry.channel != before.channel)
+        .unwrap()
+        .channel;
+    bridge.upsert_map_presence(&before)?;
+    let app = GameApplication::try_new(
+        GameServiceConfig {
+            portal_state_dir: fixture.root.join("presence"),
+        },
+        repo.clone(),
+        bridge.clone(),
+    )?;
+    let original = fs::read(repo.path())?;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(repo.path())?;
+    let mut session = GameSession::new(300);
+    session.account_id = Some(before.account_id);
+    session.character_id = Some(before.id);
+    session.registered_map_presence = true;
+    assert!(
+        app.handle_request(
+            &mut session,
+            GameRequest::ChangeChannel {
+                channel: u32::from(target)
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?,
+        serde_json::to_value(&before)?
+    );
+    assert_eq!(fs::read(repo.path())?, original);
+    assert_eq!(
+        bridge
+            .load_map_presence(before.map_id, before.channel)?
+            .len(),
+        1
+    );
+    assert!(session.registered_map_presence);
+    drop(held);
+    app.handle_request(
+        &mut session,
+        GameRequest::ChangeChannel {
+            channel: u32::from(target),
+        },
+    )?;
+    let persisted = JsonRepository::open_or_create(repo.path().to_path_buf())?
+        .character_by_id(before.id)?
+        .unwrap();
+    assert_eq!(persisted.channel, target);
+    assert_eq!(
+        serde_json::to_value(repo.character_by_id(before.id)?.unwrap())?,
+        serde_json::to_value(persisted)?
+    );
+    assert!(
+        bridge
+            .load_map_presence(before.map_id, before.channel)?
+            .is_empty()
+    );
+    assert!(!session.registered_map_presence);
+    Ok(())
+}
+
 async fn wait_for_blocker(pool: &sqlx::PgPool, tag: &str, blocker: i32) -> anyhow::Result<i32> {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {

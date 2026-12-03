@@ -182,7 +182,50 @@ async fn transition_map_conn(
     row_to_character(row)
 }
 
+async fn transition_channel_conn(
+    conn: &mut sqlx::PgConnection,
+    character: &CharacterSummary,
+    channel: u8,
+) -> anyhow::Result<CharacterSummary> {
+    odmo_application::map_departure::validate_channel(character, channel)?;
+    let row: CharacterDb = sqlx::query_as(concat!(
+        "UPDATE characters SET channel = $1, partner_current_x = current_x, ",
+        "partner_current_y = current_y, partner_current_z = 0.0 WHERE id = $2 RETURNING ",
+        character_cols!()
+    ))
+    .bind(i16::from(channel))
+    .bind(u64_to_i64(character.id, "characters.id")?)
+    .fetch_one(conn)
+    .await?;
+    row_to_character(row)
+}
+
 impl MapDeparture for PgRepository {
+    fn change_channel(
+        &self,
+        character_id: u64,
+        channel: u8,
+    ) -> Result<CharacterSummary, GameFlowError> {
+        let pool = self.pool().clone();
+        let result: anyhow::Result<CharacterSummary> = self.block_on(async move {
+            let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
+            let mut tx = pool.begin().await?;
+            let old = lock_character_conn(&mut tx, character_id_i64).await?;
+            let committed = transition_channel_conn(&mut tx, &old, channel).await?;
+            sqlx::query(
+                "DELETE FROM map_presence WHERE character_id = $1 AND map_id = $2 AND channel = $3",
+            )
+            .bind(character_id_i64)
+            .bind(old.map_id)
+            .bind(i16::from(old.channel))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(committed)
+        });
+        result.map_err(odmo_application::map_departure::channel_change_error)
+    }
+
     fn depart(
         &self,
         character_id: u64,
@@ -863,6 +906,21 @@ impl CharacterRepository for PgRepository {
         self.block_on(async move {
             let mut tx = pool.begin().await?;
             let committed = transition_map_conn(&mut tx, character_id, map_id, x, y).await?;
+            tx.commit().await?;
+            Ok(committed)
+        })
+    }
+
+    fn transition_character_channel(
+        &self,
+        character_id: u64,
+        channel: u8,
+    ) -> anyhow::Result<CharacterSummary> {
+        let pool = self.pool().clone();
+        self.block_on(async move {
+            let mut tx = pool.begin().await?;
+            let old = lock_character_conn(&mut tx, u64_to_i64(character_id, "characters.id")?).await?;
+            let committed = transition_channel_conn(&mut tx, &old, channel).await?;
             tx.commit().await?;
             Ok(committed)
         })

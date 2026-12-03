@@ -5,9 +5,54 @@ use odmo_types::CharacterSummary;
 use crate::game::{GameFlowError, GameRepository};
 use crate::portal::{PortalBridge, PortalStore};
 
+#[derive(Debug, thiserror::Error)]
+#[error("channel {0} is unavailable")]
+pub struct ChannelUnavailable(pub u8);
+
+pub fn validate_channel(
+    character: &CharacterSummary,
+    channel: u8,
+) -> Result<(), ChannelUnavailable> {
+    if character
+        .available_channels
+        .iter()
+        .any(|entry| entry.channel == channel)
+    {
+        Ok(())
+    } else {
+        Err(ChannelUnavailable(channel))
+    }
+}
+
+pub fn apply_channel_change(
+    character: &mut CharacterSummary,
+    channel: u8,
+) -> Result<(), ChannelUnavailable> {
+    validate_channel(character, channel)?;
+    character.channel = channel;
+    character.partner_x = character.x;
+    character.partner_y = character.y;
+    character.partner_z = 0.0;
+    Ok(())
+}
+
+pub fn channel_change_error(error: anyhow::Error) -> GameFlowError {
+    if let Some(ChannelUnavailable(channel)) = error.downcast_ref::<ChannelUnavailable>() {
+        GameFlowError::ChannelUnavailable(*channel)
+    } else {
+        GameFlowError::Storage(error.to_string())
+    }
+}
+
 /// Returns only after committing location and removing previous map presence.
 /// Sequential stores can retain a location commit when later cleanup fails.
 pub trait MapDeparture: Send + Sync {
+    /// Preserve current position instead of replaying a caller's earlier snapshot.
+    fn change_channel(
+        &self,
+        character_id: u64,
+        channel: u8,
+    ) -> Result<CharacterSummary, GameFlowError>;
     fn depart(
         &self,
         character_id: u64,
@@ -74,6 +119,26 @@ pub(crate) fn sequential_departure(
 }
 
 impl MapDeparture for SequentialMapDeparture {
+    fn change_channel(
+        &self,
+        character_id: u64,
+        channel: u8,
+    ) -> Result<CharacterSummary, GameFlowError> {
+        let before = self
+            .repository
+            .character_by_id(character_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+        let committed = self
+            .repository
+            .transition_character_channel(character_id, channel)
+            .map_err(channel_change_error)?;
+        self.portal_bridge
+            .remove_map_presence(before.map_id, before.channel, character_id)
+            .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
+        Ok(committed)
+    }
+
     fn depart(
         &self,
         character_id: u64,
