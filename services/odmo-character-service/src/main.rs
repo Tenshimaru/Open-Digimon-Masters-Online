@@ -144,7 +144,7 @@ async fn serve_client(
             }
         };
 
-        match app.handle_request(session, request) {
+        match app.handle_request(session, request).await {
             Ok(responses) => {
                 info!("sending {} character response(s)", responses.len());
                 for response in responses {

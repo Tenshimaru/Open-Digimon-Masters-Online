@@ -221,7 +221,7 @@ impl AccountApplication {
                     .find(|s| s.id == server_id as u32 || (server_id == 0 && s.id == 1))
                     .ok_or(AccountFlowError::UnknownServer(server_id as u32))?;
 
-                let access_code = self.issue_transfer_ticket(account_id, server.id)?;
+                let access_code = self.issue_transfer_ticket(account_id, server.id).await?;
 
                 let mut responses = Vec::new();
                 if self.config.use_resource_hash
@@ -315,7 +315,7 @@ impl AccountApplication {
 
     /// Issue the ticket the character service consumes, keyed by a fresh access code
     /// that only this login's client receives. Returns the access code.
-    fn issue_transfer_ticket(
+    async fn issue_transfer_ticket(
         &self,
         account_id: AccountId,
         server_id: u32,
@@ -329,6 +329,7 @@ impl AccountApplication {
 
         self.portal_bridge
             .store_transfer_ticket(&ticket)
+            .await
             .map_err(|error| AccountFlowError::Storage(error.to_string()))?;
         let mut state = self.write_state();
         state.transfer_tickets.insert(account_id, ticket);
@@ -620,6 +621,7 @@ mod tests {
         let ticket = crate::portal::PortalBridge::from_json(portal_state_dir)
             .expect("bridge")
             .consume_transfer_ticket(1)
+            .await
             .expect("read ticket")
             .expect("ticket issued");
         assert!(crate::portal::access_code_matches(

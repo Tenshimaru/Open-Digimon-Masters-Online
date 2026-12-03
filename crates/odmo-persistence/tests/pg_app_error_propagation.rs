@@ -107,8 +107,7 @@ async fn account_app_propagates_pg_transfer_ticket_and_resource_hash_errors() ->
                 cpu: "TestCPU".to_string(),
                 gpu: "TestGPU".to_string(),
             }),
-        )
-        .await?;
+        ).await?;
     assert!(!login_res.is_empty());
 
     // Mark secondary password verified so ConnectCharacterServer proceeds to issue_transfer_ticket,
@@ -122,8 +121,7 @@ async fn account_app_propagates_pg_transfer_ticket_and_resource_hash_errors() ->
         .handle_request(
             &mut session,
             AccountRequest::ConnectCharacterServer { server_id: 1 },
-        )
-        .await
+        ).await
         .expect_err("FK violation on transfer_tickets must propagate");
     assert!(matches!(fk_err, AccountFlowError::Storage(_)));
     assert!(AccountApplication::failure_packet(&fk_err).is_none());
@@ -142,8 +140,7 @@ async fn account_app_propagates_pg_transfer_ticket_and_resource_hash_errors() ->
                 cpu: "TestCPU".to_string(),
                 gpu: "TestGPU".to_string(),
             }),
-        )
-        .await
+        ).await
         .expect_err("missing server_config must propagate as AccountFlowError::Storage");
     assert!(matches!(hash_err, AccountFlowError::Storage(_)));
 
@@ -158,15 +155,13 @@ async fn account_app_propagates_pg_transfer_ticket_and_resource_hash_errors() ->
                 cpu: "TestCPU".to_string(),
                 gpu: "TestGPU".to_string(),
             }),
-        )
-        .await
+        ).await
         .expect_err("closed pool must return Storage error on Login");
     assert!(matches!(closed_login, AccountFlowError::Storage(_)));
     assert!(AccountApplication::failure_packet(&closed_login).is_none());
 
     let closed_servers = app
-        .handle_request(&mut session, AccountRequest::LoadServerList)
-        .await
+        .handle_request(&mut session, AccountRequest::LoadServerList).await
         .expect_err("closed pool must return Storage error on LoadServerList");
     assert!(matches!(closed_servers, AccountFlowError::Storage(_)));
 
@@ -198,7 +193,7 @@ async fn character_app_propagates_pg_ticket_and_map_repair_errors() -> anyhow::R
         token: access_code.to_string(),
         account_id: 1,
         server_id: 1,
-    })?;
+    }).await?;
 
     let mut session = CharacterSession::new(200);
     let list = app.handle_request(
@@ -207,7 +202,7 @@ async fn character_app_propagates_pg_ticket_and_map_repair_errors() -> anyhow::R
             account_id: 1,
             access_code,
         },
-    )?;
+    ).await?;
     assert!(!list.is_empty());
 
     // Break game_session_tickets so store_game_session_ticket fails explicitly during GetCharacterPosition.
@@ -215,7 +210,7 @@ async fn character_app_propagates_pg_ticket_and_map_repair_errors() -> anyhow::R
         .execute(db.pool())
         .await?;
     let ticket_err = app
-        .handle_request(&mut session, CharacterRequest::GetCharacterPosition { slot: 0 })
+        .handle_request(&mut session, CharacterRequest::GetCharacterPosition { slot: 0 }).await
         .expect_err("store_game_session_ticket failure must propagate");
     assert!(matches!(ticket_err, CharacterFlowError::Storage(_)));
 
@@ -250,7 +245,7 @@ async fn character_app_propagates_pg_ticket_and_map_repair_errors() -> anyhow::R
     .await?;
 
     let map_err = app
-        .handle_request(&mut session, CharacterRequest::GetCharacterPosition { slot: 0 })
+        .handle_request(&mut session, CharacterRequest::GetCharacterPosition { slot: 0 }).await
         .expect_err("update_character_map failure must propagate");
     assert!(matches!(map_err, CharacterFlowError::Storage(_)));
 
@@ -266,7 +261,7 @@ async fn character_app_propagates_pg_ticket_and_map_repair_errors() -> anyhow::R
                 partner_model: 31001,
                 partner_name: "ClosedPartner".to_string(),
             },
-        )
+        ).await
         .expect_err("closed pool must return Storage error on CreateCharacter");
     assert!(matches!(create_err, CharacterFlowError::Storage(_)));
 
@@ -434,7 +429,7 @@ async fn game_app_economy_never_pays_or_sells_for_zero_on_catalog_error() -> any
 
     for (label, req) in economy_requests {
         let err = app
-            .handle_request(&mut session, req)
+            .handle_request(&mut session, req).await
             .expect_err(&format!("{label} must propagate item_assets Storage error"));
         assert!(
             matches!(err, GameFlowError::Storage(_)),
@@ -495,7 +490,7 @@ async fn game_app_economy_never_pays_or_sells_for_zero_on_catalog_error() -> any
         ),
     ] {
         let err = app
-            .handle_request(&mut session, req)
+            .handle_request(&mut session, req).await
             .expect_err(&format!("{label} must propagate shop_by_npc Storage error"));
         assert!(matches!(err, GameFlowError::Storage(_)));
     }
@@ -552,7 +547,7 @@ async fn game_app_tamer_shop_buy_never_charges_buyer_if_seller_lookup_fails() ->
                 item_id: 5101,
                 amount: 1,
             },
-        )
+        ).await
         .expect_err("corrupt seller row must fail before debiting buyer");
     assert!(matches!(err, GameFlowError::Storage(_)));
 
@@ -579,7 +574,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
             token: "777".to_string(),
             account_id: 1,
             character_id: 100,
-        })?;
+        }).await?;
         sqlx::query("UPDATE characters SET union_hack_slots = '{\"bad\":true}'::jsonb WHERE id = 100")
             .execute(db.pool())
             .await?;
@@ -599,7 +594,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
                     account_id: 1,
                     access_code: 777,
                 },
-            )
+            ).await
             .expect_err("corrupt union_hack_slots must propagate as Storage error");
         assert!(matches!(err, GameFlowError::Storage(_)));
     }
@@ -621,7 +616,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
         let mut no_acc_session = GameSession::new(401);
         no_acc_session.character_id = Some(100);
         no_acc_session.account_id = None;
-        let ok_res = app.handle_request(&mut no_acc_session, GameRequest::ComplementarInformation)?;
+        let ok_res = app.handle_request(&mut no_acc_session, GameRequest::ComplementarInformation).await?;
         assert!(!ok_res.is_empty());
 
         // Drop mails table so purge_expired_mails / list_mails_by_character fails explicitly.
@@ -630,7 +625,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
         fail_session.account_id = Some(1);
         fail_session.character_id = Some(100);
         let err = app
-            .handle_request(&mut fail_session, GameRequest::ComplementarInformation)
+            .handle_request(&mut fail_session, GameRequest::ComplementarInformation).await
             .expect_err("missing mails table must propagate Storage error");
         assert!(matches!(err, GameFlowError::Storage(_)));
     }
@@ -669,7 +664,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
         .execute(db.pool())
         .await?;
         let warp_err = app
-            .handle_request(&mut session, GameRequest::WarpGate { portal_id: 105001 })
+            .handle_request(&mut session, GameRequest::WarpGate { portal_id: 105001 }).await
             .expect_err("WarpGate must propagate update_character_map_region failure");
         assert!(matches!(warp_err, GameFlowError::Storage(_)));
 
@@ -712,7 +707,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
             ("LootItem", GameRequest::LootItem { drop_handler: 50000 }),
         ] {
             let err = app
-                .handle_request(&mut session, req)
+                .handle_request(&mut session, req).await
                 .expect_err(&format!("{label} on closed pool must return Err"));
             assert!(
                 matches!(
@@ -752,14 +747,14 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
             GameRequest::PartyInvite {
                 target_name: "GmTamer".to_string(),
             },
-        )?;
+        ).await?;
         app.handle_request(
             &mut peer_session,
             GameRequest::PartyInviteResponse {
                 result_type: 1,
                 inviter_name: "AdminTamer".to_string(),
             },
-        )?;
+        ).await?;
 
         // Corrupt peer 200 so broadcast_party_member_map_change fails when loading peer 200.
         sqlx::query("UPDATE characters SET inventory = '123'::jsonb WHERE id = 200")
@@ -770,7 +765,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
         let warp_ok = app.handle_request(
             &mut leader_session,
             GameRequest::WarpGate { portal_id: 105001 },
-        )?;
+        ).await?;
         assert!(!warp_ok.is_empty());
         let moved = repo.character_by_id(100)?.expect("leader 100");
         assert_eq!(moved.map_id, 3);

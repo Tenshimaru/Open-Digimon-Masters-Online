@@ -228,7 +228,7 @@ async fn serve_client(
     if let Some(character_id) = session.character_id {
         broadcast.unregister(character_id);
     }
-    match app.handle_disconnect(session) {
+    match app.handle_disconnect(session).await {
         Ok(()) => result,
         Err(error) => {
             warn!("failed to handle game disconnect cleanup: {error}");
@@ -340,7 +340,7 @@ async fn run_client(
             }
         }
 
-        match app.handle_request(session, request) {
+        match app.handle_request(session, request).await {
             Ok(responses) => {
                 if let (None, Some(character_id)) = (&broadcast_rx, session.character_id) {
                     let rx = broadcast.register(character_id);
