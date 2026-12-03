@@ -2089,6 +2089,8 @@ impl CharacterRepository for PgRepository {
 
 impl CharacterAccountRepository for PgRepository {
     fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
-        odmo_application::account::AccountRepository::account_by_id(self, account_id)
+        self.block_on(odmo_application::account::AccountRepository::account_by_id(
+            self, account_id,
+        ))
     }
 }

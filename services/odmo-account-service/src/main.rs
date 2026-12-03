@@ -146,7 +146,7 @@ async fn serve_client(
             }
         };
 
-        match app.handle_request(session, request) {
+        match app.handle_request(session, request).await {
             Ok(responses) => {
                 for response in responses {
                     let modern = ensure_modern_frame(&response);

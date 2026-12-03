@@ -98,15 +98,17 @@ async fn account_app_propagates_pg_transfer_ticket_and_resource_hash_errors() ->
 
     // Authenticate account 1 (admin, no secondary password).
     let mut session = AccountSession::new(100);
-    let login_res = app.handle_request(
-        &mut session,
-        AccountRequest::Login(LoginPayload {
-            username: "admin".to_string(),
-            password: "admin".to_string(),
-            cpu: "TestCPU".to_string(),
-            gpu: "TestGPU".to_string(),
-        }),
-    )?;
+    let login_res = app
+        .handle_request(
+            &mut session,
+            AccountRequest::Login(LoginPayload {
+                username: "admin".to_string(),
+                password: "admin".to_string(),
+                cpu: "TestCPU".to_string(),
+                gpu: "TestGPU".to_string(),
+            }),
+        )
+        .await?;
     assert!(!login_res.is_empty());
 
     // Mark secondary password verified so ConnectCharacterServer proceeds to issue_transfer_ticket,
@@ -121,6 +123,7 @@ async fn account_app_propagates_pg_transfer_ticket_and_resource_hash_errors() ->
             &mut session,
             AccountRequest::ConnectCharacterServer { server_id: 1 },
         )
+        .await
         .expect_err("FK violation on transfer_tickets must propagate");
     assert!(matches!(fk_err, AccountFlowError::Storage(_)));
     assert!(AccountApplication::failure_packet(&fk_err).is_none());
@@ -140,6 +143,7 @@ async fn account_app_propagates_pg_transfer_ticket_and_resource_hash_errors() ->
                 gpu: "TestGPU".to_string(),
             }),
         )
+        .await
         .expect_err("missing server_config must propagate as AccountFlowError::Storage");
     assert!(matches!(hash_err, AccountFlowError::Storage(_)));
 
@@ -155,12 +159,14 @@ async fn account_app_propagates_pg_transfer_ticket_and_resource_hash_errors() ->
                 gpu: "TestGPU".to_string(),
             }),
         )
+        .await
         .expect_err("closed pool must return Storage error on Login");
     assert!(matches!(closed_login, AccountFlowError::Storage(_)));
     assert!(AccountApplication::failure_packet(&closed_login).is_none());
 
     let closed_servers = app
         .handle_request(&mut session, AccountRequest::LoadServerList)
+        .await
         .expect_err("closed pool must return Storage error on LoadServerList");
     assert!(matches!(closed_servers, AccountFlowError::Storage(_)));
 

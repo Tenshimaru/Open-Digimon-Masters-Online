@@ -7,6 +7,7 @@ authors.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
 dashmap.workspace = true
 odmo-protocol = { path = "../odmo-protocol" }
 odmo-types = { path = "../odmo-types" }
@@ -18,3 +19,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tokio.workspace = true
