@@ -3137,6 +3137,29 @@ impl GameApplication {
                 }
                 .encode()])
             }
+            GameRequest::DigimonIncubaterList => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(vec![odmo_protocol::DigimonIncubaterListPacket {
+                    rows: vec![(0, 0, 0); 3],
+                }
+                .encode()])
+            }
+            GameRequest::DigimonFacilitation { .. } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(vec![odmo_protocol::DigimonFacilitationPacket {
+                    kind: 0,
+                    arg: 0,
+                }
+                .encode()])
+            }
+            GameRequest::DigimonExtraction { .. } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(vec![odmo_protocol::DigimonExtractionPacket { result: 0 }.encode()])
+            }
+            GameRequest::DigimonDataChange { .. } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(Vec::new())
+            }
             // SealOpen — open the seal at `seal_idx` and persist the change. Without
             // the legacy seal asset table we mark the seal as opened (amount = 1).
             GameRequest::SealOpen { seal_idx } => self.handle_seal_open(session, seal_idx),
