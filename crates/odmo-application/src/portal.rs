@@ -37,36 +37,37 @@ pub enum SocialNotificationKind {
 // Trait — the contract every backend must implement
 // ---------------------------------------------------------------------------
 
+#[async_trait::async_trait]
 pub trait PortalStore: Send + Sync + 'static {
     // Transfer tickets (account → character)
-    fn store_transfer_ticket(&self, ticket: &TransferTicket) -> anyhow::Result<()>;
-    fn consume_transfer_ticket(
+    async fn store_transfer_ticket(&self, ticket: &TransferTicket) -> anyhow::Result<()>;
+    async fn consume_transfer_ticket(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Option<TransferTicket>>;
 
     // Game session tickets (character → game)
-    fn store_game_session_ticket(&self, ticket: &GameSessionTicket) -> anyhow::Result<()>;
-    fn consume_game_session_ticket(
+    async fn store_game_session_ticket(&self, ticket: &GameSessionTicket) -> anyhow::Result<()>;
+    async fn consume_game_session_ticket(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Option<GameSessionTicket>>;
 
     // Social notifications
-    fn enqueue_social_notification(
+    async fn enqueue_social_notification(
         &self,
         character_id: CharacterId,
         notification: SocialNotification,
     ) -> anyhow::Result<()>;
-    fn consume_social_notifications(
+    async fn consume_social_notifications(
         &self,
         character_id: CharacterId,
     ) -> anyhow::Result<Vec<SocialNotification>>;
 
     // Map presence
-    fn load_map_presence(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<CharacterSummary>>;
-    fn upsert_map_presence(&self, character: &CharacterSummary) -> anyhow::Result<()>;
-    fn remove_map_presence(
+    async fn load_map_presence(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<CharacterSummary>>;
+    async fn upsert_map_presence(&self, character: &CharacterSummary) -> anyhow::Result<()>;
+    async fn remove_map_presence(
         &self,
         map_id: i16,
         channel: u8,
@@ -128,8 +129,9 @@ impl JsonPortalBridge {
     }
 }
 
+#[async_trait::async_trait]
 impl PortalStore for JsonPortalBridge {
-    fn store_transfer_ticket(&self, ticket: &TransferTicket) -> anyhow::Result<()> {
+    async fn store_transfer_ticket(&self, ticket: &TransferTicket) -> anyhow::Result<()> {
         let path = self.ticket_path(ticket.account_id);
         let payload = serde_json::to_vec_pretty(ticket)?;
         fs::write(&path, payload)
@@ -137,7 +139,7 @@ impl PortalStore for JsonPortalBridge {
         Ok(())
     }
 
-    fn consume_transfer_ticket(
+    async fn consume_transfer_ticket(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Option<TransferTicket>> {
@@ -154,7 +156,7 @@ impl PortalStore for JsonPortalBridge {
         Ok(Some(ticket))
     }
 
-    fn store_game_session_ticket(&self, ticket: &GameSessionTicket) -> anyhow::Result<()> {
+    async fn store_game_session_ticket(&self, ticket: &GameSessionTicket) -> anyhow::Result<()> {
         let path = self.game_ticket_path(ticket.account_id);
         let payload = serde_json::to_vec_pretty(ticket)?;
         fs::write(&path, payload)
@@ -162,7 +164,7 @@ impl PortalStore for JsonPortalBridge {
         Ok(())
     }
 
-    fn consume_game_session_ticket(
+    async fn consume_game_session_ticket(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Option<GameSessionTicket>> {
@@ -177,7 +179,7 @@ impl PortalStore for JsonPortalBridge {
         Ok(Some(ticket))
     }
 
-    fn enqueue_social_notification(
+    async fn enqueue_social_notification(
         &self,
         character_id: CharacterId,
         notification: SocialNotification,
@@ -191,7 +193,7 @@ impl PortalStore for JsonPortalBridge {
         Ok(())
     }
 
-    fn consume_social_notifications(
+    async fn consume_social_notifications(
         &self,
         character_id: CharacterId,
     ) -> anyhow::Result<Vec<SocialNotification>> {
@@ -204,7 +206,7 @@ impl PortalStore for JsonPortalBridge {
         Ok(notifications)
     }
 
-    fn load_map_presence(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<CharacterSummary>> {
+    async fn load_map_presence(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<CharacterSummary>> {
         let path = self.map_presence_path(map_id, channel);
         if !path.exists() {
             return Ok(Vec::new());
@@ -225,8 +227,8 @@ impl PortalStore for JsonPortalBridge {
         }
     }
 
-    fn upsert_map_presence(&self, character: &CharacterSummary) -> anyhow::Result<()> {
-        let mut entries = self.load_map_presence(character.map_id, character.channel)?;
+    async fn upsert_map_presence(&self, character: &CharacterSummary) -> anyhow::Result<()> {
+        let mut entries = self.load_map_presence(character.map_id, character.channel).await?;
         entries.retain(|entry| entry.id != character.id);
         entries.push(character.clone());
         let path = self.map_presence_path(character.map_id, character.channel);
@@ -236,13 +238,13 @@ impl PortalStore for JsonPortalBridge {
         Ok(())
     }
 
-    fn remove_map_presence(
+    async fn remove_map_presence(
         &self,
         map_id: i16,
         channel: u8,
         character_id: CharacterId,
     ) -> anyhow::Result<Vec<CharacterSummary>> {
-        let mut entries = self.load_map_presence(map_id, channel)?;
+        let mut entries = self.load_map_presence(map_id, channel).await?;
         let before_len = entries.len();
         entries.retain(|entry| entry.id != character_id);
         let path = self.map_presence_path(map_id, channel);
@@ -291,57 +293,58 @@ impl PortalBridge {
         Ok(Self::from_store(JsonPortalBridge::new(root)?))
     }
 
-    pub fn store_transfer_ticket(&self, ticket: &TransferTicket) -> anyhow::Result<()> {
-        self.inner.store_transfer_ticket(ticket)
+    pub async fn store_transfer_ticket(&self, ticket: &TransferTicket) -> anyhow::Result<()> {
+        self.inner.store_transfer_ticket(ticket).await
     }
 
-    pub fn consume_transfer_ticket(
+    pub async fn consume_transfer_ticket(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Option<TransferTicket>> {
-        self.inner.consume_transfer_ticket(account_id)
+        self.inner.consume_transfer_ticket(account_id).await
     }
 
-    pub fn store_game_session_ticket(&self, ticket: &GameSessionTicket) -> anyhow::Result<()> {
-        self.inner.store_game_session_ticket(ticket)
+    pub async fn store_game_session_ticket(&self, ticket: &GameSessionTicket) -> anyhow::Result<()> {
+        self.inner.store_game_session_ticket(ticket).await
     }
 
-    pub fn consume_game_session_ticket(
+    pub async fn consume_game_session_ticket(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Option<GameSessionTicket>> {
-        self.inner.consume_game_session_ticket(account_id)
+        self.inner.consume_game_session_ticket(account_id).await
     }
 
-    pub fn enqueue_social_notification(
+    pub async fn enqueue_social_notification(
         &self,
         character_id: CharacterId,
         notification: SocialNotification,
     ) -> anyhow::Result<()> {
         self.inner
             .enqueue_social_notification(character_id, notification)
+            .await
     }
 
-    pub fn consume_social_notifications(
+    pub async fn consume_social_notifications(
         &self,
         character_id: CharacterId,
     ) -> anyhow::Result<Vec<SocialNotification>> {
-        self.inner.consume_social_notifications(character_id)
+        self.inner.consume_social_notifications(character_id).await
     }
 
-    pub fn load_map_presence(
+    pub async fn load_map_presence(
         &self,
         map_id: i16,
         channel: u8,
     ) -> anyhow::Result<Vec<CharacterSummary>> {
-        self.inner.load_map_presence(map_id, channel)
+        self.inner.load_map_presence(map_id, channel).await
     }
 
-    pub fn upsert_map_presence(&self, character: &CharacterSummary) -> anyhow::Result<()> {
-        self.inner.upsert_map_presence(character)
+    pub async fn upsert_map_presence(&self, character: &CharacterSummary) -> anyhow::Result<()> {
+        self.inner.upsert_map_presence(character).await
     }
 
-    pub fn remove_map_presence(
+    pub async fn remove_map_presence(
         &self,
         map_id: i16,
         channel: u8,
@@ -349,5 +352,6 @@ impl PortalBridge {
     ) -> anyhow::Result<Vec<CharacterSummary>> {
         self.inner
             .remove_map_presence(map_id, channel, character_id)
+            .await
     }
 }

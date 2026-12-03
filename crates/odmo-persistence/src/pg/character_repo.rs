@@ -240,16 +240,16 @@ async fn transition_channel_conn(
     row_to_character(row)
 }
 
+#[async_trait::async_trait]
 impl MapDeparture for PgRepository {
-    fn change_channel(
+    async fn change_channel(
         &self,
         character_id: u64,
         channel: u8,
     ) -> Result<CharacterSummary, GameFlowError> {
-        let pool = self.pool().clone();
-        let result: anyhow::Result<CharacterSummary> = self.block_on(async move {
+        let result: anyhow::Result<CharacterSummary> = async {
             let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-            let mut tx = pool.begin().await?;
+            let mut tx = self.pool().begin().await?;
             let old = lock_character_conn(&mut tx, character_id_i64).await?;
             let committed = transition_channel_conn(&mut tx, &old, channel).await?;
             sqlx::query!(
@@ -262,21 +262,21 @@ impl MapDeparture for PgRepository {
             .await?;
             tx.commit().await?;
             Ok(committed)
-        });
+        }
+        .await;
         result.map_err(odmo_application::map_departure::channel_change_error)
     }
 
-    fn depart(
+    async fn depart(
         &self,
         character_id: u64,
         map_id: i16,
         x: i32,
         y: i32,
     ) -> Result<CharacterSummary, GameFlowError> {
-        let pool = self.pool().clone();
-        let result: anyhow::Result<CharacterSummary> = self.block_on(async move {
+        let result: anyhow::Result<CharacterSummary> = async {
             let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
-            let mut tx = pool.begin().await?;
+            let mut tx = self.pool().begin().await?;
             // Lock character state before presence so registration and departure serialize.
             let old = lock_character_conn(&mut tx, character_id_i64).await?;
             let committed = transition_map_conn(&mut tx, character_id, map_id, x, y).await?;
@@ -290,7 +290,8 @@ impl MapDeparture for PgRepository {
             .await?;
             tx.commit().await?;
             Ok(committed)
-        });
+        }
+        .await;
         result.map_err(|error| GameFlowError::Storage(error.to_string()))
     }
 }

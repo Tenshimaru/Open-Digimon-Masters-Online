@@ -463,7 +463,7 @@ impl CharacterApplication {
         self
     }
 
-    pub fn handle_request(
+    pub async fn handle_request(
         &self,
         session: &mut CharacterSession,
         request: CharacterRequest,
@@ -480,7 +480,7 @@ impl CharacterApplication {
                 account_id,
                 access_code,
             } => {
-                self.authorize_account(account_id, access_code)?;
+                self.authorize_account(account_id, access_code).await?;
                 session.account_id = Some(account_id);
                 session.access_code = Some(access_code);
 
@@ -615,6 +615,7 @@ impl CharacterApplication {
                         account_id,
                         character_id: character.id,
                     })
+                    .await
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
 
                 Ok(vec![ConnectGameServerInfoPacket {
@@ -638,7 +639,7 @@ impl CharacterApplication {
         }
     }
 
-    fn authorize_account(
+    async fn authorize_account(
         &self,
         account_id: AccountId,
         access_code: u32,
@@ -646,6 +647,7 @@ impl CharacterApplication {
         let Some(ticket) = self
             .portal_bridge
             .consume_transfer_ticket(account_id)
+            .await
             .map_err(|_| CharacterFlowError::PortalBridgeUnavailable)?
         else {
             return Err(CharacterFlowError::MissingTransferTicket(account_id));
@@ -1137,8 +1139,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn request_characters_requires_transfer_ticket() {
+    #[tokio::test]
+    async fn request_characters_requires_transfer_ticket() {
         let app = CharacterApplication::new(
             CharacterServiceConfig {
                 game_server: odmo_types::GameServerTarget {
@@ -1158,7 +1160,7 @@ mod tests {
                     account_id: 1,
                     access_code: TEST_ACCESS_CODE,
                 },
-            )
+            ).await
             .expect_err("ticket should be required");
         assert!(matches!(
             error,
@@ -1168,8 +1170,8 @@ mod tests {
 
     const TEST_ACCESS_CODE: u32 = 4_242;
 
-    #[test]
-    fn request_characters_with_another_access_code_is_refused() {
+    #[tokio::test]
+    async fn request_characters_with_another_access_code_is_refused() {
         let portal_state_dir = unique_test_dir("character-wrong-code");
         let bridge =
             PortalBridge::from_json(portal_state_dir.clone()).expect("bridge should initialize");
@@ -1178,7 +1180,7 @@ mod tests {
                 token: TEST_ACCESS_CODE.to_string(),
                 account_id: 1,
                 server_id: 1,
-            })
+            }).await
             .expect("ticket should be stored");
         let app = CharacterApplication::new(
             CharacterServiceConfig {
@@ -1199,7 +1201,7 @@ mod tests {
                     account_id: 1,
                     access_code: TEST_ACCESS_CODE + 1,
                 },
-            )
+            ).await
             .expect_err("a guessed code is refused");
         assert!(matches!(
             error,
@@ -1213,13 +1215,13 @@ mod tests {
                     account_id: 1,
                     access_code: TEST_ACCESS_CODE,
                 },
-            )
+            ).await
             .is_err()
         );
     }
 
-    #[test]
-    fn request_characters_consumes_transfer_ticket_and_returns_list() {
+    #[tokio::test]
+    async fn request_characters_consumes_transfer_ticket_and_returns_list() {
         let portal_state_dir = unique_test_dir("character-with-ticket");
         let bridge =
             PortalBridge::from_json(portal_state_dir.clone()).expect("bridge should initialize");
@@ -1228,7 +1230,7 @@ mod tests {
                 token: TEST_ACCESS_CODE.to_string(),
                 account_id: 1,
                 server_id: 1,
-            })
+            }).await
             .expect("ticket should be stored");
 
         let app = CharacterApplication::new(
@@ -1250,13 +1252,13 @@ mod tests {
                     account_id: 1,
                     access_code: TEST_ACCESS_CODE,
                 },
-            )
+            ).await
             .expect("ticketed request should succeed");
         assert_eq!(responses.len(), 1);
     }
 
-    #[test]
-    fn create_character_returns_created_packet() {
+    #[tokio::test]
+    async fn create_character_returns_created_packet() {
         let portal_state_dir = unique_test_dir("character-create");
         let bridge =
             PortalBridge::from_json(portal_state_dir.clone()).expect("bridge should initialize");
@@ -1265,7 +1267,7 @@ mod tests {
                 token: TEST_ACCESS_CODE.to_string(),
                 account_id: 1,
                 server_id: 1,
-            })
+            }).await
             .expect("ticket should be stored");
 
         let app = CharacterApplication::new(
@@ -1286,7 +1288,7 @@ mod tests {
                 account_id: 1,
                 access_code: TEST_ACCESS_CODE,
             },
-        )
+        ).await
         .expect("authorization should succeed");
         let responses = app
             .handle_request(
@@ -1298,7 +1300,7 @@ mod tests {
                     partner_model: odmo_types::DEFAULT_ALT_PARTNER_MODEL_ID,
                     partner_name: "Patamon".to_string(),
                 },
-            )
+            ).await
             .expect("creation should succeed");
         assert_eq!(responses.len(), 1);
     }

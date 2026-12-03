@@ -23,7 +23,7 @@ struct GameFixture {
 }
 
 impl GameFixture {
-    fn new() -> anyhow::Result<Self> {
+    async fn new() -> anyhow::Result<Self> {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let root = std::env::temp_dir().join(format!(
@@ -36,10 +36,10 @@ impl GameFixture {
         )?);
         let bridge = PortalBridge::from_json(root.join("presence"))?;
         let character = repo.character_by_id(100)?.expect("seeded character");
-        bridge.upsert_map_presence(&character)?;
+        bridge.upsert_map_presence(&character).await?;
         assert_eq!(
             bridge
-                .load_map_presence(character.map_id, character.channel)?
+                .load_map_presence(character.map_id, character.channel).await?
                 .len(),
             1
         );
@@ -74,12 +74,12 @@ impl GameFixture {
         })
     }
 
-    fn assert_cleaned(&self) -> anyhow::Result<()> {
+    async fn assert_cleaned(&self) -> anyhow::Result<()> {
         assert!(!self.broadcast.senders.contains_key(&100));
         assert!(!self.broadcast.locations.contains_key(&100));
         assert!(
             self.bridge
-                .load_map_presence(self.map_id, self.channel)?
+                .load_map_presence(self.map_id, self.channel).await?
                 .is_empty()
         );
         Ok(())
@@ -118,7 +118,7 @@ async fn undersized_frame_lengths_return_errors_without_panicking() -> anyhow::R
 
 #[tokio::test]
 async fn initial_write_failure_still_cleans_session_state() -> anyhow::Result<()> {
-    let mut fixture = GameFixture::new()?;
+    let mut fixture = GameFixture::new().await?;
     let (server, client) = socket_pair().await?;
     client.set_zero_linger()?;
     drop(client);
@@ -134,13 +134,13 @@ async fn initial_write_failure_still_cleans_session_state() -> anyhow::Result<()
     )
     .await?;
     assert!(result.is_err());
-    fixture.assert_cleaned()?;
+    fixture.assert_cleaned().await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn reset_after_handshake_returns_the_read_error_and_cleans_state() -> anyhow::Result<()> {
-    let mut fixture = GameFixture::new()?;
+    let mut fixture = GameFixture::new().await?;
     let (server, mut client) = socket_pair().await?;
     let peer = async move {
         let mut greeting = [0_u8; 22];
@@ -163,13 +163,13 @@ async fn reset_after_handshake_returns_the_read_error_and_cleans_state() -> anyh
     .await?;
     peer?;
     assert!(result.is_err());
-    fixture.assert_cleaned()?;
+    fixture.assert_cleaned().await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn orderly_eof_cleans_authenticated_state() -> anyhow::Result<()> {
-    let mut fixture = GameFixture::new()?;
+    let mut fixture = GameFixture::new().await?;
     let (server, mut client) = socket_pair().await?;
     let peer = async move {
         let mut greeting = [0_u8; 22];
@@ -191,7 +191,7 @@ async fn orderly_eof_cleans_authenticated_state() -> anyhow::Result<()> {
     .await?;
     peer?;
     result?;
-    fixture.assert_cleaned()?;
+    fixture.assert_cleaned().await?;
     Ok(())
 }
 
@@ -200,7 +200,7 @@ async fn orderly_eof_cleans_authenticated_state() -> anyhow::Result<()> {
 async fn cleanup_failures_propagate_with_and_without_a_socket_error() -> anyhow::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     for reset in [false, true] {
-        let mut fixture = GameFixture::new()?;
+        let mut fixture = GameFixture::new().await?;
         let entries =
             std::fs::read_dir(fixture.root.join("presence"))?.collect::<Result<Vec<_>, _>>()?;
         assert_eq!(entries.len(), 1);
@@ -247,7 +247,7 @@ async fn cleanup_failures_propagate_with_and_without_a_socket_error() -> anyhow:
         assert_eq!(
             fixture
                 .bridge
-                .load_map_presence(fixture.map_id, fixture.channel)?
+                .load_map_presence(fixture.map_id, fixture.channel).await?
                 .len(),
             1
         );

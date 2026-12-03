@@ -759,16 +759,18 @@ impl GameApplication {
         self
     }
 
-    pub fn handle_request(
+    pub async fn handle_request(
         &self,
         session: &mut GameSession,
         request: GameRequest,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let mut responses = self
             .drain_social_notifications(session)
+            .await
             .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
         responses.extend(
             self.reconcile_map_visibility(session)
+                .await
                 .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?,
         );
         responses.extend(
@@ -795,6 +797,7 @@ impl GameApplication {
                 let ticket = self
                     .portal_bridge
                     .consume_game_session_ticket(account_id)
+                    .await
                     .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?
                     .ok_or(GameFlowError::MissingSessionTicket(account_id))?;
                 // The ticket stays valid for reconnects (map swaps, summons), so it only
@@ -985,6 +988,7 @@ impl GameApplication {
 
                 if !session.announced_friend_connect {
                     self.announce_friend_connect(&character)
+                        .await
                         .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
                     session.announced_friend_connect = true;
                 }
@@ -1005,6 +1009,7 @@ impl GameApplication {
 
                 responses.extend(
                     self.register_map_presence(session, &character)
+                        .await
                         .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?,
                 );
                 responses.extend(
@@ -2376,7 +2381,8 @@ impl GameApplication {
                         portal.destination_map_id,
                         portal.destination_x,
                         portal.destination_y,
-                    )?;
+                    )
+                    .await?;
                 self.broadcast_party_member_map_change(&updated_character);
 
                 session.registered_map_presence = false;
@@ -3412,7 +3418,9 @@ impl GameApplication {
                 self.handle_season_pass_season_reward(session, level)
             }
             // ----- Channel switch ------------------------------------------------
-            GameRequest::ChangeChannel { channel } => self.handle_change_channel(session, channel),
+            GameRequest::ChangeChannel { channel } => {
+                self.handle_change_channel(session, channel).await
+            }
             GameRequest::ChannelSwitchConfirm => Ok(vec![ChannelSwitchConfirmPacket.encode()]),
             // ----- Personal shop browser ----------------------------------------
             GameRequest::TamerShopList => self.handle_tamer_shop_list(session),
@@ -3469,7 +3477,7 @@ impl GameApplication {
             // ----- Combat misc ---------------------------------------------------
             GameRequest::MonsterRespawnTimer => self.handle_monster_respawn_timer(session),
             GameRequest::JumpBooster { vip, slot, order } => {
-                self.handle_jump_booster(session, vip, slot, order)
+                self.handle_jump_booster(session, vip, slot, order).await
             }
             GameRequest::SkillLevelUp {
                 uid,
@@ -4185,7 +4193,7 @@ impl GameApplication {
 
     // ----- Channel switching ----------------------------------------------------------
 
-    fn transition_character_map(
+    async fn transition_character_map(
         &self,
         session: &mut GameSession,
         character: &odmo_types::CharacterSummary,
@@ -4195,6 +4203,7 @@ impl GameApplication {
     ) -> Result<odmo_types::CharacterSummary, GameFlowError> {
         self.portal_bridge
             .remove_map_presence(character.map_id, character.channel, character.id)
+            .await
             .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
 
         self.repository
@@ -4222,7 +4231,7 @@ impl GameApplication {
         Ok(updated)
     }
 
-    fn handle_change_channel(
+    async fn handle_change_channel(
         &self,
         session: &mut GameSession,
         channel: u32,
@@ -4241,7 +4250,7 @@ impl GameApplication {
             return Ok(vec![SvrSelectPortalFailurePacket { skipped: 0 }.encode()]);
         };
 
-        let updated = match self.map_departure.change_channel(character_id, target_channel) {
+        let updated = match self.map_departure.change_channel(character_id, target_channel).await {
             Ok(character) => character,
             Err(GameFlowError::ChannelUnavailable(_)) => {
                 return Ok(vec![SvrSelectPortalFailurePacket { skipped: 0 }.encode()]);
@@ -5193,7 +5202,7 @@ impl GameApplication {
         ])
     }
 
-    fn handle_jump_booster(
+    async fn handle_jump_booster(
         &self,
         session: &mut GameSession,
         vip: u32,
@@ -5263,13 +5272,9 @@ impl GameApplication {
         }
 
         let same_map = dest_map_id == character.map_id;
-        let updated = self.transition_character_map(
-            session,
-            &character,
-            dest_map_id,
-            dest_x,
-            dest_y,
-        )?;
+        let updated = self
+            .transition_character_map(session, &character, dest_map_id, dest_x, dest_y)
+            .await?;
 
         let mut responses = vec![
             JumpBoosterResultPacket {
@@ -6474,7 +6479,7 @@ impl GameApplication {
         Ok(vec![])
     }
 
-    pub fn handle_disconnect(&self, session: &GameSession) -> Result<(), GameFlowError> {
+    pub async fn handle_disconnect(&self, session: &GameSession) -> Result<(), GameFlowError> {
         let Some(character_id) = session.character_id else {
             return Ok(());
         };
@@ -6488,6 +6493,7 @@ impl GameApplication {
         if session.registered_map_presence {
             self.portal_bridge
                 .remove_map_presence(character.map_id, character.channel, character.id)
+                .await
                 .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
         }
 
@@ -11132,14 +11138,15 @@ impl GameApplication {
         ])
     }
 
-    fn drain_social_notifications(&self, session: &GameSession) -> anyhow::Result<Vec<Vec<u8>>> {
+    async fn drain_social_notifications(&self, session: &GameSession) -> anyhow::Result<Vec<Vec<u8>>> {
         let Some(character_id) = session.character_id else {
             return Ok(Vec::new());
         };
 
         let notifications = self
             .portal_bridge
-            .consume_social_notifications(character_id)?;
+            .consume_social_notifications(character_id)
+            .await?;
         Ok(notifications
             .into_iter()
             .map(|notification| match notification.kind {
@@ -11153,25 +11160,27 @@ impl GameApplication {
             .collect())
     }
 
-    fn announce_friend_connect(
+    async fn announce_friend_connect(
         &self,
         character: &odmo_types::CharacterSummary,
     ) -> anyhow::Result<()> {
         for target_character_id in &character.friended_character_ids {
-            self.portal_bridge.enqueue_social_notification(
-                *target_character_id,
-                SocialNotification {
-                    kind: SocialNotificationKind::FriendConnect {
-                        name: character.name.clone(),
+            self.portal_bridge
+                .enqueue_social_notification(
+                    *target_character_id,
+                    SocialNotification {
+                        kind: SocialNotificationKind::FriendConnect {
+                            name: character.name.clone(),
+                        },
                     },
-                },
-            )?;
+                )
+                .await?;
         }
 
         Ok(())
     }
 
-    fn register_map_presence(
+    async fn register_map_presence(
         &self,
         session: &mut GameSession,
         character: &odmo_types::CharacterSummary,
@@ -11182,7 +11191,8 @@ impl GameApplication {
 
         let existing = self
             .portal_bridge
-            .load_map_presence(character.map_id, character.channel)?;
+            .load_map_presence(character.map_id, character.channel)
+            .await?;
         let mut responses = Vec::new();
         for occupant in existing
             .iter()
@@ -11206,7 +11216,7 @@ impl GameApplication {
                 .insert(occupant.id, occupant.clone());
         }
 
-        self.portal_bridge.upsert_map_presence(character)?;
+        self.portal_bridge.upsert_map_presence(character).await?;
         session.registered_map_presence = true;
 
         // Update broadcast sink with the character's map location
@@ -11217,7 +11227,7 @@ impl GameApplication {
         Ok(responses)
     }
 
-    fn reconcile_map_visibility(&self, session: &mut GameSession) -> anyhow::Result<Vec<Vec<u8>>> {
+    async fn reconcile_map_visibility(&self, session: &mut GameSession) -> anyhow::Result<Vec<Vec<u8>>> {
         let Some(character_id) = session.character_id else {
             return Ok(Vec::new());
         };
@@ -11235,7 +11245,8 @@ impl GameApplication {
             })?;
         let occupants = self
             .portal_bridge
-            .load_map_presence(character.map_id, character.channel)?;
+            .load_map_presence(character.map_id, character.channel)
+            .await?;
 
         let mut responses = Vec::new();
         let mut next_viewed_characters = HashMap::new();
@@ -15508,7 +15519,7 @@ mod tests {
         std::env::temp_dir().join(format!("odmo-game-{name}-{}", uuid::Uuid::new_v4()))
     }
 
-    fn establish_party(
+    async fn establish_party(
         app: &GameApplication,
         inviter_id: u64,
         invitee_id: u64,
@@ -15522,7 +15533,7 @@ mod tests {
             GameRequest::PartyInvite {
                 target_name: invitee_name.to_string(),
             },
-        )
+        ).await
         .expect("invite should be delivered");
 
         let mut invitee_session = GameSession::new(2);
@@ -15533,7 +15544,7 @@ mod tests {
                 result_type: PARTY_INVITE_ACCEPTED,
                 inviter_name: inviter_name.to_string(),
             },
-        )
+        ).await
         .expect("accept should create party");
     }
 
@@ -15587,8 +15598,8 @@ mod tests {
         true
     }
 
-    #[test]
-    fn initial_information_requires_ticket() {
+    #[tokio::test]
+    async fn initial_information_requires_ticket() {
         let app = GameApplication::new(
             GameServiceConfig {
                 portal_state_dir: unique_test_dir("missing-ticket"),
@@ -15603,13 +15614,13 @@ mod tests {
                     account_id: 1,
                     access_code: 0,
                 },
-            )
+            ).await
             .expect_err("ticket should be required");
         assert!(matches!(error, GameFlowError::MissingSessionTicket(1)));
     }
 
-    #[test]
-    fn initial_information_returns_bootstrap_packet() {
+    #[tokio::test]
+    async fn initial_information_returns_bootstrap_packet() {
         let portal_state_dir = unique_test_dir("with-ticket");
         let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("bridge");
         bridge
@@ -15617,7 +15628,7 @@ mod tests {
                 token: "0".to_string(),
                 account_id: 1,
                 character_id: 100,
-            })
+            }).await
             .expect("store ticket");
 
         let app = GameApplication::new(
@@ -15632,7 +15643,7 @@ mod tests {
                     account_id: 1,
                     access_code: 0,
                 },
-            )
+            ).await
             .expect("bootstrap should succeed");
         assert_eq!(responses.len(), 2);
         let first_raw = PacketReader::from_frame(&responses[0]).expect("initial info frame");
@@ -15652,8 +15663,8 @@ mod tests {
         assert_eq!(union_raw.payload, [0, 0, 0, 0]);
     }
 
-    #[test]
-    fn initial_information_requires_the_ticket_access_code() {
+    #[tokio::test]
+    async fn initial_information_requires_the_ticket_access_code() {
         let portal_state_dir = unique_test_dir("wrong-access-code");
         let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("bridge");
         bridge
@@ -15661,7 +15672,7 @@ mod tests {
                 token: "777".to_string(),
                 account_id: 1,
                 character_id: 100,
-            })
+            }).await
             .expect("store ticket");
         let app = GameApplication::new(
             GameServiceConfig { portal_state_dir },
@@ -15678,7 +15689,7 @@ mod tests {
                         account_id: 1,
                         access_code,
                     },
-                )
+                ).await
                 .is_err(),
                 "access code {access_code}"
             );
@@ -15694,14 +15705,14 @@ mod tests {
                     account_id: 1,
                     access_code: 777,
                 },
-            )
+            ).await
             .expect("matching access code");
             assert_eq!(session.character_id, Some(100));
         }
     }
 
-    #[test]
-    fn initial_information_allows_reconnect_with_same_ticket() {
+    #[tokio::test]
+    async fn initial_information_allows_reconnect_with_same_ticket() {
         let portal_state_dir = unique_test_dir("reconnect-ticket");
         let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("bridge");
         bridge
@@ -15709,7 +15720,7 @@ mod tests {
                 token: "0".to_string(),
                 account_id: 1,
                 character_id: 100,
-            })
+            }).await
             .expect("store ticket");
 
         let app = GameApplication::new(
@@ -15725,7 +15736,7 @@ mod tests {
                     account_id: 1,
                     access_code: 0,
                 },
-            )
+            ).await
             .expect("first bootstrap should succeed");
         assert_eq!(first.len(), 2);
 
@@ -15737,14 +15748,14 @@ mod tests {
                     account_id: 1,
                     access_code: 0,
                 },
-            )
+            ).await
             .expect("reconnect bootstrap should also succeed");
         assert_eq!(reconnect.len(), 2);
         assert_eq!(reconnect_session.character_id, Some(100));
     }
 
-    #[test]
-    fn complementar_information_returns_follow_up_packets() {
+    #[tokio::test]
+    async fn complementar_information_returns_follow_up_packets() {
         let portal_state_dir = unique_test_dir("complementary");
         let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("bridge");
         bridge
@@ -15752,14 +15763,14 @@ mod tests {
                 token: "0".to_string(),
                 account_id: 1,
                 character_id: 100,
-            })
+            }).await
             .expect("store ticket");
         bridge
             .store_game_session_ticket(&GameSessionTicket {
                 token: "0".to_string(),
                 account_id: 2,
                 character_id: 200,
-            })
+            }).await
             .expect("store friend ticket");
 
         let app = GameApplication::new(
@@ -15773,9 +15784,9 @@ mod tests {
                 account_id: 2,
                 access_code: 0,
             },
-        )
+        ).await
         .expect("existing occupant bootstrap should succeed");
-        app.handle_request(&mut existing_session, GameRequest::ComplementarInformation)
+        app.handle_request(&mut existing_session, GameRequest::ComplementarInformation).await
             .expect("existing occupant should register map presence");
 
         let mut session = GameSession::new(1);
@@ -15785,11 +15796,11 @@ mod tests {
                 account_id: 1,
                 access_code: 0,
             },
-        )
+        ).await
         .expect("bootstrap should succeed");
 
         let responses = app
-            .handle_request(&mut session, GameRequest::ComplementarInformation)
+            .handle_request(&mut session, GameRequest::ComplementarInformation).await
             .expect("follow-up should succeed");
         let packet_types: Vec<i16> = responses
             .iter()
@@ -15854,8 +15865,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn membership_request_returns_unix_expiration_status() {
+    #[tokio::test]
+    async fn membership_request_returns_unix_expiration_status() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -15867,7 +15878,7 @@ mod tests {
         session.character_id = Some(100);
 
         let inactive = app
-            .handle_request(&mut session, GameRequest::Membership)
+            .handle_request(&mut session, GameRequest::Membership).await
             .expect("inactive membership request succeeds");
         assert_eq!(inactive.len(), 1);
         let inactive_raw = PacketReader::from_frame(&inactive[0]).expect("inactive frame decodes");
@@ -15886,7 +15897,7 @@ mod tests {
 
         let before = unix_timestamp();
         let active = app
-            .handle_request(&mut session, GameRequest::Membership)
+            .handle_request(&mut session, GameRequest::Membership).await
             .expect("active membership request succeeds");
         let after = unix_timestamp();
         assert_eq!(active.len(), 1);
@@ -15906,8 +15917,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn emoticon_request_consumes_option_payload_without_response() {
+    #[tokio::test]
+    async fn emoticon_request_consumes_option_payload_without_response() {
         let app = GameApplication::new(
             GameServiceConfig {
                 portal_state_dir: unique_test_dir("emoticon-oneway"),
@@ -15924,13 +15935,13 @@ mod tests {
                     emoticon_type: 0,
                     value: -1,
                 },
-            )
+            ).await
             .expect("one-way option payload succeeds");
         assert!(responses.is_empty());
     }
 
-    #[test]
-    fn complementar_information_enqueues_friend_connect_for_friended_characters() {
+    #[tokio::test]
+    async fn complementar_information_enqueues_friend_connect_for_friended_characters() {
         let portal_state_dir = unique_test_dir("friend-connect");
         let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("bridge");
         bridge
@@ -15938,14 +15949,14 @@ mod tests {
                 token: "0".to_string(),
                 account_id: 1,
                 character_id: 100,
-            })
+            }).await
             .expect("store ticket");
         bridge
             .store_game_session_ticket(&GameSessionTicket {
                 token: "0".to_string(),
                 account_id: 2,
                 character_id: 200,
-            })
+            }).await
             .expect("store friend ticket");
 
         let app = GameApplication::new(
@@ -15962,9 +15973,9 @@ mod tests {
                 account_id: 2,
                 access_code: 0,
             },
-        )
+        ).await
         .expect("friend bootstrap should succeed");
-        app.handle_request(&mut friend_session, GameRequest::ComplementarInformation)
+        app.handle_request(&mut friend_session, GameRequest::ComplementarInformation).await
             .expect("friend follow-up should register map presence");
 
         let mut announcer_session = GameSession::new(1);
@@ -15974,13 +15985,13 @@ mod tests {
                 account_id: 1,
                 access_code: 0,
             },
-        )
+        ).await
         .expect("bootstrap should succeed");
-        app.handle_request(&mut announcer_session, GameRequest::ComplementarInformation)
+        app.handle_request(&mut announcer_session, GameRequest::ComplementarInformation).await
             .expect("follow-up should succeed");
 
         let responses = app
-            .handle_request(&mut friend_session, GameRequest::KeepConnection)
+            .handle_request(&mut friend_session, GameRequest::KeepConnection).await
             .expect("friend keep-connection should flush notifications");
         let packet_types: Vec<i16> = responses
             .iter()
@@ -16005,8 +16016,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn disconnect_enqueues_unload_for_remaining_map_occupants() {
+    #[tokio::test]
+    async fn disconnect_enqueues_unload_for_remaining_map_occupants() {
         let portal_state_dir = unique_test_dir("map-unload");
         let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("bridge");
         bridge
@@ -16014,14 +16025,14 @@ mod tests {
                 token: "0".to_string(),
                 account_id: 1,
                 character_id: 100,
-            })
+            }).await
             .expect("store ticket");
         bridge
             .store_game_session_ticket(&GameSessionTicket {
                 token: "0".to_string(),
                 account_id: 2,
                 character_id: 200,
-            })
+            }).await
             .expect("store friend ticket");
 
         let app = GameApplication::new(
@@ -16038,9 +16049,9 @@ mod tests {
                 account_id: 1,
                 access_code: 0,
             },
-        )
+        ).await
         .expect("occupant bootstrap should succeed");
-        app.handle_request(&mut occupant_session, GameRequest::ComplementarInformation)
+        app.handle_request(&mut occupant_session, GameRequest::ComplementarInformation).await
             .expect("occupant should register map presence");
 
         let mut leaving_session = GameSession::new(2);
@@ -16050,19 +16061,19 @@ mod tests {
                 account_id: 2,
                 access_code: 0,
             },
-        )
+        ).await
         .expect("leaving bootstrap should succeed");
-        app.handle_request(&mut leaving_session, GameRequest::ComplementarInformation)
+        app.handle_request(&mut leaving_session, GameRequest::ComplementarInformation).await
             .expect("leaving should register map presence");
 
-        app.handle_request(&mut occupant_session, GameRequest::KeepConnection)
+        app.handle_request(&mut occupant_session, GameRequest::KeepConnection).await
             .expect("occupant should first observe the leaving tamer");
 
-        app.handle_disconnect(&leaving_session)
+        app.handle_disconnect(&leaving_session).await
             .expect("disconnect cleanup should succeed");
 
         let responses = app
-            .handle_request(&mut occupant_session, GameRequest::KeepConnection)
+            .handle_request(&mut occupant_session, GameRequest::KeepConnection).await
             .expect("occupant keep-connection should flush unload");
         let packet_types: Vec<i16> = responses
             .iter()
@@ -16079,8 +16090,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn keep_connection_unloads_tamers_that_moved_out_of_visibility_range() {
+    #[tokio::test]
+    async fn keep_connection_unloads_tamers_that_moved_out_of_visibility_range() {
         let portal_state_dir = unique_test_dir("distance-hide");
         let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("bridge");
         bridge
@@ -16096,7 +16107,7 @@ mod tests {
                 partner_x: 99_999,
                 partner_y: 99_999,
                 ..CharacterSummary::default()
-            })
+            }).await
             .expect("store far occupant");
 
         let app = GameApplication::new(
@@ -16127,7 +16138,7 @@ mod tests {
         );
 
         let responses = app
-            .handle_request(&mut session, GameRequest::KeepConnection)
+            .handle_request(&mut session, GameRequest::KeepConnection).await
             .expect("visibility reconciliation should succeed");
         let packet_types: Vec<i16> = responses
             .iter()
@@ -16144,8 +16155,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn complementar_information_loads_visible_mobs() {
+    #[tokio::test]
+    async fn complementar_information_loads_visible_mobs() {
         let portal_state_dir = unique_test_dir("mob-load");
         let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("bridge");
         bridge
@@ -16153,7 +16164,7 @@ mod tests {
                 token: "0".to_string(),
                 account_id: 1,
                 character_id: 100,
-            })
+            }).await
             .expect("store ticket");
 
         let app = GameApplication::new(
@@ -16168,12 +16179,12 @@ mod tests {
                 account_id: 1,
                 access_code: 0,
             },
-        )
+        ).await
         .expect("bootstrap should succeed");
 
         // ComplementarInformation handler internally calls register_map_presence then reconcile.
         let responses = app
-            .handle_request(&mut session, GameRequest::ComplementarInformation)
+            .handle_request(&mut session, GameRequest::ComplementarInformation).await
             .expect("follow-up should succeed");
         let load_unload_payloads: Vec<Vec<u8>> = responses
             .iter()
@@ -16205,8 +16216,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn keep_connection_unloads_mobs_that_moved_out_of_visibility_range() {
+    #[tokio::test]
+    async fn keep_connection_unloads_mobs_that_moved_out_of_visibility_range() {
         let app = GameApplication::new(
             GameServiceConfig {
                 portal_state_dir: unique_test_dir("mob-distance-hide"),
@@ -16234,7 +16245,7 @@ mod tests {
         );
 
         let responses = app
-            .handle_request(&mut session, GameRequest::KeepConnection)
+            .handle_request(&mut session, GameRequest::KeepConnection).await
             .expect("mob visibility reconciliation should succeed");
         let unload_payloads: Vec<Vec<u8>> = responses
             .iter()
@@ -16252,8 +16263,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn complementar_information_loads_visible_drops() {
+    #[tokio::test]
+    async fn complementar_information_loads_visible_drops() {
         let portal_state_dir = unique_test_dir("drop-load");
         let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("bridge");
         bridge
@@ -16261,7 +16272,7 @@ mod tests {
                 token: "0".to_string(),
                 account_id: 1,
                 character_id: 100,
-            })
+            }).await
             .expect("store ticket");
 
         let app = GameApplication::new(
@@ -16276,12 +16287,12 @@ mod tests {
                 account_id: 1,
                 access_code: 0,
             },
-        )
+        ).await
         .expect("bootstrap should succeed");
 
         // ComplementarInformation handler internally calls register_map_presence then reconcile.
         let responses = app
-            .handle_request(&mut session, GameRequest::ComplementarInformation)
+            .handle_request(&mut session, GameRequest::ComplementarInformation).await
             .expect("follow-up should succeed");
         let load_unload_payloads: Vec<Vec<u8>> = responses
             .iter()
@@ -16300,8 +16311,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn keep_connection_unloads_drops_that_moved_out_of_visibility_range() {
+    #[tokio::test]
+    async fn keep_connection_unloads_drops_that_moved_out_of_visibility_range() {
         let app = GameApplication::new(
             GameServiceConfig {
                 portal_state_dir: unique_test_dir("drop-distance-hide"),
@@ -16329,7 +16340,7 @@ mod tests {
         );
 
         let responses = app
-            .handle_request(&mut session, GameRequest::KeepConnection)
+            .handle_request(&mut session, GameRequest::KeepConnection).await
             .expect("drop visibility reconciliation should succeed");
         let unload_payloads: Vec<Vec<u8>> = responses
             .iter()
@@ -16347,8 +16358,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn loot_item_collects_bits_drop_and_reloads_inventory() {
+    #[tokio::test]
+    async fn loot_item_collects_bits_drop_and_reloads_inventory() {
         let app = GameApplication::new(
             GameServiceConfig {
                 portal_state_dir: unique_test_dir("loot-bits"),
@@ -16366,7 +16377,7 @@ mod tests {
                 GameRequest::LootItem {
                     drop_handler: 49_200,
                 },
-            )
+            ).await
             .expect("bits loot should succeed");
         let packet_types: Vec<i16> = responses
             .iter()
@@ -16391,8 +16402,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn loot_item_collects_item_drop_when_owner_is_lost() {
+    #[tokio::test]
+    async fn loot_item_collects_item_drop_when_owner_is_lost() {
         let repo = InMemoryCharacterRepository::demo();
         repo.drops_by_map
             .write()
@@ -16433,7 +16444,7 @@ mod tests {
                 GameRequest::LootItem {
                     drop_handler: 49_202,
                 },
-            )
+            ).await
             .expect("item loot should succeed");
         let packet_types: Vec<i16> = responses
             .iter()
@@ -16454,8 +16465,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn loot_item_fails_for_foreign_owned_drop() {
+    #[tokio::test]
+    async fn loot_item_fails_for_foreign_owned_drop() {
         let repo = InMemoryCharacterRepository::demo();
         repo.drops_by_map
             .write()
@@ -16495,7 +16506,7 @@ mod tests {
                 GameRequest::LootItem {
                     drop_handler: 49_203,
                 },
-            )
+            ).await
             .expect("owner failure should still respond cleanly");
         let packet_types: Vec<i16> = responses
             .iter()
@@ -16512,8 +16523,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn party_invite_accept_bootstraps_party_contract() {
+    #[tokio::test]
+    async fn party_invite_accept_bootstraps_party_contract() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -16533,7 +16544,7 @@ mod tests {
                 GameRequest::PartyInvite {
                     target_name: "Matt".to_string(),
                 },
-            )
+            ).await
             .expect("invite should be accepted for online target");
         assert!(
             invite_responses.is_empty(),
@@ -16563,7 +16574,7 @@ mod tests {
                     result_type: PARTY_INVITE_ACCEPTED,
                     inviter_name: "AdminTamer".to_string(),
                 },
-            )
+            ).await
             .expect("accept should create party");
         assert_eq!(
             responses.len(),
@@ -16600,8 +16611,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn party_invite_reject_notifies_inviter() {
+    #[tokio::test]
+    async fn party_invite_reject_notifies_inviter() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -16619,7 +16630,7 @@ mod tests {
             GameRequest::PartyInvite {
                 target_name: "Matt".to_string(),
             },
-        )
+        ).await
         .expect("invite should be delivered");
 
         let mut target_session = GameSession::new(2);
@@ -16631,7 +16642,7 @@ mod tests {
                     result_type: PARTY_INVITE_REJECTED,
                     inviter_name: "AdminTamer".to_string(),
                 },
-            )
+            ).await
             .expect("reject should notify inviter");
         assert!(
             responses.is_empty(),
@@ -16653,8 +16664,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn party_leave_notifies_members() {
+    #[tokio::test]
+    async fn party_leave_notifies_members() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -16665,11 +16676,11 @@ mod tests {
         )
         .with_broadcast(broadcast.clone());
 
-        establish_party(&app, 100, 200, "Matt", "AdminTamer");
+        establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
 
         let mut invitee_session = GameSession::new(2);
         invitee_session.character_id = Some(200);
-        app.handle_request(&mut invitee_session, GameRequest::PartyLeave)
+        app.handle_request(&mut invitee_session, GameRequest::PartyLeave).await
             .expect("leave should succeed");
 
         let inviter_types: Vec<i16> = broadcast
@@ -16683,8 +16694,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn party_kick_notifies_target_and_members() {
+    #[tokio::test]
+    async fn party_kick_notifies_target_and_members() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -16695,7 +16706,7 @@ mod tests {
         )
         .with_broadcast(broadcast.clone());
 
-        establish_party(&app, 100, 200, "Matt", "AdminTamer");
+        establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
 
         let mut leader_session = GameSession::new(1);
         leader_session.character_id = Some(100);
@@ -16704,7 +16715,7 @@ mod tests {
             GameRequest::PartyKick {
                 target_name: "Matt".to_string(),
             },
-        )
+        ).await
         .expect("kick should succeed");
 
         let target_types: Vec<i16> = broadcast
@@ -16718,8 +16729,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn general_chat_reaches_the_speaker_and_nearby_tamers() {
+    #[tokio::test]
+    async fn general_chat_reaches_the_speaker_and_nearby_tamers() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -16738,7 +16749,7 @@ mod tests {
                 GameRequest::ChatMessage {
                     message: "hello".to_string(),
                 },
-            )
+            ).await
             .expect("chat should succeed");
 
         let speaker = PacketReader::from_frame(&responses[0]).expect("frame should decode");
@@ -16757,8 +16768,8 @@ mod tests {
         assert_eq!(frame, &responses[0], "nearby tamers get the same record");
     }
 
-    #[test]
-    fn shout_reaches_every_connected_tamer() {
+    #[tokio::test]
+    async fn shout_reaches_every_connected_tamer() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200, 300]));
         let app = GameApplication::new(
@@ -16777,7 +16788,7 @@ mod tests {
                 GameRequest::ShoutMessage {
                     message: "gather".to_string(),
                 },
-            )
+            ).await
             .expect("shout should succeed");
 
         let speaker = PacketReader::from_frame(&responses[0]).expect("frame should decode");
@@ -16799,8 +16810,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn whisper_reports_delivery_by_result_code() {
+    #[tokio::test]
+    async fn whisper_reports_delivery_by_result_code() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -16820,7 +16831,7 @@ mod tests {
                     target_name: "Matt".to_string(),
                     message: "over here".to_string(),
                 },
-            )
+            ).await
             .expect("whisper should succeed");
 
         let speaker = PacketReader::from_frame(&responses[0]).expect("frame should decode");
@@ -16853,7 +16864,7 @@ mod tests {
                         target_name: target_name.to_string(),
                         message: "still here".to_string(),
                     },
-                )
+                ).await
                 .expect("whisper should succeed");
             let frame = PacketReader::from_frame(&responses[0]).expect("frame should decode");
             assert_eq!(
@@ -16880,8 +16891,8 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn party_chat_reaches_the_other_members() {
+    #[tokio::test]
+    async fn party_chat_reaches_the_other_members() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -16899,7 +16910,7 @@ mod tests {
             GameRequest::PartyInvite {
                 target_name: "Matt".to_string(),
             },
-        )
+        ).await
         .expect("invite should reach the online target");
 
         let mut invitee = GameSession::new(2);
@@ -16910,7 +16921,7 @@ mod tests {
                 result_type: PARTY_INVITE_ACCEPTED,
                 inviter_name: "AdminTamer".to_string(),
             },
-        )
+        ).await
         .expect("accept should form the party");
 
         let responses = app
@@ -16919,7 +16930,7 @@ mod tests {
                 GameRequest::PartyChat {
                     message: "on my way".to_string(),
                 },
-            )
+            ).await
             .expect("party chat should succeed");
         assert!(
             responses.is_empty(),
@@ -16942,8 +16953,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn guild_chat_reaches_the_online_members() {
+    #[tokio::test]
+    async fn guild_chat_reaches_the_online_members() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -16963,7 +16974,7 @@ mod tests {
                 inven_slot: 0,
                 npc_id: 0,
             },
-        )
+        ).await
         .expect("guild should be created");
 
         app.handle_request(
@@ -16971,7 +16982,7 @@ mod tests {
             GameRequest::GuildInvite {
                 target_name: "Matt".to_string(),
             },
-        )
+        ).await
         .expect("invite should be queued");
 
         let mut recruit = GameSession::new(2);
@@ -16982,7 +16993,7 @@ mod tests {
                 certified_code: 0,
                 target_name: String::new(),
             },
-        )
+        ).await
         .expect("accept should join the guild");
 
         let responses = app
@@ -16991,7 +17002,7 @@ mod tests {
                 GameRequest::GuildMessage {
                     message: "rally".to_string(),
                 },
-            )
+            ).await
             .expect("guild chat should succeed");
         assert_eq!(responses.len(), 1, "the speaker gets its own line back");
 
@@ -17003,8 +17014,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn party_change_master_broadcasts_slot() {
+    #[tokio::test]
+    async fn party_change_master_broadcasts_slot() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -17015,14 +17026,14 @@ mod tests {
         )
         .with_broadcast(broadcast.clone());
 
-        establish_party(&app, 100, 200, "Matt", "AdminTamer");
+        establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
 
         let mut leader_session = GameSession::new(1);
         leader_session.character_id = Some(100);
         app.handle_request(
             &mut leader_session,
             GameRequest::PartyChangeMaster { new_leader_slot: 1 },
-        )
+        ).await
         .expect("leader change should succeed");
 
         let invitee_types: Vec<i16> = broadcast
@@ -17036,8 +17047,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn party_change_loot_broadcasts_rule() {
+    #[tokio::test]
+    async fn party_change_loot_broadcasts_rule() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -17048,7 +17059,7 @@ mod tests {
         )
         .with_broadcast(broadcast.clone());
 
-        establish_party(&app, 100, 200, "Matt", "AdminTamer");
+        establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
 
         let mut leader_session = GameSession::new(1);
         leader_session.character_id = Some(100);
@@ -17059,7 +17070,7 @@ mod tests {
                 rare_type: 3,
                 disp_rare_grade: 4,
             },
-        )
+        ).await
         .expect("loot change should succeed");
 
         let invitee_types: Vec<i16> = broadcast
@@ -17073,8 +17084,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn consume_item_broadcasts_party_member_info() {
+    #[tokio::test]
+    async fn consume_item_broadcasts_party_member_info() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         {
             let mut characters = repo.characters.write().expect("repo poisoned");
@@ -17101,7 +17112,7 @@ mod tests {
         )
         .with_broadcast(broadcast.clone());
 
-        establish_party(&app, 100, 200, "Matt", "AdminTamer");
+        establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
 
         let mut leader_session = GameSession::new(1);
         leader_session.character_id = Some(100);
@@ -17111,7 +17122,7 @@ mod tests {
                 target_handler: 0,
                 slot: 0,
             },
-        )
+        ).await
         .expect("consume should succeed");
 
         let info_packet = broadcast
@@ -17129,8 +17140,8 @@ mod tests {
         assert_eq!(payload.read_i32().expect("digimon type"), 31_001);
     }
 
-    #[test]
-    fn movement_broadcasts_party_member_position() {
+    #[tokio::test]
+    async fn movement_broadcasts_party_member_position() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -17141,7 +17152,7 @@ mod tests {
         )
         .with_broadcast(broadcast.clone());
 
-        establish_party(&app, 100, 200, "Matt", "AdminTamer");
+        establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
 
         let mut leader_session = GameSession::new(1);
         leader_session.character_id = Some(100);
@@ -17154,7 +17165,7 @@ mod tests {
                 y: 5432,
                 z: 0.0,
             },
-        )
+        ).await
         .expect("movement should succeed");
 
         let position_packet = broadcast
@@ -17175,8 +17186,8 @@ mod tests {
         assert_eq!(payload.read_i32().expect("y"), 5432);
     }
 
-    #[test]
-    fn warp_gate_broadcasts_party_member_map_change() {
+    #[tokio::test]
+    async fn warp_gate_broadcasts_party_member_map_change() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -17187,14 +17198,14 @@ mod tests {
         )
         .with_broadcast(broadcast.clone());
 
-        establish_party(&app, 100, 200, "Matt", "AdminTamer");
+        establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
 
         let mut leader_session = GameSession::new(1);
         leader_session.character_id = Some(100);
         app.handle_request(
             &mut leader_session,
             GameRequest::WarpGate { portal_id: 10001 },
-        )
+        ).await
         .expect("warp should succeed");
 
         let map_packet = broadcast
@@ -17214,8 +17225,8 @@ mod tests {
         assert_eq!(payload.read_i32().expect("map"), 102);
     }
 
-    #[test]
-    fn disconnect_broadcasts_party_member_disconnected_even_without_map_presence() {
+    #[tokio::test]
+    async fn disconnect_broadcasts_party_member_disconnected_even_without_map_presence() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -17226,11 +17237,11 @@ mod tests {
         )
         .with_broadcast(broadcast.clone());
 
-        establish_party(&app, 100, 200, "Matt", "AdminTamer");
+        establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
 
         let mut invitee_session = GameSession::new(2);
         invitee_session.character_id = Some(200);
-        app.handle_disconnect(&invitee_session)
+        app.handle_disconnect(&invitee_session).await
             .expect("disconnect should clean party runtime");
 
         let disconnect_packet = broadcast
@@ -17249,8 +17260,8 @@ mod tests {
         assert_eq!(payload.read_i32().expect("slot"), 1);
     }
 
-    #[test]
-    fn partner_switch_broadcasts_party_member_digimon_change() {
+    #[tokio::test]
+    async fn partner_switch_broadcasts_party_member_digimon_change() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -17261,12 +17272,12 @@ mod tests {
         )
         .with_broadcast(broadcast.clone());
 
-        establish_party(&app, 100, 200, "Matt", "AdminTamer");
+        establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
 
         let mut leader_session = GameSession::new(1);
         leader_session.character_id = Some(100);
         let responses = app
-            .handle_request(&mut leader_session, GameRequest::PartnerSwitch { slot: 1 })
+            .handle_request(&mut leader_session, GameRequest::PartnerSwitch { slot: 1 }).await
             .expect("partner switch should succeed");
 
         assert!(
@@ -17311,8 +17322,8 @@ mod tests {
         assert_eq!(payload.read_u16().expect("buff count"), 0);
     }
 
-    #[test]
-    fn partner_switch_invalid_slot_uses_modern_failure_contract() {
+    #[tokio::test]
+    async fn partner_switch_invalid_slot_uses_modern_failure_contract() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -17324,7 +17335,7 @@ mod tests {
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
         let responses = app
-            .handle_request(&mut session, GameRequest::PartnerSwitch { slot: 9 })
+            .handle_request(&mut session, GameRequest::PartnerSwitch { slot: 9 }).await
             .expect("failure packet should still be returned");
 
         assert_eq!(responses.len(), 1);
@@ -17337,8 +17348,8 @@ mod tests {
         assert_eq!(payload.read_u32().expect("uid"), 0);
     }
 
-    #[test]
-    fn partner_evolution_success_with_valid_handler() {
+    #[tokio::test]
+    async fn partner_evolution_success_with_valid_handler() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -17356,7 +17367,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17367,8 +17378,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn partner_evolution_consumes_tamer_ds_without_item_gate() {
+    #[tokio::test]
+    async fn partner_evolution_consumes_tamer_ds_without_item_gate() {
         let repo = InMemoryCharacterRepository::demo();
         let before = repo
             .character_by_id(100)
@@ -17393,7 +17404,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17408,8 +17419,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn partner_evolution_fails_with_wrong_handler() {
+    #[tokio::test]
+    async fn partner_evolution_fails_with_wrong_handler() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -17427,7 +17438,7 @@ mod tests {
                     digimon_handler: 99_999, // wrong handler
                     evolution_slot: 0,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17438,8 +17449,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn partner_evolution_fails_without_enough_ds() {
+    #[tokio::test]
+    async fn partner_evolution_fails_without_enough_ds() {
         let repo = InMemoryCharacterRepository::demo();
         repo.characters
             .write()
@@ -17465,7 +17476,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17482,8 +17493,8 @@ mod tests {
         assert_eq!(stored.current_ds, 10);
     }
 
-    #[test]
-    fn partner_evolution_fails_when_required_slot_is_closed() {
+    #[tokio::test]
+    async fn partner_evolution_fails_when_required_slot_is_closed() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets[0].lines[1].unlock_item_section = 6100;
         repo.characters
@@ -17512,7 +17523,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17528,8 +17539,8 @@ mod tests {
         assert_eq!(stored.partner_current_type, DEFAULT_PARTNER_MODEL_ID);
     }
 
-    #[test]
-    fn partner_evolution_fails_without_completed_open_quest() {
+    #[tokio::test]
+    async fn partner_evolution_fails_without_completed_open_quest() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets[0].lines[1].unlock_quest_id = 321;
         let repo = Arc::new(repo);
@@ -17550,7 +17561,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17566,8 +17577,8 @@ mod tests {
         assert_eq!(stored.partner_current_type, DEFAULT_PARTNER_MODEL_ID);
     }
 
-    #[test]
-    fn partner_evolution_fails_when_unlock_level_is_not_met() {
+    #[tokio::test]
+    async fn partner_evolution_fails_when_unlock_level_is_not_met() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets[0].lines[1].unlock_level = 99;
         let repo = Arc::new(repo);
@@ -17588,7 +17599,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17604,8 +17615,8 @@ mod tests {
         assert_eq!(stored.partner_current_type, DEFAULT_PARTNER_MODEL_ID);
     }
 
-    #[test]
-    fn partner_evolution_allows_activation_without_required_intimacy() {
+    #[tokio::test]
+    async fn partner_evolution_allows_activation_without_required_intimacy() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets[0].lines[1].required_intimacy = 150;
         repo.characters
@@ -17632,7 +17643,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17648,8 +17659,8 @@ mod tests {
         assert_eq!(stored.partner_current_type, 31_011);
     }
 
-    #[test]
-    fn partner_evolution_fails_when_jogress_partner_is_lower_level() {
+    #[tokio::test]
+    async fn partner_evolution_fails_when_jogress_partner_is_lower_level() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets = vec![EvolutionAsset {
             base_type: DEFAULT_PARTNER_MODEL_ID,
@@ -17732,7 +17743,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17748,8 +17759,8 @@ mod tests {
         assert_eq!(stored.partner_current_type, DEFAULT_PARTNER_MODEL_ID);
     }
 
-    #[test]
-    fn partner_evolution_fails_without_required_jogress_chipset() {
+    #[tokio::test]
+    async fn partner_evolution_fails_without_required_jogress_chipset() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets = vec![EvolutionAsset {
             base_type: DEFAULT_PARTNER_MODEL_ID,
@@ -17845,7 +17856,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17856,8 +17867,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn partner_evolution_consumes_consumable_jogress_chipset() {
+    #[tokio::test]
+    async fn partner_evolution_consumes_consumable_jogress_chipset() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets = vec![EvolutionAsset {
             base_type: DEFAULT_PARTNER_MODEL_ID,
@@ -17959,7 +17970,7 @@ mod tests {
                     digimon_handler: 21_000,
                     evolution_slot: 4,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -17971,8 +17982,8 @@ mod tests {
         assert_eq!(stored.digivice.chipsets[0].amount, 1);
     }
 
-    #[test]
-    fn move_item_chipset_to_inventory_updates_persisted_digivice() {
+    #[tokio::test]
+    async fn move_item_chipset_to_inventory_updates_persisted_digivice() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.item_assets.push(ItemAsset {
             item_id: 40_100,
@@ -18019,7 +18030,7 @@ mod tests {
                     origin_slot: 4_000,
                     destination_slot: 0,
                 },
-            )
+            ).await
             .expect("move should succeed");
 
         assert!(!responses.is_empty(), "move should emit responses");
@@ -18032,8 +18043,8 @@ mod tests {
         assert_eq!(stored.inventory.items[0].amount, 2);
     }
 
-    #[test]
-    fn move_item_inventory_to_digivice_swaps_equipped_item() {
+    #[tokio::test]
+    async fn move_item_inventory_to_digivice_swaps_equipped_item() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.item_assets.push(ItemAsset {
             item_id: 40_001,
@@ -18081,7 +18092,7 @@ mod tests {
                     origin_slot: 0,
                     destination_slot: 5_000,
                 },
-            )
+            ).await
             .expect("move should succeed");
 
         assert!(!responses.is_empty(), "move should emit responses");
@@ -18093,8 +18104,8 @@ mod tests {
         assert_eq!(stored.inventory.items[0].item_id, 40_002);
     }
 
-    #[test]
-    fn move_item_inventory_to_digivice_fails_when_overflow_slots_remain() {
+    #[tokio::test]
+    async fn move_item_inventory_to_digivice_fails_when_overflow_slots_remain() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.item_assets.push(ItemAsset {
             item_id: 40_010,
@@ -18135,7 +18146,7 @@ mod tests {
                     origin_slot: 0,
                     destination_slot: 5_000,
                 },
-            )
+            ).await
             .expect("move should return failure");
 
         assert_eq!(responses.len(), 1);
@@ -18152,8 +18163,8 @@ mod tests {
         assert_eq!(stored.inventory.items[0].item_id, 40_010);
     }
 
-    #[test]
-    fn move_item_inventory_to_chipset_requires_chipset_item_type() {
+    #[tokio::test]
+    async fn move_item_inventory_to_chipset_requires_chipset_item_type() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.item_assets.push(ItemAsset {
             item_id: 40_100,
@@ -18199,7 +18210,7 @@ mod tests {
                     origin_slot: 0,
                     destination_slot: 4_000,
                 },
-            )
+            ).await
             .expect("move should return failure");
 
         assert_eq!(responses.len(), 1);
@@ -18210,8 +18221,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn move_item_inventory_to_chipset_rejects_closed_slot() {
+    #[tokio::test]
+    async fn move_item_inventory_to_chipset_rejects_closed_slot() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.item_assets.push(ItemAsset {
             item_id: 40_101,
@@ -18257,7 +18268,7 @@ mod tests {
                     origin_slot: 0,
                     destination_slot: 4_001,
                 },
-            )
+            ).await
             .expect("move should return failure");
 
         assert_eq!(responses.len(), 1);
@@ -18268,8 +18279,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn evolution_unlock_modern_branch_consumes_section_and_persists_unlock() {
+    #[tokio::test]
+    async fn evolution_unlock_modern_branch_consumes_section_and_persists_unlock() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets[0].lines[1].unlock_item_section = 6100;
         repo.evolution_assets[0].lines[1].unlock_item_section_amount = 1;
@@ -18303,7 +18314,7 @@ mod tests {
                     }],
                     selected_inven_idx: -1,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 2);
@@ -18321,8 +18332,8 @@ mod tests {
         assert_eq!(stored.partner_slots[0].evolutions[1].unlocked & 0x01, 0x01);
     }
 
-    #[test]
-    fn evolution_unlock_requires_completed_open_quest() {
+    #[tokio::test]
+    async fn evolution_unlock_requires_completed_open_quest() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets[0].lines[1].unlock_item_section = 6100;
         repo.evolution_assets[0].lines[1].unlock_item_section_amount = 1;
@@ -18357,7 +18368,7 @@ mod tests {
                     }],
                     selected_inven_idx: -1,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert!(responses.is_empty());
@@ -18370,8 +18381,8 @@ mod tests {
         assert_eq!(stored.partner_slots[0].evolutions[1].unlocked & 0x01, 0);
     }
 
-    #[test]
-    fn evolution_unlock_rejects_when_jogress_quest_is_in_progress() {
+    #[tokio::test]
+    async fn evolution_unlock_rejects_when_jogress_quest_is_in_progress() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets[0].lines[1].unlock_item_section = 6100;
         repo.evolution_assets[0].lines[1].unlock_item_section_amount = 1;
@@ -18412,7 +18423,7 @@ mod tests {
                     }],
                     selected_inven_idx: -1,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert!(responses.is_empty());
@@ -18425,8 +18436,8 @@ mod tests {
         assert_eq!(stored.partner_slots[0].evolutions[1].unlocked & 0x01, 0);
     }
 
-    #[test]
-    fn evolution_unlock_does_not_gate_on_unlock_level() {
+    #[tokio::test]
+    async fn evolution_unlock_does_not_gate_on_unlock_level() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets[0].lines[1].unlock_item_section = 6100;
         repo.evolution_assets[0].lines[1].unlock_item_section_amount = 1;
@@ -18461,7 +18472,7 @@ mod tests {
                     }],
                     selected_inven_idx: -1,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 2);
@@ -18479,8 +18490,8 @@ mod tests {
         assert_eq!(stored.partner_slots[0].evolutions[1].unlocked & 0x01, 0x01);
     }
 
-    #[test]
-    fn evolution_unlock_capsule_branch_keeps_legacy_result_packet() {
+    #[tokio::test]
+    async fn evolution_unlock_capsule_branch_keeps_legacy_result_packet() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -18499,7 +18510,7 @@ mod tests {
                     items: Vec::new(),
                     selected_inven_idx: 0,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -18510,8 +18521,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn open_ride_mode_consumes_section_and_sets_ride_bit() {
+    #[tokio::test]
+    async fn open_ride_mode_consumes_section_and_sets_ride_bit() {
         let repo = InMemoryCharacterRepository::demo();
         repo.characters
             .write()
@@ -18539,7 +18550,7 @@ mod tests {
                     evo_unit_idx: 1,
                     item_type: 6220,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 2);
@@ -18557,8 +18568,8 @@ mod tests {
         assert_eq!(stored.partner_slots[0].evolutions[1].unlocked & 0x08, 0x08);
     }
 
-    #[test]
-    fn digi_summon_sync_returns_catalog() {
+    #[tokio::test]
+    async fn digi_summon_sync_returns_catalog() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -18570,7 +18581,7 @@ mod tests {
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
         let responses = app
-            .handle_request(&mut session, GameRequest::DigiSummonSyncRequest)
+            .handle_request(&mut session, GameRequest::DigiSummonSyncRequest).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -18585,8 +18596,8 @@ mod tests {
         assert_eq!(reader.read_i32().expect("product id"), 9001);
     }
 
-    #[test]
-    fn digi_summon_purchase_consumes_ticket_and_grants_reward() {
+    #[tokio::test]
+    async fn digi_summon_purchase_consumes_ticket_and_grants_reward() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -18604,7 +18615,7 @@ mod tests {
                     product_id: 9001,
                     ticket_slot: 0,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 2);
@@ -18644,8 +18655,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn digi_summon_purchase_rolls_back_when_inventory_is_full() {
+    #[tokio::test]
+    async fn digi_summon_purchase_rolls_back_when_inventory_is_full() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.digi_summon_products = vec![odmo_types::DigiSummonProduct {
             product_id: 9002,
@@ -18694,7 +18705,7 @@ mod tests {
                     product_id: 9002,
                     ticket_slot: 0,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -18724,8 +18735,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn spirit_to_digimon_consumes_materials_and_adds_partner_slot() {
+    #[tokio::test]
+    async fn spirit_to_digimon_consumes_materials_and_adds_partner_slot() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         {
             let mut characters = repo.characters.write().expect("repo poisoned");
@@ -18751,7 +18762,7 @@ mod tests {
                     name: "Vmon".to_string(),
                     npc_id: 91001,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 2);
@@ -18791,8 +18802,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn digimon_to_spirit_consumes_sub_material_and_removes_partner() {
+    #[tokio::test]
+    async fn digimon_to_spirit_consumes_sub_material_and_removes_partner() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         {
             let mut characters = repo.characters.write().expect("repo poisoned");
@@ -18818,7 +18829,7 @@ mod tests {
                     validation: TEST_SECONDARY_PASSWORD.to_string(),
                     npc_id: 91001,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 2);
@@ -18883,8 +18894,8 @@ mod tests {
         session
     }
 
-    #[test]
-    fn partner_attack_emits_hit_packet_when_target_survives() {
+    #[tokio::test]
+    async fn partner_attack_emits_hit_packet_when_target_survives() {
         let (app, _repo, _broadcast) = build_combat_app();
         let mut session = seed_session_with_mob(50_000, 100_000, 100_000);
 
@@ -18895,7 +18906,7 @@ mod tests {
                     attacker_handler: 21_000,
                     target_handler: 50_000,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         let types: Vec<i16> = responses
@@ -18911,8 +18922,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn partner_attack_emits_kill_exp_level_up_and_drops_when_lethal() {
+    #[tokio::test]
+    async fn partner_attack_emits_kill_exp_level_up_and_drops_when_lethal() {
         let (app, repo, _broadcast) = build_combat_app();
         // Set HP very low so the deterministic damage formula one-shots.
         let mut session = seed_session_with_mob(50_001, 1, 1_000);
@@ -18924,7 +18935,7 @@ mod tests {
                     attacker_handler: 21_000,
                     target_handler: 50_001,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         let frames: Vec<_> = responses
@@ -18956,8 +18967,8 @@ mod tests {
         assert!(updated.partner_level > 1);
     }
 
-    #[test]
-    fn partner_attack_misses_when_target_unknown() {
+    #[tokio::test]
+    async fn partner_attack_misses_when_target_unknown() {
         let (app, _repo, _broadcast) = build_combat_app();
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18969,7 +18980,7 @@ mod tests {
                     attacker_handler: 21_000,
                     target_handler: 99_999,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -18977,8 +18988,8 @@ mod tests {
         assert_eq!(raw.packet_type, odmo_protocol::opcode::game::ATTACK_MISS);
     }
 
-    #[test]
-    fn partner_skill_emits_apply_around_without_retired_s2c_cast() {
+    #[tokio::test]
+    async fn partner_skill_emits_apply_around_without_retired_s2c_cast() {
         let (app, _repo, _broadcast) = build_combat_app();
         let mut session = seed_session_with_mob(50_002, 100_000, 100_000);
 
@@ -18990,7 +19001,7 @@ mod tests {
                     attacker_handler: 21_000,
                     target_handler: 50_002,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         let frames: Vec<_> = responses
@@ -19015,8 +19026,8 @@ mod tests {
         assert_eq!(&skill_payload[9..13], &1u32.to_le_bytes());
     }
 
-    #[test]
-    fn partner_skill_rejects_invalid_slot() {
+    #[tokio::test]
+    async fn partner_skill_rejects_invalid_slot() {
         let (app, _repo, _broadcast) = build_combat_app();
         let mut session = seed_session_with_mob(50_003, 100_000, 100_000);
 
@@ -19028,7 +19039,7 @@ mod tests {
                     attacker_handler: 21_000,
                     target_handler: 50_003,
                 },
-            )
+            ).await
             .expect("request should complete");
 
         assert_eq!(responses.len(), 1);
@@ -19039,8 +19050,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn combat_targets_map_mob_with_distinct_id_and_spawns_lootable_drops() {
+    #[tokio::test]
+    async fn combat_targets_map_mob_with_distinct_id_and_spawns_lootable_drops() {
         let (app, repo, _broadcast) = build_combat_app();
         repo.mobs_by_map
             .write()
@@ -19077,7 +19088,7 @@ mod tests {
                     attacker_handler: 21_000,
                     target_handler: 34_000,
                 },
-            )
+            ).await
             .expect("set target");
         let target_frame = target_res
             .iter()
@@ -19094,7 +19105,7 @@ mod tests {
                     attacker_handler: 21_000,
                     target_handler: 34_000,
                 },
-            )
+            ).await
             .expect("basic attack");
         assert!(hit_res.iter().any(|f| {
             PacketReader::from_frame(f).expect("frame").packet_type
@@ -19110,7 +19121,7 @@ mod tests {
                     attacker_handler: 21_000,
                     target_handler: 34_000,
                 },
-            )
+            ).await
             .expect("lethal skill");
         assert!(kill_res.iter().any(|f| {
             PacketReader::from_frame(f).expect("frame").packet_type
@@ -19136,7 +19147,7 @@ mod tests {
                 GameRequest::LootItem {
                     drop_handler: (3 << 16) | (bits_drop.handler & 0xFFFF),
                 },
-            )
+            ).await
             .expect("loot bits");
         let bits_frame = loot_bits
             .iter()
@@ -19152,7 +19163,7 @@ mod tests {
                 GameRequest::LootItem {
                     drop_handler: item_drop.handler,
                 },
-            )
+            ).await
             .expect("loot item");
         let item_frame = loot_item
             .iter()
@@ -19162,8 +19173,8 @@ mod tests {
         assert_eq!(item_frame.payload.len(), 23);
     }
 
-    #[test]
-    fn combat_helpers_cover_memory_skill_tamer_skill_level_up_and_die_confirm() {
+    #[tokio::test]
+    async fn combat_helpers_cover_memory_skill_tamer_skill_level_up_and_die_confirm() {
         let (app, repo, _broadcast) = build_combat_app();
         let mut session = seed_session_with_mob(50_004, 100_000, 100_000);
 
@@ -19177,7 +19188,7 @@ mod tests {
                     skill_code: 7_001_001,
                     target_uid: 50_004,
                 },
-            )
+            ).await
             .expect("memory skill");
         let apply_frame = mem_res
             .iter()
@@ -19194,7 +19205,7 @@ mod tests {
                     skill_idx: 2,
                     target_uid: 50_004,
                 },
-            )
+            ).await
             .expect("tamer skill");
         let ts_frame = PacketReader::from_frame(&ts_res[0]).expect("frame");
         assert_eq!(
@@ -19213,7 +19224,7 @@ mod tests {
                     evo_unit_idx: 0,
                     skill_idx: 0,
                 },
-            )
+            ).await
             .expect("mismatch");
         assert!(mismatch.is_empty());
         assert_eq!(
@@ -19230,7 +19241,7 @@ mod tests {
                 evo_unit_idx: 0,
                 skill_idx: 1,
             },
-        )
+        ).await
         .expect("evo skill level up");
         assert_eq!(
             repo.character_by_id(100)
@@ -19248,7 +19259,7 @@ mod tests {
                 evo_unit_idx: 9,
                 skill_idx: 1,
             },
-        )
+        ).await
         .expect("memory skill level up");
         assert_eq!(
             repo.character_by_id(100)
@@ -19276,7 +19287,7 @@ mod tests {
                     access_code: 0xBEEF,
                     net_version: 1,
                 },
-            )
+            ).await
             .expect("die confirm");
         assert!(!die_res.is_empty());
         let revived = repo.character_by_id(100).unwrap().unwrap();
@@ -19287,7 +19298,7 @@ mod tests {
 
         // 1033 PartnerStop is C2S-only and produces no S2C packets.
         let stop_res = app
-            .handle_request(&mut session, GameRequest::PartnerStop { uid: 21_000 })
+            .handle_request(&mut session, GameRequest::PartnerStop { uid: 21_000 }).await
             .expect("partner stop");
         assert!(stop_res.is_empty());
 
@@ -19323,7 +19334,7 @@ mod tests {
                 GameRequest::LootItem {
                     drop_handler: 49_999,
                 },
-            )
+            ).await
             .expect("missing loot");
         let missing_types: Vec<i16> = missing_loot
             .iter()
@@ -19333,8 +19344,8 @@ mod tests {
         assert!(missing_types.contains(&odmo_protocol::opcode::game::LOAD_UNLOAD_ENTITY));
     }
 
-    #[test]
-    fn matches_tamer_target_handler_accepts_client_projected_uid() {
+    #[tokio::test]
+    async fn matches_tamer_target_handler_accepts_client_projected_uid() {
         let character = CharacterSummary {
             general_handler: 13_000,
             ..CharacterSummary::default()
@@ -19345,8 +19356,8 @@ mod tests {
         assert!(!matches_tamer_target_handler(&character, 13_001));
     }
 
-    #[test]
-    fn inventory_consume_and_split_emit_expected_opcodes_and_deduplicated_loads() {
+    #[tokio::test]
+    async fn inventory_consume_and_split_emit_expected_opcodes_and_deduplicated_loads() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -19377,7 +19388,7 @@ mod tests {
                     destination_slot: 1,
                     amount: 2,
                 },
-            )
+            ).await
             .expect("split ok");
         assert_eq!(split_ok.len(), 2);
         assert_eq!(
@@ -19397,7 +19408,7 @@ mod tests {
                     destination_slot: 1,
                     amount: 1,
                 },
-            )
+            ).await
             .expect("split fail");
         assert_eq!(split_fail.len(), 1);
         assert_eq!(
@@ -19414,7 +19425,7 @@ mod tests {
                     target_handler: 0,
                     slot: 0,
                 },
-            )
+            ).await
             .expect("consume ok");
         let consume_opcodes: Vec<i16> = consume_ok
             .iter()
@@ -19433,7 +19444,7 @@ mod tests {
                     target_handler: 0,
                     slot: 99,
                 },
-            )
+            ).await
             .expect("consume fail");
         assert_eq!(consume_fail.len(), 1);
         assert_eq!(
@@ -19444,8 +19455,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn move_item_tamer_equip_validates_slot_and_level_swaps_and_broadcasts_1310() {
+    #[tokio::test]
+    async fn move_item_tamer_equip_validates_slot_and_level_swaps_and_broadcasts_1310() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.item_assets.extend([
             ItemAsset {
@@ -19505,7 +19516,7 @@ mod tests {
                     origin_slot: 0,
                     destination_slot: 1007,
                 },
-            )
+            ).await
             .expect("wrong slot should return move fail");
         assert_eq!(
             PacketReader::from_frame(&wrong_slot[0]).unwrap().packet_type,
@@ -19520,7 +19531,7 @@ mod tests {
                     origin_slot: 2,
                     destination_slot: 1007,
                 },
-            )
+            ).await
             .expect("low level should return move fail");
         assert_eq!(
             PacketReader::from_frame(&low_level[0]).unwrap().packet_type,
@@ -19535,7 +19546,7 @@ mod tests {
                     origin_slot: 0,
                     destination_slot: 1008,
                 },
-            )
+            ).await
             .expect("equip should succeed");
         let equip_opcodes: Vec<i16> = equip_ok
             .iter()
@@ -19579,7 +19590,7 @@ mod tests {
                     origin_slot: 1,
                     destination_slot: 1008,
                 },
-            )
+            ).await
             .expect("swap equip should succeed");
         assert_eq!(
             PacketReader::from_frame(&swap_ok[0]).unwrap().packet_type,
@@ -19601,7 +19612,7 @@ mod tests {
                     origin_slot: 1008,
                     destination_slot: 2,
                 },
-            )
+            ).await
             .expect("incompatible swap should fail");
         assert_eq!(
             PacketReader::from_frame(&bad_unequip[0]).unwrap().packet_type,
@@ -19616,7 +19627,7 @@ mod tests {
                     origin_slot: 1008,
                     destination_slot: 0,
                 },
-            )
+            ).await
             .expect("unequip to empty slot should succeed");
         let unequip_1310 = PacketReader::from_frame(&unequip_ok[1]).unwrap();
         let mut r = PacketReader::new(unequip_1310.payload);
@@ -19635,8 +19646,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn move_and_split_account_warehouse_routes_and_bound_guard() {
+    #[tokio::test]
+    async fn move_and_split_account_warehouse_routes_and_bound_guard() {
         let repo = InMemoryCharacterRepository::demo();
         repo.characters
             .write()
@@ -19682,7 +19693,7 @@ mod tests {
                     origin_slot: 1,
                     destination_slot: 9000,
                 },
-            )
+            ).await
             .expect("bound transfer should fail");
         assert_eq!(
             PacketReader::from_frame(&bound_move[0]).unwrap().packet_type,
@@ -19698,7 +19709,7 @@ mod tests {
                     destination_slot: 9000,
                     amount: 1,
                 },
-            )
+            ).await
             .expect("bound split should fail");
         assert_eq!(
             PacketReader::from_frame(&bound_split[0]).unwrap().packet_type,
@@ -19714,7 +19725,7 @@ mod tests {
                     destination_slot: 9000,
                     amount: 2,
                 },
-            )
+            ).await
             .expect("unbound split to 9000 should succeed");
         let opcodes: Vec<i16> = split_ok
             .iter()
@@ -19737,7 +19748,7 @@ mod tests {
                     origin_slot: 9000,
                     destination_slot: 2001,
                 },
-            )
+            ).await
             .expect("9000 -> 2000 should succeed");
         assert_eq!(
             PacketReader::from_frame(&aw_to_wh[0]).unwrap().packet_type,
@@ -19752,7 +19763,7 @@ mod tests {
                     origin_slot: 9005,
                     destination_slot: 9006,
                 },
-            )
+            ).await
             .expect("9000 -> 9000 should succeed");
         assert_eq!(
             PacketReader::from_frame(&aw_internal[0]).unwrap().packet_type,
@@ -19768,8 +19779,8 @@ mod tests {
         assert_eq!(aw.items[6].item_id, 5103);
     }
 
-    #[test]
-    fn move_item_chipset_emits_3934_and_remove_item_matches_client_optimistic_contract() {
+    #[tokio::test]
+    async fn move_item_chipset_emits_3934_and_remove_item_matches_client_optimistic_contract() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.item_assets.extend([
             ItemAsset {
@@ -19819,7 +19830,7 @@ mod tests {
                     origin_slot: 0,
                     destination_slot: 4000,
                 },
-            )
+            ).await
             .expect("chipset move should succeed");
         assert!(
             bind_resp.iter().any(|frame| {
@@ -19839,7 +19850,7 @@ mod tests {
                     y: 0,
                     amount: 2,
                 },
-            )
+            ).await
             .expect("valid drop should succeed");
         assert!(drop_ok.is_empty());
         assert_eq!(repo.character_by_id(100).unwrap().unwrap().inventory.items[1].amount, 3);
@@ -19854,7 +19865,7 @@ mod tests {
                     y: 0,
                     amount: 99,
                 },
-            )
+            ).await
             .expect("mismatch drop should resync");
         assert_eq!(drop_mismatch.len(), 1);
         assert_eq!(
@@ -19864,8 +19875,8 @@ mod tests {
         assert_eq!(repo.character_by_id(100).unwrap().unwrap().inventory.items[1].amount, 3);
     }
 
-    #[test]
-    fn sort_lock_3997_and_extra_inventory_sort_3803_and_3980_preserve_locks() {
+    #[tokio::test]
+    async fn sort_lock_3997_and_extra_inventory_sort_3803_and_3980_preserve_locks() {
         let repo = InMemoryCharacterRepository::demo();
         repo.characters
             .write()
@@ -19909,7 +19920,7 @@ mod tests {
                     container: 0,
                     slot: 0,
                 },
-            )
+            ).await
             .expect("sort lock should succeed");
         let raw_lock = PacketReader::from_frame(&lock_resp[0]).unwrap();
         assert_eq!(
@@ -19920,7 +19931,7 @@ mod tests {
 
         // Sort Bag via 3803 -> pinned slot 0 stays 9003, unlocked items sort to slots 1 & 2.
         let bag_sort = app
-            .handle_request(&mut session, GameRequest::ExtraInventorySort { category: 0 })
+            .handle_request(&mut session, GameRequest::ExtraInventorySort { category: 0 }).await
             .expect("3803 sort bag should succeed");
         let raw_sort = PacketReader::from_frame(&bag_sort[0]).unwrap();
         assert_eq!(raw_sort.packet_type, odmo_protocol::opcode::game::EXITEM_SORT);
@@ -19936,7 +19947,7 @@ mod tests {
 
         // 3980 with sort_type 2 targets Warehouse rather than Inventory.
         let wh_sort = app
-            .handle_request(&mut session, GameRequest::InventorySort { sort_type: 2 })
+            .handle_request(&mut session, GameRequest::InventorySort { sort_type: 2 }).await
             .expect("3980 warehouse sort should succeed");
         assert_eq!(
             PacketReader::from_frame(&wh_sort[0]).unwrap().packet_type,
@@ -19947,8 +19958,8 @@ mod tests {
         assert_eq!(stored_after_wh.warehouse.items[1].item_id, 8002);
     }
 
-    #[test]
-    fn item_cash_trade_timeout_3984_binds_sets_end_time_and_equips_costume_1310() {
+    #[tokio::test]
+    async fn item_cash_trade_timeout_3984_binds_sets_end_time_and_equips_costume_1310() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.item_assets.push(ItemAsset {
             item_id: 79_828,
@@ -19981,7 +19992,7 @@ mod tests {
 
         let before = unix_timestamp();
         let timeout_resp = app
-            .handle_request(&mut session, GameRequest::ItemCashTradeTimeout { slot: 5 })
+            .handle_request(&mut session, GameRequest::ItemCashTradeTimeout { slot: 5 }).await
             .expect("3984 bind/timer should succeed");
         let raw_3984 = PacketReader::from_frame(&timeout_resp[0]).unwrap();
         assert_eq!(
@@ -20013,7 +20024,7 @@ mod tests {
                     origin_slot: 5,
                     destination_slot: 1005,
                 },
-            )
+            ).await
             .expect("costume equip after 3984 should succeed");
         let raw_1310 = PacketReader::from_frame(&equip_resp[1]).unwrap();
         assert_eq!(
@@ -20027,8 +20038,8 @@ mod tests {
         assert_eq!(er.read_u32().unwrap(), end_time);
     }
 
-    #[test]
-    fn npc_shop_purchase_sell_repurchase_and_multi_sell() {
+    #[tokio::test]
+    async fn npc_shop_purchase_sell_repurchase_and_multi_sell() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.npc_shops.push(NpcShopDefinition {
             npc_id: 90927,
@@ -20072,7 +20083,7 @@ mod tests {
                     purchase_count: 2,
                     item_index: None,
                 },
-            )
+            ).await
             .unwrap();
         assert_eq!(buy_frames.len(), 1);
         let buy_raw = PacketReader::from_frame(&buy_frames[0]).unwrap();
@@ -20094,7 +20105,7 @@ mod tests {
                     item_slot: 1,
                     sell_amount: 2,
                 },
-            )
+            ).await
             .unwrap();
         assert_eq!(sell_frames.len(), 1);
         let sell_raw = PacketReader::from_frame(&sell_frames[0]).unwrap();
@@ -20111,7 +20122,7 @@ mod tests {
                     vip: 0,
                     npc_id: 90927,
                 },
-            )
+            ).await
             .unwrap();
         let list_raw = PacketReader::from_frame(&list_frames[0]).unwrap();
         assert_eq!(
@@ -20128,7 +20139,7 @@ mod tests {
                     npc_id: 90927,
                     index: 0,
                 },
-            )
+            ).await
             .unwrap();
         let rep_raw = PacketReader::from_frame(&rep_frames[0]).unwrap();
         assert_eq!(
@@ -20151,7 +20162,7 @@ mod tests {
                         count: 2,
                     }],
                 },
-            )
+            ).await
             .unwrap();
         let multi_raw = PacketReader::from_frame(&multi_frames[0]).unwrap();
         assert_eq!(
@@ -20164,8 +20175,8 @@ mod tests {
         assert_eq!(&multi_raw.payload[22..24], &1u16.to_le_bytes());
     }
 
-    #[test]
-    fn npc_item_exchange_91208_and_digitamamon_craft_3982() {
+    #[tokio::test]
+    async fn npc_item_exchange_91208_and_digitamamon_craft_3982() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.npc_shops.push(NpcShopDefinition {
             npc_id: 91208,
@@ -20210,7 +20221,7 @@ mod tests {
                     purchase_count: 1,
                     item_index: Some(87),
                 },
-            )
+            ).await
             .unwrap();
         let exch_raw = PacketReader::from_frame(&exch_frames[0]).unwrap();
         assert_eq!(exch_raw.payload.len(), 18);
@@ -20226,7 +20237,7 @@ mod tests {
                     sub_index: 0,
                     flag: 0,
                 },
-            )
+            ).await
             .unwrap();
         let craft_raw = PacketReader::from_frame(&craft_frames[0]).unwrap();
         assert_eq!(craft_raw.packet_type, odmo_protocol::opcode::game::ITEM_CRAFT);
@@ -20240,8 +20251,8 @@ mod tests {
         assert_eq!(stored.inventory.items[2].amount, 1);
     }
 
-    #[test]
-    fn quest_lifecycle_and_item_return_3923_update_snapshot_and_bag() {
+    #[tokio::test]
+    async fn quest_lifecycle_and_item_return_3923_update_snapshot_and_bag() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let mut inventory = odmo_types::InventorySnapshot {
             bits: 500_000,
@@ -20269,7 +20280,7 @@ mod tests {
                     item_slot: 0,
                     count: 2,
                 },
-            )
+            ).await
             .unwrap();
         let ret_raw = PacketReader::from_frame(&ret_frames[0]).unwrap();
         assert_eq!(ret_raw.packet_type, odmo_protocol::opcode::game::ITEM_RETURN);
@@ -20277,12 +20288,12 @@ mod tests {
         assert_eq!(&ret_raw.payload[4..12], &500_200i64.to_le_bytes());
 
         assert!(
-            app.handle_request(&mut session, GameRequest::QuestAvailableList { npc_id: 91204 })
+            app.handle_request(&mut session, GameRequest::QuestAvailableList { npc_id: 91204 }).await
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 4024 })
+            app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 4024 }).await
                 .unwrap()
                 .is_empty()
         );
@@ -20295,7 +20306,7 @@ mod tests {
                     cond_index: 0,
                     value: 1,
                 },
-            )
+            ).await
             .unwrap();
         let goal_raw = PacketReader::from_frame(&goal_frames[0]).unwrap();
         assert_eq!(
@@ -20305,7 +20316,7 @@ mod tests {
         assert_eq!(goal_raw.payload.len(), 4);
 
         let deliver_frames = app
-            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 4024 })
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 4024 }).await
             .unwrap();
         let deliver_raw = PacketReader::from_frame(&deliver_frames[0]).unwrap();
         assert_eq!(
@@ -20330,14 +20341,14 @@ mod tests {
                     server_time: 1000,
                     elapsed: 10,
                 },
-            )
+            ).await
             .unwrap()
             .is_empty()
         );
     }
 
-    #[test]
-    fn partner_switch_toggles_slot_symmetrically_with_22_byte_header() {
+    #[tokio::test]
+    async fn partner_switch_toggles_slot_symmetrically_with_22_byte_header() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100]));
         let app = GameApplication::new(
@@ -20351,7 +20362,7 @@ mod tests {
         session.character_id = Some(100);
 
         let first = app
-            .handle_request(&mut session, GameRequest::PartnerSwitch { slot: 1 })
+            .handle_request(&mut session, GameRequest::PartnerSwitch { slot: 1 }).await
             .expect("first switch");
         assert_eq!(
             PacketReader::from_frame(&first[0]).expect("status").packet_type,
@@ -20382,7 +20393,7 @@ mod tests {
         );
 
         let _second = app
-            .handle_request(&mut session, GameRequest::PartnerSwitch { slot: 1 })
+            .handle_request(&mut session, GameRequest::PartnerSwitch { slot: 1 }).await
             .expect("second switch back");
         let packets2 = broadcast.packets_for(100);
         let second_switch_frame = packets2
@@ -20402,8 +20413,8 @@ mod tests {
         assert_eq!(reader2.read_i32().expect("restored_type"), 31_001);
     }
 
-    #[test]
-    fn hatch_finish_emits_28_byte_evounits_and_maps_egg_species() {
+    #[tokio::test]
+    async fn hatch_finish_emits_28_byte_evounits_and_maps_egg_species() {
         let mut repo = InMemoryCharacterRepository::demo();
         repo.evolution_assets.push(odmo_types::EvolutionAsset {
             base_type: 31_049,
@@ -20445,7 +20456,7 @@ mod tests {
                 inven_slot: 12,
                 npc_idx: 91_203,
             },
-        )
+        ).await
         .expect("insert egg");
         app.handle_request(
             &mut session,
@@ -20454,7 +20465,7 @@ mod tests {
                 npc_idx: 91_203,
                 data_level: 1,
             },
-        )
+        ).await
         .expect("increase");
         let frames = app
             .handle_request(
@@ -20465,7 +20476,7 @@ mod tests {
                     name: "Mercenary".to_string(),
                     npc_idx: 91_203,
                 },
-            )
+            ).await
             .expect("hatch finish");
         let raw = PacketReader::from_frame(&frames[0]).expect("frame");
         assert_eq!(raw.packet_type, odmo_protocol::opcode::game::HATCH_FINISH);
@@ -20491,8 +20502,8 @@ mod tests {
         assert_eq!(reader.remaining_len(), 0);
     }
 
-    #[test]
-    fn digimon_archive_move_and_list_emit_protocol_frames() {
+    #[tokio::test]
+    async fn digimon_archive_move_and_list_emit_protocol_frames() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -20512,7 +20523,7 @@ mod tests {
                     slot2: 1000,
                     npc_type: 91_204,
                 },
-            )
+            ).await
             .expect("archive move");
         let move_raw = PacketReader::from_frame(&moved[0]).expect("frame");
         assert_eq!(
@@ -20534,7 +20545,7 @@ mod tests {
                     inven_idx: 0,
                     npc_type: 91_204,
                 },
-            )
+            ).await
             .expect("archive list");
         let list_raw = PacketReader::from_frame(&listed[0]).expect("frame");
         assert_eq!(
@@ -20547,8 +20558,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn mail_send_list_detail_withdraw_delete_and_expire_roundtrip() {
+    #[tokio::test]
+    async fn mail_send_list_detail_withdraw_delete_and_expire_roundtrip() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -20583,7 +20594,7 @@ mod tests {
                     money: 1_500,
                     items: vec![(5101, 0, 2)],
                 },
-            )
+            ).await
             .expect("mail send");
         assert!(send_frames.len() >= 2);
         let send_reader = PacketReader::from_frame(&send_frames[0]).expect("send frame");
@@ -20604,7 +20615,7 @@ mod tests {
         let mut recipient_session = GameSession::new(2);
         recipient_session.character_id = Some(200);
         let list_frames = app
-            .handle_request(&mut recipient_session, GameRequest::MailList)
+            .handle_request(&mut recipient_session, GameRequest::MailList).await
             .expect("mail list");
         let list_raw = PacketReader::from_frame(&list_frames[0]).expect("list frame");
         assert_eq!(list_raw.packet_type, odmo_protocol::opcode::game::RES_MAIL_LIST);
@@ -20619,7 +20630,7 @@ mod tests {
         assert_eq!(lr.read_u8().unwrap(), 1); // has items
 
         let detail_frames = app
-            .handle_request(&mut recipient_session, GameRequest::MailDetail { mail_id })
+            .handle_request(&mut recipient_session, GameRequest::MailDetail { mail_id }).await
             .expect("mail detail");
         let detail_raw = PacketReader::from_frame(&detail_frames[0]).expect("detail frame");
         assert_eq!(detail_raw.packet_type, odmo_protocol::opcode::game::RES_MAIL_DETAIL);
@@ -20639,7 +20650,7 @@ mod tests {
                 GameRequest::MailDelete {
                     mail_ids: vec![mail_id],
                 },
-            )
+            ).await
             .expect("delete with unclaimed attachments");
         let del_raw = PacketReader::from_frame(&denied_del[0]).expect("del frame");
         let mut delr = PacketReader::new(del_raw.payload);
@@ -20649,7 +20660,7 @@ mod tests {
 
         // Withdraw items and bits, then delete succeeds.
         let withdraw_frames = app
-            .handle_request(&mut recipient_session, GameRequest::MailWithdraw { mail_id })
+            .handle_request(&mut recipient_session, GameRequest::MailWithdraw { mail_id }).await
             .expect("mail withdraw");
         assert_eq!(withdraw_frames.len(), 2);
         let wraw = PacketReader::from_frame(&withdraw_frames[0]).expect("withdraw frame");
@@ -20674,7 +20685,7 @@ mod tests {
                 GameRequest::MailDelete {
                     mail_ids: vec![mail_id],
                 },
-            )
+            ).await
             .expect("delete after withdraw");
         let mut ok_delr = PacketReader::new(PacketReader::from_frame(&ok_del[0]).unwrap().payload);
         assert_eq!(ok_delr.read_u16().unwrap(), 1);
@@ -20715,7 +20726,7 @@ mod tests {
             })
             .unwrap();
         let enter_frames = app
-            .handle_request(&mut recipient_session, GameRequest::ComplementarInformation)
+            .handle_request(&mut recipient_session, GameRequest::ComplementarInformation).await
             .expect("enter world mail notifications");
         let opcodes: Vec<i16> = enter_frames
             .iter()
@@ -20726,8 +20737,8 @@ mod tests {
         assert!(repo.mail_by_id(200, expired.id).unwrap().is_none());
     }
 
-    #[test]
-    fn user_settings_upsert_persists_and_emits_on_enter_world() {
+    #[tokio::test]
+    async fn user_settings_upsert_persists_and_emits_on_enter_world() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -20752,7 +20763,7 @@ mod tests {
                     },
                 ],
             },
-        )
+        ).await
         .expect("initial settings");
         app.handle_request(
             &mut session,
@@ -20768,11 +20779,11 @@ mod tests {
                     },
                 ],
             },
-        )
+        ).await
         .expect("upsert settings");
 
         let frames = app
-            .handle_request(&mut session, GameRequest::ComplementarInformation)
+            .handle_request(&mut session, GameRequest::ComplementarInformation).await
             .expect("enter world");
         let setting_frame = frames
             .into_iter()
@@ -20793,8 +20804,8 @@ mod tests {
         assert_eq!(reader.read_modern_utf8_string().unwrap(), "gamma");
     }
 
-    #[test]
-    fn channel_switch_validates_target_and_emits_map_swap_or_failure() {
+    #[tokio::test]
+    async fn channel_switch_validates_target_and_emits_map_swap_or_failure() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -20804,12 +20815,12 @@ mod tests {
         );
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
-        app.handle_request(&mut session, GameRequest::ComplementarInformation)
+        app.handle_request(&mut session, GameRequest::ComplementarInformation).await
             .expect("enter world");
         assert!(session.registered_map_presence);
 
         let info_frames = app
-            .handle_request(&mut session, GameRequest::ChannelInfo)
+            .handle_request(&mut session, GameRequest::ChannelInfo).await
             .expect("channel info query");
         assert_eq!(info_frames.len(), 1);
         let raw_info = PacketReader::from_frame(&info_frames[0]).unwrap();
@@ -20820,7 +20831,7 @@ mod tests {
         assert_eq!(raw_info.payload, vec![0, 1, 1, 1, 2, 1, u8::MAX]);
 
         let ok_frames = app
-            .handle_request(&mut session, GameRequest::ChangeChannel { channel: 1 })
+            .handle_request(&mut session, GameRequest::ChangeChannel { channel: 1 }).await
             .expect("valid channel switch");
         assert_eq!(ok_frames.len(), 1);
         let raw_ok = PacketReader::from_frame(&ok_frames[0]).unwrap();
@@ -20829,7 +20840,7 @@ mod tests {
         assert_eq!(repo.character_by_id(100).unwrap().unwrap().channel, 1);
 
         let confirm_frames = app
-            .handle_request(&mut session, GameRequest::ChannelSwitchConfirm)
+            .handle_request(&mut session, GameRequest::ChannelSwitchConfirm).await
             .expect("channel switch confirm");
         assert_eq!(confirm_frames.len(), 1);
         let raw_confirm = PacketReader::from_frame(&confirm_frames[0]).unwrap();
@@ -20840,7 +20851,7 @@ mod tests {
         assert!(raw_confirm.payload.is_empty());
 
         let bad_frames = app
-            .handle_request(&mut session, GameRequest::ChangeChannel { channel: 9 })
+            .handle_request(&mut session, GameRequest::ChangeChannel { channel: 9 }).await
             .expect("invalid channel failure packet");
         assert_eq!(bad_frames.len(), 1);
         let raw_bad = PacketReader::from_frame(&bad_frames[0]).unwrap();
@@ -20851,8 +20862,8 @@ mod tests {
         assert_eq!(repo.character_by_id(100).unwrap().unwrap().channel, 1);
     }
 
-    #[test]
-    fn jump_booster_consumes_item_validates_maps_and_handles_vip() {
+    #[tokio::test]
+    async fn jump_booster_consumes_item_validates_maps_and_handles_vip() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -20879,7 +20890,7 @@ mod tests {
                     slot: 0,
                     order: 2100,
                 },
-            )
+            ).await
             .expect("disallowed map");
         let mut r = PacketReader::new(PacketReader::from_frame(&disallowed[0]).unwrap().payload);
         assert_eq!(r.read_u32().unwrap(), 3);
@@ -20894,7 +20905,7 @@ mod tests {
                     slot: 0,
                     order: 3,
                 },
-            )
+            ).await
             .expect("cross-map jump");
         let cross_ops: Vec<i16> = cross
             .iter()
@@ -20927,7 +20938,7 @@ mod tests {
                     slot: 0,
                     order: 3,
                 },
-            )
+            ).await
             .expect("same-map jump");
         let same_ops: Vec<i16> = same
             .iter()
@@ -20951,7 +20962,7 @@ mod tests {
                     slot: 0,
                     order: 2104,
                 },
-            )
+            ).await
             .expect("vip without membership");
         let mut vdr = PacketReader::new(PacketReader::from_frame(&vip_denied[0]).unwrap().payload);
         assert_eq!(vdr.read_u32().unwrap(), 1);
@@ -20965,7 +20976,7 @@ mod tests {
                     slot: 0,
                     order: 2104,
                 },
-            )
+            ).await
             .expect("vip active jump");
         let vip_ops: Vec<i16> = vip_ok
             .iter()
@@ -20980,8 +20991,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn guild_persistence_ranks_visibility_and_historic_codes_hold_across_restart() {
+    #[tokio::test]
+    async fn guild_persistence_ranks_visibility_and_historic_codes_hold_across_restart() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
@@ -21001,7 +21012,7 @@ mod tests {
                 inven_slot: 0,
                 npc_id: 0,
             },
-        )
+        ).await
         .expect("create guild");
 
         // Class 5 (NewMember) rank label update must succeed and persist.
@@ -21012,7 +21023,7 @@ mod tests {
                 title: "Squire".to_string(),
                 duty: "Scout".to_string(),
             },
-        )
+        ).await
         .expect("set class 5 title");
 
         app.handle_request(
@@ -21020,7 +21031,7 @@ mod tests {
             GameRequest::GuildInvite {
                 target_name: "Matt".to_string(),
             },
-        )
+        ).await
         .expect("invite Matt");
 
         let mut recruit = GameSession::new(2);
@@ -21031,7 +21042,7 @@ mod tests {
                 certified_code: 0,
                 target_name: String::new(),
             },
-        )
+        ).await
         .expect("accept invite");
 
         // Visible peers on map received 2108 authority==0 overhead tag push.
@@ -21052,7 +21063,7 @@ mod tests {
             GameRequest::GuildAuthorityMaster {
                 target_name: "Matt".to_string(),
             },
-        )
+        ).await
         .expect("transfer master");
 
         // Simulate server restart: new GameApplication hydrates from repository.load_guilds().
@@ -21063,7 +21074,7 @@ mod tests {
             repo.clone(),
         );
         let history_frames = restarted
-            .handle_request(&mut recruit, GameRequest::GuildHistory)
+            .handle_request(&mut recruit, GameRequest::GuildHistory).await
             .expect("guild history after restart");
         let hraw = PacketReader::from_frame(&history_frames[0]).unwrap();
         let mut hr = PacketReader::new(hraw.payload);
@@ -21120,8 +21131,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn region_unlock_1051_updates_319b_map_bitmap() {
+    #[tokio::test]
+    async fn region_unlock_1051_updates_319b_map_bitmap() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
         let app = GameApplication::new(
             GameServiceConfig {
@@ -21133,9 +21144,9 @@ mod tests {
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
-        app.handle_request(&mut session, GameRequest::RegionUnlock { region_idx: 3 })
+        app.handle_request(&mut session, GameRequest::RegionUnlock { region_idx: 3 }).await
             .expect("valid region bit");
-        app.handle_request(&mut session, GameRequest::RegionUnlock { region_idx: 7 })
+        app.handle_request(&mut session, GameRequest::RegionUnlock { region_idx: 7 }).await
             .expect("out-of-range region bit ignored");
 
         let ch = repo.character_by_id(100).unwrap().unwrap();

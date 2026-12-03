@@ -46,14 +46,15 @@ pub fn channel_change_error(error: anyhow::Error) -> GameFlowError {
 
 /// Returns only after committing location and removing previous map presence.
 /// Sequential stores can retain a location commit when later cleanup fails.
+#[async_trait::async_trait]
 pub trait MapDeparture: Send + Sync {
     /// Preserve current position instead of replaying a caller's earlier snapshot.
-    fn change_channel(
+    async fn change_channel(
         &self,
         character_id: u64,
         channel: u8,
     ) -> Result<CharacterSummary, GameFlowError>;
-    fn depart(
+    async fn depart(
         &self,
         character_id: u64,
         map_id: i16,
@@ -118,8 +119,9 @@ pub(crate) fn sequential_departure(
     })
 }
 
+#[async_trait::async_trait]
 impl MapDeparture for SequentialMapDeparture {
-    fn change_channel(
+    async fn change_channel(
         &self,
         character_id: u64,
         channel: u8,
@@ -135,11 +137,12 @@ impl MapDeparture for SequentialMapDeparture {
             .map_err(channel_change_error)?;
         self.portal_bridge
             .remove_map_presence(before.map_id, before.channel, character_id)
+            .await
             .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
         Ok(committed)
     }
 
-    fn depart(
+    async fn depart(
         &self,
         character_id: u64,
         map_id: i16,
@@ -157,6 +160,7 @@ impl MapDeparture for SequentialMapDeparture {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.portal_bridge
             .remove_map_presence(before.map_id, before.channel, character_id)
+            .await
             .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
         Ok(committed)
     }

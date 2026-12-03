@@ -4,6 +4,31 @@
 //! use cases are added here. Every property runs at least `CASES` generated
 //! inputs.
 
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio test runtime")
+        .block_on(f)
+}
+
+trait HandleRequestSync {
+    fn handle_request_sync(
+        &self,
+        session: &mut odmo_application::game::GameSession,
+        request: odmo_protocol::game::GameRequest,
+    ) -> Result<Vec<Vec<u8>>, odmo_application::game::GameFlowError>;
+}
+impl HandleRequestSync for odmo_application::game::GameApplication {
+    fn handle_request_sync(
+        &self,
+        session: &mut odmo_application::game::GameSession,
+        request: odmo_protocol::game::GameRequest,
+    ) -> Result<Vec<Vec<u8>>, odmo_application::game::GameFlowError> {
+        block_on(self.handle_request(session, request))
+    }
+}
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
@@ -665,7 +690,7 @@ fn product_strategy() -> impl Strategy<Value = DigiSummonProduct> {
 fn sync_result_byte(app: &GameApplication) -> u8 {
     let mut session = GameSession::new(1);
     let responses = app
-        .handle_request(&mut session, GameRequest::DigiSummonSyncRequest)
+        .handle_request_sync(&mut session, GameRequest::DigiSummonSyncRequest)
         .expect("sync request should complete");
     assert_eq!(responses.len(), 1, "sync emits exactly one frame");
     let raw = PacketReader::from_frame(&responses[0]).expect("frame should decode");
@@ -2121,7 +2146,7 @@ proptest! {
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
         let responses = app
-            .handle_request(
+            .handle_request_sync(
                 &mut session,
                 GameRequest::DigiSummonPurchase {
                     product_id: scenario.product_id,
@@ -2253,7 +2278,7 @@ proptest! {
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
         let responses = app
-            .handle_request(
+            .handle_request_sync(
                 &mut session,
                 GameRequest::DigiSummonPurchase {
                     product_id,
@@ -2348,7 +2373,7 @@ proptest! {
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
         let responses = app
-            .handle_request(&mut session, request)
+            .handle_request_sync(&mut session, request)
             .expect("combine request should complete");
 
         // The combine result is always the final frame; on success it trails the
@@ -2446,7 +2471,7 @@ proptest! {
                 let mut session = GameSession::new(1);
                 session.character_id = Some(100);
                 let responses = app
-                    .handle_request(&mut session, request)
+                    .handle_request_sync(&mut session, request)
                     .expect("combine request should complete");
 
                 // Success path: inventory reload followed by the combine result.
@@ -2563,7 +2588,7 @@ proptest! {
                 let mut session = GameSession::new(1);
                 session.character_id = Some(100);
                 let responses = app
-                    .handle_request(&mut session, request)
+                    .handle_request_sync(&mut session, request)
                     .expect("combine request should complete");
 
                 // Rejection path: a single result frame, no inventory reload.
@@ -2636,7 +2661,7 @@ proptest! {
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
         let responses = app
-            .handle_request(&mut session, request)
+            .handle_request_sync(&mut session, request)
             .expect("reward claim request should complete");
 
         // The success path emits the inventory reload then the reward response;
@@ -2773,7 +2798,7 @@ proptest! {
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
         let responses = app
-            .handle_request(
+            .handle_request_sync(
                 &mut session,
                 GameRequest::SpiritToDigimon {
                     model_id: scenario.model_id,
@@ -2914,7 +2939,7 @@ proptest! {
                 let mut session = GameSession::new(1);
                 session.character_id = Some(100);
                 let responses = app
-                    .handle_request(
+                    .handle_request_sync(
                         &mut session,
                         GameRequest::SpiritToDigimon {
                             model_id,
@@ -2942,7 +2967,7 @@ proptest! {
                 session.account_id = Some(EVOLUTION_REJECT_ACCOUNT_ID);
                 session.character_id = Some(100);
                 let responses = app
-                    .handle_request(
+                    .handle_request_sync(
                         &mut session,
                         GameRequest::DigimonToSpirit {
                             slot,
@@ -2970,7 +2995,7 @@ proptest! {
                 session.account_id = Some(EVOLUTION_REJECT_ACCOUNT_ID);
                 session.character_id = Some(100);
                 let responses = app
-                    .handle_request(
+                    .handle_request_sync(
                         &mut session,
                         GameRequest::DigimonToSpirit {
                             slot,
@@ -3051,7 +3076,7 @@ proptest! {
 
         for _ in 0..summon.purchase_count {
             let responses = app
-                .handle_request(
+                .handle_request_sync(
                     &mut session,
                     GameRequest::DigiSummonPurchase {
                         product_id: summon.product_id,
@@ -3105,7 +3130,7 @@ proptest! {
 
         for _ in 0..random_box.purchase_count {
             let responses = box_app
-                .handle_request(
+                .handle_request_sync(
                     &mut box_session,
                     GameRequest::RandomBoxPurchase {
                         flag: 0,
@@ -3369,7 +3394,7 @@ proptest! {
                 let mut session = GameSession::new(1);
                 session.character_id = Some(100);
                 let responses = app
-                    .handle_request(
+                    .handle_request_sync(
                         &mut session,
                         GameRequest::DigiSummonPurchase {
                             product_id,
@@ -3426,7 +3451,7 @@ proptest! {
                 let mut session = GameSession::new(1);
                 session.character_id = Some(100);
                 let responses = app
-                    .handle_request(&mut session, request)
+                    .handle_request_sync(&mut session, request)
                     .expect("reward claim request should complete");
 
                 // An overflow rejection emits the reward response alone.
@@ -3463,7 +3488,7 @@ proptest! {
                 let mut session = GameSession::new(1);
                 session.character_id = Some(100);
                 let responses = app
-                    .handle_request(
+                    .handle_request_sync(
                         &mut session,
                         GameRequest::RandomBoxPurchase {
                             flag: 0,
@@ -3624,7 +3649,7 @@ proptest! {
         session.account_id = Some(ROUTING_ACCOUNT_ID);
         session.character_id = Some(100);
 
-        let result = app.handle_request(&mut session, request);
+        let result = app.handle_request_sync(&mut session, request);
         prop_assert!(
             result.is_ok(),
             "a covered opcode must route to a handler, but the call returned: {:?}",
