@@ -453,6 +453,19 @@ pub enum GameRequest {
         second: u32,
         third: u32,
     },
+    DigimonIncubaterList,
+    DigimonFacilitation {
+        raw: Vec<u8>,
+    },
+    DigimonExtraction {
+        slot: u8,
+    },
+    DigimonDataChange {
+        tag: u32,
+        first_flag: u8,
+        second_flag: u8,
+        magic: u32,
+    },
     /// `Seal::Open` C→S — opcode 3971. `[u2 seal_idx]`.
     SealOpen {
         seal_idx: i16,
@@ -14673,6 +14686,22 @@ impl TryFrom<RawPacket> for GameRequest {
                 first: reader.read_u32()?,
                 second: reader.read_u32()?,
                 third: reader.read_u32()?,
+            }),
+            game::DIGIMON_INCUBATER_LIST => Ok(Self::DigimonIncubaterList),
+            game::DIGIMON_FACILITATION => {
+                let len = reader.remaining_len();
+                Ok(Self::DigimonFacilitation {
+                    raw: reader.read_bytes(len)?.to_vec(),
+                })
+            }
+            game::DIGIMON_EXTRACTION => Ok(Self::DigimonExtraction {
+                slot: reader.read_u8()?,
+            }),
+            game::DIGIMON_DATA_CHANGE => Ok(Self::DigimonDataChange {
+                tag: reader.read_u32()?,
+                first_flag: reader.read_u8()?,
+                second_flag: reader.read_u8()?,
+                magic: reader.read_u32()?,
             }),
             game::SEAL_OPEN => {
                 let seal_idx = reader.read_i16()?;
