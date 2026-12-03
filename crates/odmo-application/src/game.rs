@@ -3055,6 +3055,12 @@ impl GameApplication {
             GameRequest::DamageSkinChange { slot: _, skin_id } => {
                 self.handle_damage_skin_change(session, skin_id)
             }
+            GameRequest::DigimonOverclock {
+                slot,
+                option_type,
+                mode,
+                catalysts: _,
+            } => self.handle_digimon_overclock(session, slot, option_type, mode),
             // SealOpen — open the seal at `seal_idx` and persist the change. Without
             // the legacy seal asset table we mark the seal as opened (amount = 1).
             GameRequest::SealOpen { seal_idx } => self.handle_seal_open(session, seal_idx),
@@ -7958,6 +7964,31 @@ impl GameApplication {
             .update_damage_skin(character_id, skin_id)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         Ok(vec![odmo_protocol::ChangeSkinResultPacket { result: 0 }.encode()])
+    }
+
+    fn handle_digimon_overclock(
+        &self,
+        session: &GameSession,
+        slot: u8,
+        option_type: u8,
+        mode: u8,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+        Ok(vec![odmo_protocol::DigimonOverclockResultPacket {
+            result: 0,
+            first_flag: slot,
+            second_flag: option_type,
+            third_flag: mode,
+            value: 0,
+            items: Vec::new(),
+            bits_left: character.inventory.bits,
+        }
+        .encode()])
     }
 
     // ----- Items extended slice ------------------------------------------------------

@@ -394,6 +394,12 @@ pub enum GameRequest {
         slot: u8,
         skin_id: i32,
     },
+    DigimonOverclock {
+        slot: u8,
+        option_type: u8,
+        mode: u8,
+        catalysts: Vec<OverclockCatalyst>,
+    },
     /// `Seal::Open` C→S — opcode 3971. `[u2 seal_idx]`.
     SealOpen {
         seal_idx: i16,
@@ -5373,6 +5379,158 @@ impl ExtraInventoryUsePacket {
             writer.write_u16(reference.first_word);
             writer.write_u16(reference.second_word);
         }
+        writer.finalize()
+    }
+}
+
+/// One catalyst row inside a `Digimon::Overclock` request — opcode 3251.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverclockCatalyst {
+    pub item_id: u32,
+    pub slot_or_kind: u16,
+    pub count: u16,
+}
+
+/// `Digimon::OverclockResult` — opcode 3251: {u2 result; u1; u1; u1; u4 value;
+/// u2 count; count x item row; i8 bits_left}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DigimonOverclockResultPacket {
+    pub result: u16,
+    pub first_flag: u8,
+    pub second_flag: u8,
+    pub third_flag: u8,
+    pub value: u32,
+    pub items: Vec<SerializedItemRow>,
+    pub bits_left: i64,
+}
+
+impl DigimonOverclockResultPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        assert!(
+            self.items.len() <= u16::MAX as usize,
+            "overclock item count overflows u2"
+        );
+        let mut writer = PacketWriter::new(game::DIGIMON_OVERCLOCK);
+        writer.write_u16(self.result);
+        writer.write_u8(self.first_flag);
+        writer.write_u8(self.second_flag);
+        writer.write_u8(self.third_flag);
+        writer.write_u32(self.value);
+        writer.write_u16(self.items.len() as u16);
+        for item in &self.items {
+            item.encode_into(&mut writer);
+        }
+        writer.write_i64(self.bits_left);
+        writer.finalize()
+    }
+}
+
+/// `Tamer::ItemSkillList` — opcodes 1331 (expire) and 1332 (remove): {u1 count; count x u4}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TamerItemSkillListPacket {
+    pub opcode: i16,
+    pub skill_ids: Vec<u32>,
+}
+
+impl TamerItemSkillListPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        assert!(
+            matches!(
+                self.opcode,
+                game::TAMER_ITEM_SKILL_EXPIRE | game::TAMER_ITEM_SKILL_REMOVE
+            ),
+            "tamer item skill list belongs to opcodes 1331 and 1332"
+        );
+        assert!(
+            self.skill_ids.len() <= u8::MAX as usize,
+            "tamer item skill count overflows u1"
+        );
+        let mut writer = PacketWriter::new(self.opcode);
+        writer.write_u8(self.skill_ids.len() as u8);
+        for &skill_id in &self.skill_ids {
+            writer.write_u32(skill_id);
+        }
+        writer.finalize()
+    }
+}
+
+/// `Guild::MemberConnect` — opcode 2111: {modern_str name; u1 flag; u2 map_id; u1 channel}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuildMemberConnectPacket {
+    pub name: String,
+    pub flag: u8,
+    pub map_id: u16,
+    pub channel: u8,
+}
+
+impl GuildMemberConnectPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::GUILD_MEMBER_CONNECT);
+        writer.write_modern_utf8_string(&self.name);
+        writer.write_u8(self.flag);
+        writer.write_u16(self.map_id);
+        writer.write_u8(self.channel);
+        writer.finalize()
+    }
+}
+
+/// `Guild::MemberDisconnectNotify` — opcode 2112: {modern_str name}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuildMemberDisconnectNotifyPacket {
+    pub name: String,
+}
+
+impl GuildMemberDisconnectNotifyPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::GUILD_MEMBER_DISCONNECT_NOTIFY);
+        writer.write_modern_utf8_string(&self.name);
+        writer.finalize()
+    }
+}
+
+/// `Guild::IncMember` — opcode 2130: {u4 max_members}.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuildIncMemberPacket {
+    pub max_members: u32,
+}
+
+impl GuildIncMemberPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::GUILD_INC_MEMBER);
+        writer.write_u32(self.max_members);
+        writer.finalize()
+    }
+}
+
+/// `Macro::NoticeCode` — opcodes 1066 (failure) and 1068 (result): {u4 code}.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MacroNoticeCodePacket {
+    pub opcode: i16,
+    pub code: u32,
+}
+
+impl MacroNoticeCodePacket {
+    pub fn encode(&self) -> Vec<u8> {
+        assert!(
+            matches!(self.opcode, game::MACRO_FAILURE | game::MACRO_RESULT),
+            "macro notice code belongs to opcodes 1066 and 1068"
+        );
+        let mut writer = PacketWriter::new(self.opcode);
+        writer.write_u32(self.code);
+        writer.finalize()
+    }
+}
+
+/// `Notice1309` — opcode 1309: {u4 value}.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Notice1309Packet {
+    pub value: u32,
+}
+
+impl Notice1309Packet {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::NOTICE_1309);
+        writer.write_u32(self.value);
         writer.finalize()
     }
 }
@@ -14346,6 +14504,26 @@ impl TryFrom<RawPacket> for GameRequest {
                     (0, reader.read_i32()?)
                 };
                 Ok(Self::DamageSkinChange { slot, skin_id })
+            }
+            game::DIGIMON_OVERCLOCK => {
+                let slot = reader.read_u8()?;
+                let option_type = reader.read_u8()?;
+                let mode = reader.read_u8()?;
+                let count = usize::from(reader.read_u16()?);
+                let mut catalysts = Vec::with_capacity(count);
+                for _ in 0..count {
+                    catalysts.push(OverclockCatalyst {
+                        item_id: reader.read_u32()?,
+                        slot_or_kind: reader.read_u16()?,
+                        count: reader.read_u16()?,
+                    });
+                }
+                Ok(Self::DigimonOverclock {
+                    slot,
+                    option_type,
+                    mode,
+                    catalysts,
+                })
             }
             game::SEAL_OPEN => {
                 let seal_idx = reader.read_i16()?;
