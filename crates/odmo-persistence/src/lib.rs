@@ -835,6 +835,26 @@ impl CharacterRepository for JsonRepository {
         Ok(committed)
     }
 
+    fn transition_character_channel(
+        &self,
+        character_id: u64,
+        channel: u8,
+    ) -> anyhow::Result<CharacterSummary> {
+        let mut state = self.state.write().expect("repository poisoned");
+        let mut staged = state.clone();
+        let character = staged
+            .characters_by_account
+            .values_mut()
+            .flatten()
+            .find(|character| character.id == character_id)
+            .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+        odmo_application::map_departure::apply_channel_change(character, channel)?;
+        let committed = character.clone();
+        self.persist_atomically(&staged)?;
+        *state = staged;
+        Ok(committed)
+    }
+
     fn update_inventory(
         &self,
         character_id: u64,

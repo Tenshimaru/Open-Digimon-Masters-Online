@@ -468,6 +468,20 @@ impl CharacterRepository for CatalogRepository {
         Ok(character.clone())
     }
 
+    fn transition_character_channel(
+        &self,
+        character_id: u64,
+        channel: u8,
+    ) -> anyhow::Result<CharacterSummary> {
+        let mut stored = self.character.write().expect("character poisoned");
+        let character = stored
+            .as_mut()
+            .filter(|character| character.id == character_id)
+            .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+        odmo_application::map_departure::apply_channel_change(character, channel)?;
+        Ok(character.clone())
+    }
+
     fn update_inventory(
         &self,
         _character_id: u64,
