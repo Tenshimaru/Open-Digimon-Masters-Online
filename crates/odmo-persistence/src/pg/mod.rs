@@ -6,6 +6,7 @@ mod convert;
 mod digi_summon_repo;
 mod drop_repo;
 mod extra_evolution_repo;
+mod feature14_repo;
 mod guild_repo;
 mod mail_repo;
 mod mob_repo;

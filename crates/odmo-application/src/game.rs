@@ -580,6 +580,18 @@ pub trait GuildRepository: Send + Sync {
     fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()>;
 }
 
+pub trait Feature14Repository: Send + Sync {
+    fn upsert_damage_skin(
+        &self,
+        character_id: u64,
+        skin_type: i16,
+        skin_id: i32,
+        equipped_slot: Option<i16>,
+    ) -> anyhow::Result<()>;
+    fn claim_recompense(&self, character_id: u64, reward_id: i32) -> anyhow::Result<bool>;
+    fn list_presets(&self, character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>>;
+}
+
 pub trait GameRepository:
     CharacterRepository
     + CharacterAccountRepository
@@ -597,6 +609,7 @@ pub trait GameRepository:
     + RandomBoxRepository
     + MailRepository
     + GuildRepository
+    + Feature14Repository
 {
 }
 
@@ -617,6 +630,7 @@ impl<T> GameRepository for T where
         + RandomBoxRepository
         + MailRepository
         + GuildRepository
+        + Feature14Repository
 {
 }
 
@@ -8062,6 +8076,11 @@ impl GameApplication {
         self.repository
             .update_damage_skin(character_id, skin_id)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        if skin_id > 0 {
+            self.repository
+                .upsert_damage_skin(character_id, 0, skin_id, Some(0))
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
         Ok(vec![odmo_protocol::ChangeSkinResultPacket { result: 0 }.encode()])
     }
 
@@ -15340,6 +15359,26 @@ mod tests {
                 !drop
             });
             Ok(expired)
+        }
+    }
+
+    impl Feature14Repository for InMemoryCharacterRepository {
+        fn upsert_damage_skin(
+            &self,
+            _character_id: u64,
+            _skin_type: i16,
+            _skin_id: i32,
+            _equipped_slot: Option<i16>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn claim_recompense(&self, _character_id: u64, _reward_id: i32) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+
+        fn list_presets(&self, _character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
+            Ok(Vec::new())
         }
     }
 

@@ -1679,6 +1679,26 @@ impl MailRepository for JsonRepository {
     }
 }
 
+impl odmo_application::Feature14Repository for JsonRepository {
+    fn upsert_damage_skin(
+        &self,
+        character_id: u64,
+        _skin_type: i16,
+        skin_id: i32,
+        _equipped_slot: Option<i16>,
+    ) -> anyhow::Result<()> {
+        CharacterRepository::update_damage_skin(self, character_id, skin_id)
+    }
+
+    fn claim_recompense(&self, _character_id: u64, _reward_id: i32) -> anyhow::Result<bool> {
+        Ok(true)
+    }
+
+    fn list_presets(&self, _character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
+        Ok(Vec::new())
+    }
+}
+
 impl GuildRepository for JsonRepository {
     fn load_guilds(&self) -> anyhow::Result<Vec<GuildSnapshot>> {
         let state = self.state.read().expect("repository poisoned");
