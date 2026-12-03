@@ -1083,6 +1083,9 @@ pub mod game {
     pub const NTF_MAIL_RECV: i16 = 16049;
     // Notice 3509: {u4; u8; u2; u8; u4; u4; u1; ten-byte tail}.
     pub const NOTICE_3509: i16 = 3509;
+    // Digimon overclock: C2S {u1 slot; u1 option_type; u1 mode; u2 count; count x {u4 item_id; u2 slot_or_kind; u2 count}};
+    // S2C {u2 result; u1; u1; u1; u4 value; u2 count; count x item row; i8 bits_left}.
+    pub const DIGIMON_OVERCLOCK: i16 = 3251;
     // Notice 3505: {u4; u8; u2; u8; u4; u4; u1; u8; u2; u2 count; count x {u8; u2}}.
     pub const NOTICE_3505: i16 = 3505;
     // Notice 3511: {u4; u1; u1; u2 count; count x slot record}.
