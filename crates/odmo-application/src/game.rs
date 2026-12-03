@@ -3085,6 +3085,58 @@ impl GameApplication {
                 let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 Ok(Vec::new())
             }
+            GameRequest::ItemUpgrade { .. } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(Vec::new())
+            }
+            GameRequest::ItemUpgradeDataTransfer { .. } => {
+                let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                let character = self
+                    .repository
+                    .character_by_id(character_id)
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?
+                    .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+                Ok(vec![odmo_protocol::InventoryProcessResultPacket {
+                    opcode: odmo_protocol::opcode::game::RES_ITEM_UPGRADE_DATA_TRANSFER,
+                    value: 0,
+                    items: Vec::new(),
+                    bits_left: character.inventory.bits,
+                }
+                .encode()])
+            }
+            GameRequest::UnionHackReward { reward_id } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(vec![odmo_protocol::RawNoticePacket {
+                    opcode: odmo_protocol::opcode::game::NOTICE_3172,
+                    body: odmo_protocol::RawNoticeBody::Word(reward_id),
+                }
+                .encode()])
+            }
+            GameRequest::UnionHackOpen {
+                first,
+                second,
+                third,
+            } => {
+                let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                let character = self
+                    .repository
+                    .character_by_id(character_id)
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?
+                    .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+                Ok(vec![odmo_protocol::UnionHackResultPacket {
+                    opcode: odmo_protocol::opcode::game::RES_UNION_HACK_OPEN,
+                    first,
+                    second,
+                    third,
+                    fourth: 0,
+                    fifth_word: 0,
+                    short_value: 0,
+                    flag: 0,
+                    items: Vec::new(),
+                    wide_value: character.inventory.bits.max(0) as u64,
+                }
+                .encode()])
+            }
             // SealOpen — open the seal at `seal_idx` and persist the change. Without
             // the legacy seal asset table we mark the seal as opened (amount = 1).
             GameRequest::SealOpen { seal_idx } => self.handle_seal_open(session, seal_idx),
