@@ -887,7 +887,7 @@ pub mod game {
     pub const NO_PAYLOAD_4128: i16 = 4128;
     pub const NO_PAYLOAD_4139: i16 = 4139;
     pub const NO_PAYLOAD_4142: i16 = 4142;
-    pub const NO_PAYLOAD_4601: i16 = 4601;
+    pub const RES_CIRCUIT_COMBINE_RESULT: i16 = 4601;
     pub const NO_PAYLOAD_5358: i16 = 5358;
     // Single-byte notice; the handler consumes one byte and drops it.
     pub const SINGLE_BYTE_NOTICE_2318: i16 = 2318;

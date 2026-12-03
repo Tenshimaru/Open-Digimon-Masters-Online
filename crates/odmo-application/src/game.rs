@@ -3052,7 +3052,7 @@ impl GameApplication {
             // RemoveBuff — remove the buff from the character's active buff list.
             GameRequest::RemoveBuff { buff_id } => self.handle_remove_buff(session, buff_id),
             // DamageSkinChange — equip a damage skin on the character row.
-            GameRequest::DamageSkinChange { skin_id } => {
+            GameRequest::DamageSkinChange { slot: _, skin_id } => {
                 self.handle_damage_skin_change(session, skin_id)
             }
             // SealOpen — open the seal at `seal_idx` and persist the change. Without
@@ -7957,7 +7957,7 @@ impl GameApplication {
         self.repository
             .update_damage_skin(character_id, skin_id)
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        Ok(Vec::new())
+        Ok(vec![odmo_protocol::ChangeSkinResultPacket { result: 0 }.encode()])
     }
 
     // ----- Items extended slice ------------------------------------------------------
