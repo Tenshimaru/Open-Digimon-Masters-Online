@@ -4077,8 +4077,8 @@ impl PartyRecruitQueryListPacket {
         );
         let mut writer = PacketWriter::new(game::PARTY_RECRUIT_QUERY_LIST);
         writer.write_u32(self.value);
-        writer.write_u32(self.second_value);
         writer.write_u32(self.views.len() as u32);
+        writer.write_u32(self.second_value);
         for view in &self.views {
             view.encode_into(&mut writer);
         }
@@ -4829,8 +4829,9 @@ impl TextPairListNoticePacket {
 
 /// `Union::HackResult` — opcodes 3173 and 3174.
 ///
-/// Modify carries one extra word before the item list; the list itself is the
-/// same counted run of 71-byte rows the inventory results use.
+/// Both opcodes carry five leading dwords plus a short and flag before the
+/// 71-byte item rows; opcode 3173 places the fifth dword before the short/flag
+/// pair while opcode 3174 places it after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnionHackResultPacket {
     pub opcode: i16,
@@ -4838,7 +4839,7 @@ pub struct UnionHackResultPacket {
     pub second: u32,
     pub third: u32,
     pub fourth: u32,
-    pub modify_word: Option<u32>,
+    pub fifth_word: u32,
     pub short_value: u16,
     pub flag: u8,
     pub items: Vec<SerializedItemRow>,
@@ -4854,11 +4855,6 @@ impl UnionHackResultPacket {
             ),
             "the union hack result body belongs to opcodes 3173 and 3174"
         );
-        assert_eq!(
-            self.opcode == game::RES_UNION_HACK_MODIFY,
-            self.modify_word.is_some(),
-            "only the modify body carries the extra word"
-        );
         assert!(
             self.items.len() <= u16::MAX as usize,
             "union hack item count overflows u2"
@@ -4868,11 +4864,15 @@ impl UnionHackResultPacket {
         writer.write_u32(self.second);
         writer.write_u32(self.third);
         writer.write_u32(self.fourth);
-        if let Some(modify_word) = self.modify_word {
-            writer.write_u32(modify_word);
+        if self.opcode == game::RES_UNION_HACK_OPEN {
+            writer.write_u32(self.fifth_word);
+            writer.write_u16(self.short_value);
+            writer.write_u8(self.flag);
+        } else {
+            writer.write_u16(self.short_value);
+            writer.write_u8(self.flag);
+            writer.write_u32(self.fifth_word);
         }
-        writer.write_u16(self.short_value);
-        writer.write_u8(self.flag);
         writer.write_u16(self.items.len() as u16);
         for item in &self.items {
             item.encode_into(&mut writer);
@@ -4910,12 +4910,13 @@ pub struct ItemInfoRow {
     pub second_word: u16,
 }
 
-/// `ExtraInventory::Info` — opcode 3701: {u8 value; u1 flag; u2 count;
-/// count x item row}.
+/// `ExtraInventory::Info` — opcode 3701: {u8 value; u1 flag; u2 slot_cap;
+/// u2 count; count x item row}.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraInventoryInfoPacket {
     pub wide_value: u64,
     pub flag: u8,
+    pub slot_cap: u16,
     pub items: Vec<SerializedItemRow>,
 }
 
@@ -4929,6 +4930,7 @@ impl ExtraInventoryInfoPacket {
         writer.write_u32(self.wide_value as u32);
         writer.write_u32((self.wide_value >> 32) as u32);
         writer.write_u8(self.flag);
+        writer.write_u16(self.slot_cap);
         writer.write_u16(self.items.len() as u16);
         for item in &self.items {
             item.encode_into(&mut writer);
@@ -6605,12 +6607,13 @@ impl BreakthroughResultPacket {
 }
 
 /// `Inventory::ProcessResult` — opcodes 5353, 5356, 5357, 5359, 5401 and 5402:
-/// {u4 value; u2 count; count x item row}.
+/// {u4 value; u2 count; count x item row; i8 bits_left}.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InventoryProcessResultPacket {
     pub opcode: i16,
     pub value: u32,
     pub items: Vec<SerializedItemRow>,
+    pub bits_left: i64,
 }
 
 impl InventoryProcessResultPacket {
@@ -6637,6 +6640,7 @@ impl InventoryProcessResultPacket {
         for item in &self.items {
             item.encode_into(&mut writer);
         }
+        writer.write_i64(self.bits_left);
         writer.finalize()
     }
 }
@@ -16304,6 +16308,7 @@ mod tests {
         let info = ExtraInventoryInfoPacket {
             wide_value: 1,
             flag: 2,
+            slot_cap: 3,
             items: Vec::new(),
         }
         .encode();
@@ -16311,7 +16316,7 @@ mod tests {
         assert_eq!(raw.packet_type, game::NTF_EXTRAINVEN_INFO);
         assert_eq!(
             raw.payload,
-            [1u8, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0] // eight-byte value, flag, empty count
+            [1u8, 0, 0, 0, 0, 0, 0, 0, 2, 3, 0, 0, 0] // eight-byte value, flag, slot_cap, empty count
         );
 
         let sort = ExtraInventorySortPacket {
@@ -16923,7 +16928,7 @@ mod tests {
             second: 2,
             third: 3,
             fourth: 4,
-            modify_word: None,
+            fifth_word: 9,
             short_value: 5,
             flag: 6,
             items: Vec::new(),
@@ -16936,6 +16941,7 @@ mod tests {
             raw.payload,
             [
                 1u8, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, // four words
+                9, 0, 0, 0, // fifth word before short/flag on 3173
                 5, 0, 6, 0, 0, // short and flag, then empty item count
                 7, 0, 0, 0, 0, 0, 0, 0, // wide tail
             ]
@@ -16947,7 +16953,7 @@ mod tests {
             second: 2,
             third: 3,
             fourth: 4,
-            modify_word: Some(9),
+            fifth_word: 9,
             short_value: 5,
             flag: 6,
             items: vec![row],
@@ -16957,8 +16963,9 @@ mod tests {
         let raw = PacketReader::from_frame(&modify).expect("frame should decode");
         assert_eq!(
             raw.payload.len(),
-            4 * 4 + 4 + 2 + 1 + 2 + SerializedItemRow::WIRE_LEN + 8
+            4 * 4 + 2 + 1 + 4 + 2 + SerializedItemRow::WIRE_LEN + 8
         );
+        assert_eq!(&raw.payload[16..23], &[5, 0, 6, 9, 0, 0, 0]);
     }
 
     #[test]
@@ -16987,12 +16994,14 @@ mod tests {
             opcode: game::RES_REDUCE_DIGIMON_EXPLORE_TIME,
             value: 99,
             items: vec![row],
+            bits_left: 500,
         }
         .encode();
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::RES_REDUCE_DIGIMON_EXPLORE_TIME);
-        assert_eq!(raw.payload.len(), 4 + 2 + SerializedItemRow::WIRE_LEN);
+        assert_eq!(raw.payload.len(), 4 + 2 + SerializedItemRow::WIRE_LEN + 8);
         assert_eq!(&raw.payload[..6], &[99, 0, 0, 0, 1, 0]);
+        assert_eq!(&raw.payload[raw.payload.len() - 8..], &500i64.to_le_bytes());
     }
 
     #[test]
@@ -17205,7 +17214,7 @@ mod tests {
         let raw = PacketReader::from_frame(&frame).expect("frame should decode");
         assert_eq!(raw.packet_type, game::PARTY_RECRUIT_QUERY_LIST);
         let expected: Vec<u8> = vec![
-            1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0,
+            1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0,
             1, 0, b'a', 7, 1, 0, b'b', 8, 0, 0, 0, 9, 0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0,
         ];
         assert_eq!(raw.payload, expected.as_slice());
