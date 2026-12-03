@@ -98,6 +98,14 @@ pub trait CharacterRepository: Send + Sync {
         x: i32,
         y: i32,
     ) -> anyhow::Result<()>;
+    /// Returns the committed location snapshot so callers need no second read after mutation.
+    fn transition_character_map(
+        &self,
+        character_id: u64,
+        map_id: i16,
+        x: i32,
+        y: i32,
+    ) -> anyhow::Result<CharacterSummary>;
     fn update_character_channel(&self, _character_id: u64, _channel: u8) -> anyhow::Result<()> {
         Ok(())
     }
@@ -929,6 +937,27 @@ mod tests {
                 }
             }
             Ok(())
+        }
+        fn transition_character_map(
+            &self,
+            character_id: u64,
+            map_id: i16,
+            x: i32,
+            y: i32,
+        ) -> anyhow::Result<CharacterSummary> {
+            let mut accounts = self.characters_by_account.write().expect("repo poisoned");
+            let character = accounts
+                .values_mut()
+                .flatten()
+                .find(|character| character.id == character_id)
+                .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+            character.map_id = map_id;
+            character.x = x;
+            character.y = y;
+            character.partner_x = x;
+            character.partner_y = y;
+            character.partner_z = 0.0;
+            Ok(character.clone())
         }
         fn update_user_settings(
             &self,

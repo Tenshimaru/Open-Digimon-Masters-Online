@@ -447,6 +447,27 @@ impl CharacterRepository for CatalogRepository {
         Ok(())
     }
 
+    fn transition_character_map(
+        &self,
+        character_id: u64,
+        map_id: i16,
+        x: i32,
+        y: i32,
+    ) -> anyhow::Result<CharacterSummary> {
+        let mut stored = self.character.write().expect("character poisoned");
+        let character = stored
+            .as_mut()
+            .filter(|character| character.id == character_id)
+            .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+        character.map_id = map_id;
+        character.x = x;
+        character.y = y;
+        character.partner_x = x;
+        character.partner_y = y;
+        character.partner_z = 0.0;
+        Ok(character.clone())
+    }
+
     fn update_inventory(
         &self,
         _character_id: u64,

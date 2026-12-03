@@ -624,6 +624,7 @@ impl<T> GameRepository for T where
 pub struct GameApplication {
     portal_bridge: PortalBridge,
     repository: Arc<dyn GameRepository>,
+    map_departure: Arc<dyn crate::map_departure::MapDeparture>,
     broadcast: Option<Arc<dyn crate::BroadcastSink>>,
     party_runtime: Arc<RwLock<PartyRuntimeState>>,
     guild_runtime: Arc<RwLock<GuildRuntimeState>>,
@@ -647,7 +648,10 @@ impl GameApplication {
                 tracing::error!("failed to preload guilds from repository: {error:#}");
             }
         }
-        Self::from_parts(portal_bridge, repository, guild_runtime)
+        Self::from_parts(
+            crate::map_departure::GamePersistence::sequential(repository, portal_bridge),
+            guild_runtime,
+        )
     }
 
     pub fn try_new(
@@ -655,21 +659,31 @@ impl GameApplication {
         repository: Arc<dyn GameRepository>,
         portal_bridge: PortalBridge,
     ) -> anyhow::Result<Self> {
+        Self::try_from_persistence(crate::map_departure::GamePersistence::sequential(
+            repository,
+            portal_bridge,
+        ))
+    }
+
+    pub fn try_from_persistence(
+        persistence: crate::map_departure::GamePersistence,
+    ) -> anyhow::Result<Self> {
         let mut guild_runtime = GuildRuntimeState::default();
-        for guild in repository.load_guilds()? {
+        for guild in persistence.repository().load_guilds()? {
             guild_runtime.insert_snapshot(guild);
         }
-        Ok(Self::from_parts(portal_bridge, repository, guild_runtime))
+        Ok(Self::from_parts(persistence, guild_runtime))
     }
 
     fn from_parts(
-        portal_bridge: PortalBridge,
-        repository: Arc<dyn GameRepository>,
+        persistence: crate::map_departure::GamePersistence,
         guild_runtime: GuildRuntimeState,
     ) -> Self {
+        let (repository, portal_bridge, map_departure) = persistence.into_parts();
         Self {
             portal_bridge,
             repository,
+            map_departure,
             broadcast: None,
             party_runtime: Arc::new(RwLock::new(PartyRuntimeState::default())),
             guild_runtime: Arc::new(RwLock::new(guild_runtime)),
@@ -679,7 +693,12 @@ impl GameApplication {
         }
     }
 
+    /// Replaces departure cleanup too, using the supplied store sequentially.
     pub fn with_portal_bridge(mut self, portal_bridge: PortalBridge) -> Self {
+        self.map_departure = crate::map_departure::sequential_departure(
+            self.repository.clone(),
+            portal_bridge.clone(),
+        );
         self.portal_bridge = portal_bridge;
         self
     }
@@ -2305,45 +2324,22 @@ impl GameApplication {
                         "portal {portal_id} not found"
                     )))?;
 
-                // Remove from current map presence
-                self.portal_bridge
-                    .remove_map_presence(character.map_id, character.channel, character.id)
-                    .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
-
-                // Update position in database
-                self.repository
-                    .update_character_map(
+                let updated_character = self
+                    .map_departure
+                    .depart(
                         character_id,
                         portal.destination_map_id,
                         portal.destination_x,
                         portal.destination_y,
-                    )
-                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-
-                // Update partner position too
-                self.repository
-                    .update_partner_position(
-                        character_id,
-                        portal.destination_x,
-                        portal.destination_y,
-                        0.0,
-                    )
-                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-                let updated_character = self
-                    .repository
-                    .character_by_id(character_id)
-                    .map_err(|error| GameFlowError::Storage(error.to_string()))?
-                    .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+                    )?;
                 self.broadcast_party_member_map_change(&updated_character);
 
-                // Reset session state for new map
                 session.registered_map_presence = false;
                 session.viewed_characters.clear();
                 session.viewed_mobs.clear();
                 session.viewed_drops.clear();
 
                 if portal.is_local {
-                    // Local teleport: same map, send LocalMapSwapPacket (opcode 1711)
                     Ok(vec![
                         LocalMapSwapPacket {
                             tamer_handler: character.general_handler as i32,
@@ -2354,7 +2350,6 @@ impl GameApplication {
                         .encode(),
                     ])
                 } else {
-                    // Cross-map teleport: send MapSwapPacket (opcode 1709) - client reconnects
                     Ok(vec![
                         MapSwapPacket {
                             address: self.game_server_address.clone(),
@@ -14387,6 +14382,25 @@ mod tests {
                 character.y = y;
             }
             Ok(())
+        }
+        fn transition_character_map(
+            &self,
+            character_id: u64,
+            map_id: i16,
+            x: i32,
+            y: i32,
+        ) -> anyhow::Result<CharacterSummary> {
+            let mut characters = self.characters.write().expect("repo poisoned");
+            let character = characters
+                .get_mut(&character_id)
+                .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+            character.map_id = map_id;
+            character.x = x;
+            character.y = y;
+            character.partner_x = x;
+            character.partner_y = y;
+            character.partner_z = 0.0;
+            Ok(character.clone())
         }
         fn switch_partner(
             &self,

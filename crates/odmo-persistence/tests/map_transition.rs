@@ -1,0 +1,683 @@
+#[allow(dead_code)]
+mod support;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use odmo_application::character::CharacterRepository;
+use odmo_application::game::{GameApplication, GameFlowError, GameServiceConfig, GameSession};
+use odmo_application::map_departure::{GamePersistence, MapDeparture};
+use odmo_application::portal::{PortalBridge, PortalStore};
+use odmo_persistence::JsonRepository;
+use odmo_protocol::GameRequest;
+use odmo_types::CharacterSummary;
+use support::TestDb;
+
+struct JsonFixture {
+    root: PathBuf,
+    repo: JsonRepository,
+}
+
+impl JsonFixture {
+    fn new() -> anyhow::Result<Self> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "odmo-map-transition-{}-{nonce}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let repo = JsonRepository::open_or_create(root.join("world.json"))?;
+        Ok(Self { root, repo })
+    }
+}
+
+impl Drop for JsonFixture {
+    fn drop(&mut self) {
+        assert!(self.root.is_absolute());
+        assert_eq!(self.root.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(
+            self.root
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("odmo-map-transition-")
+        );
+        fs::remove_dir_all(&self.root).expect("remove owned map-transition fixture");
+    }
+}
+
+fn location(character: &CharacterSummary) -> (i16, i32, i32, f32, i32, i32, f32) {
+    (
+        character.map_id,
+        character.x,
+        character.y,
+        character.z,
+        character.partner_x,
+        character.partner_y,
+        character.partner_z,
+    )
+}
+
+#[cfg(windows)]
+#[test]
+fn json_rejected_map_write_preserves_memory_and_file() -> anyhow::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let fixture = JsonFixture::new()?;
+    let before = fixture
+        .repo
+        .character_by_id(100)?
+        .expect("seeded character");
+    let bytes = fs::read(fixture.repo.path())?;
+    // Allow readers while denying writes and replacement through the actual Windows handle.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(fixture.repo.path())?;
+    assert!(
+        fixture
+            .repo
+            .transition_character_map(100, 3, 123, 456)
+            .is_err()
+    );
+    let after = fixture
+        .repo
+        .character_by_id(100)?
+        .expect("character retained");
+    assert_eq!(location(&after), location(&before));
+    assert_eq!(fs::read(fixture.repo.path())?, bytes);
+    drop(held);
+    let reopened = JsonRepository::open_or_create(fixture.repo.path().to_path_buf())?;
+    assert_eq!(
+        location(&reopened.character_by_id(100)?.unwrap()),
+        location(&before)
+    );
+    assert_eq!(
+        fs::read_dir(&fixture.root)?.count(),
+        1,
+        "staged file must be removed"
+    );
+    Ok(())
+}
+
+#[test]
+fn json_transition_replaces_existing_file_and_returns_committed_snapshot() -> anyhow::Result<()> {
+    let fixture = JsonFixture::new()?;
+    fixture
+        .repo
+        .update_character_position(100, 100, 200, 11.0)?;
+    fixture.repo.update_partner_position(100, 300, 400, 17.0)?;
+    let committed = fixture.repo.transition_character_map(100, 3, 123, 456)?;
+    assert_eq!(location(&committed), (3, 123, 456, 11.0, 123, 456, 0.0));
+    let reopened = JsonRepository::open_or_create(fixture.repo.path().to_path_buf())?;
+    assert_eq!(
+        serde_json::to_value(&committed)?,
+        serde_json::to_value(reopened.character_by_id(100)?.unwrap())?
+    );
+    let bytes = fs::read(fixture.repo.path())?;
+    let error = fixture
+        .repo
+        .transition_character_map(999_999, 3, 1, 2)
+        .unwrap_err();
+    assert!(error.to_string().contains("not found"));
+    assert_eq!(fs::read(fixture.repo.path())?, bytes);
+    assert_eq!(fs::read_dir(&fixture.root)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn concurrent_json_transitions_preserve_both_characters() -> anyhow::Result<()> {
+    let fixture = JsonFixture::new()?;
+    let second = fixture.repo.create_character(
+        1,
+        1,
+        "ConcurrentNeighbor".to_string(),
+        odmo_types::DEFAULT_TAMER_MODEL_ID,
+        "ConcurrentPartner".to_string(),
+        odmo_types::DEFAULT_PARTNER_MODEL_ID,
+    )?;
+    std::thread::scope(|scope| -> anyhow::Result<()> {
+        let first = scope.spawn(|| fixture.repo.transition_character_map(100, 3, 123, 456));
+        let other = scope.spawn(|| {
+            fixture
+                .repo
+                .transition_character_map(second.id, 110, 321, 654)
+        });
+        first.join().expect("first transition thread")?;
+        other.join().expect("second transition thread")?;
+        Ok(())
+    })?;
+    let reopened = JsonRepository::open_or_create(fixture.repo.path().to_path_buf())?;
+    let first = reopened.character_by_id(100)?.unwrap();
+    let other = reopened.character_by_id(second.id)?.unwrap();
+    assert_eq!((first.map_id, first.x, first.y), (3, 123, 456));
+    assert_eq!((other.map_id, other.x, other.y), (110, 321, 654));
+    assert_eq!(fs::read_dir(&fixture.root)?.count(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_presence_registration_rejects_stale_location() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+    let store = db.portal_store();
+    let before = repo.character_by_id(100)?.expect("seeded character");
+    let moved = repo.transition_character_map(before.id, 3, 123, 456)?;
+    assert!(store.upsert_map_presence(&before).is_err());
+    assert!(
+        store
+            .load_map_presence(before.map_id, before.channel)?
+            .is_empty()
+    );
+    store.upsert_map_presence(&moved)?;
+    assert_eq!(
+        store.load_map_presence(moved.map_id, moved.channel)?.len(),
+        1
+    );
+    repo.update_character_position(moved.id, 789, 101, moved.z)?;
+    assert!(store.upsert_map_presence(&moved).is_err());
+    let current = repo.character_by_id(moved.id)?.unwrap();
+    store.upsert_map_presence(&current)?;
+    assert_eq!(
+        store.load_map_presence(current.map_id, current.channel)?[0].x,
+        789
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_atomic_departure_returns_snapshot_and_rolls_back_decode_failure() -> anyhow::Result<()>
+{
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+    let store = db.portal_store();
+    let before = repo.character_by_id(100)?.unwrap();
+    store.upsert_map_presence(&before)?;
+    let moved = repo.depart(100, 3, 123, 456)?;
+    assert_eq!(location(&moved), (3, 123, 456, before.z, 123, 456, 0.0));
+    assert_eq!(
+        serde_json::to_value(&moved)?,
+        serde_json::to_value(repo.character_by_id(100)?.unwrap())?
+    );
+    assert!(
+        store
+            .load_map_presence(before.map_id, before.channel)?
+            .is_empty()
+    );
+    assert!(repo.depart(999_999, 3, 1, 2).is_err());
+    store.upsert_map_presence(&moved)?;
+    sqlx::query("UPDATE characters SET inventory = '\"invalid\"'::jsonb WHERE id = 100")
+        .execute(db.pool())
+        .await?;
+    assert!(repo.depart(100, 110, 321, 654).is_err());
+    let persisted: (i16, i32, i32) = sqlx::query_as(
+        "SELECT current_map_id, current_x, current_y FROM characters WHERE id = 100",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(persisted, (3, 123, 456));
+    assert_eq!(
+        store.load_map_presence(moved.map_id, moved.channel)?.len(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_presence_uses_the_decoded_active_partner_model() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+    let before = repo.character_by_id(100)?.unwrap();
+    let mut slots = before.partner_slots.clone();
+    let active = slots
+        .iter_mut()
+        .find(|slot| slot.slot == before.partner_current_slot)
+        .unwrap();
+    active.model = if before.partner_model == odmo_types::DEFAULT_GM_PARTNER_MODEL_ID {
+        odmo_types::DEFAULT_PARTNER_MODEL_ID
+    } else {
+        odmo_types::DEFAULT_GM_PARTNER_MODEL_ID
+    };
+    assert_ne!(active.model, before.partner_model);
+    sqlx::query("UPDATE characters SET partner_slots = $1 WHERE id = 100")
+        .bind(serde_json::to_value(&slots)?)
+        .execute(db.pool())
+        .await?;
+    let canonical = repo.character_by_id(100)?.unwrap();
+    let raw_model: i32 = sqlx::query_scalar("SELECT partner_model FROM characters WHERE id = 100")
+        .fetch_one(db.pool())
+        .await?;
+    assert_ne!(canonical.partner_model, raw_model);
+    let store = db.portal_store();
+    store.upsert_map_presence(&canonical)?;
+    assert!(store.upsert_map_presence(&before).is_err());
+    assert_eq!(
+        store.load_map_presence(canonical.map_id, canonical.channel)?[0].partner_model,
+        canonical.partner_model
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_departure_rolls_back_when_updated_row_fails_decoding() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+    let before = repo.character_by_id(100)?.unwrap();
+    db.portal_store().upsert_map_presence(&before)?;
+    sqlx::query(
+        r#"CREATE FUNCTION corrupt_departure_inventory() RETURNS trigger AS $$
+        BEGIN NEW.inventory = '"invalid"'::jsonb; RETURN NEW; END; $$ LANGUAGE plpgsql"#,
+    )
+    .execute(db.pool())
+    .await?;
+    sqlx::query("CREATE TRIGGER corrupt_departure_inventory BEFORE UPDATE OF current_map_id ON characters FOR EACH ROW EXECUTE FUNCTION corrupt_departure_inventory()")
+        .execute(db.pool()).await?;
+    assert!(repo.depart(100, 3, 123, 456).is_err());
+    assert_eq!(
+        serde_json::to_value(repo.character_by_id(100)?.unwrap())?,
+        serde_json::to_value(&before)?,
+    );
+    assert_eq!(
+        db.portal_store()
+            .load_map_presence(before.map_id, before.channel)?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+async fn tagged_pool(db: &TestDb, tag: &'static str) -> anyhow::Result<sqlx::PgPool> {
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            Box::pin(async move {
+                sqlx::query("SELECT set_config('application_name', $1, false)")
+                    .bind(tag)
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(db.database_url())
+        .await?)
+}
+
+async fn wait_for_blocker(pool: &sqlx::PgPool, tag: &str, blocker: i32) -> anyhow::Result<i32> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let pid: Option<i32> = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
+                 AND application_name = $1 AND wait_event_type = 'Lock' \
+                 AND $2 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(tag)
+            .bind(blocker)
+            .fetch_optional(pool)
+            .await?;
+            if let Some(pid) = pid {
+                return Ok(pid);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("expected PostgreSQL lock dependency for {tag}"))?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_registration_and_departure_serialize_in_both_orders() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+    let departure_pool = tagged_pool(&db, "departure-lock-test").await?;
+    let registration_pool = tagged_pool(&db, "registration-lock-test").await?;
+    for departure_first in [true, false] {
+        repo.update_character_map(100, 105, 123, 456)?;
+        let before = repo.character_by_id(100)?.unwrap();
+        db.portal_store().upsert_map_presence(&before)?;
+        let mut blocker = db.pool().begin().await?;
+        let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *blocker)
+            .await?;
+        sqlx::query("SELECT character_id FROM map_presence WHERE character_id = 100 FOR UPDATE")
+            .execute(&mut *blocker)
+            .await?;
+        let departure_repo = odmo_persistence::pg::PgRepository::new(departure_pool.clone());
+        let registration = odmo_persistence::PgPortalStore::new(registration_pool.clone());
+        let start_departure =
+            move || tokio::task::spawn_blocking(move || departure_repo.depart(100, 3, 789, 101));
+        let start_registration =
+            move || tokio::task::spawn_blocking(move || registration.upsert_map_presence(&before));
+        let (departure, registration) = if departure_first {
+            let departure = start_departure();
+            let first_pid = wait_for_blocker(db.pool(), "departure-lock-test", blocker_pid).await?;
+            let registration = start_registration();
+            wait_for_blocker(db.pool(), "registration-lock-test", first_pid).await?;
+            (departure, registration)
+        } else {
+            let registration = start_registration();
+            let first_pid =
+                wait_for_blocker(db.pool(), "registration-lock-test", blocker_pid).await?;
+            let departure = start_departure();
+            wait_for_blocker(db.pool(), "departure-lock-test", first_pid).await?;
+            (departure, registration)
+        };
+        blocker.commit().await?;
+        let moved = tokio::time::timeout(std::time::Duration::from_secs(10), departure).await???;
+        let registered =
+            tokio::time::timeout(std::time::Duration::from_secs(10), registration).await??;
+        assert_eq!(registered.is_err(), departure_first);
+        assert_eq!((moved.map_id, moved.x, moved.y), (3, 789, 101));
+        assert!(
+            db.portal_store()
+                .load_map_presence(105, moved.channel)?
+                .is_empty()
+        );
+        assert!(
+            db.portal_store()
+                .load_map_presence(3, moved.channel)?
+                .is_empty()
+        );
+    }
+    departure_pool.close().await;
+    registration_pool.close().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_unified_bridge_departure_uses_the_supplied_store() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = Arc::new(db.repository());
+    repo.seed_demo_world().await?;
+    let fixture = JsonFixture::new()?;
+    let replacement = PortalBridge::from_json(fixture.root.join("presence"))?;
+    let before = repo.character_by_id(100)?.unwrap();
+    db.portal_store().upsert_map_presence(&before)?;
+    replacement.upsert_map_presence(&before)?;
+    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone()))?
+        .with_portal_bridge(replacement.clone());
+    let mut session = GameSession::new(300);
+    session.account_id = Some(before.account_id);
+    session.character_id = Some(before.id);
+    session.registered_map_presence = true;
+    let packets = app.handle_request(&mut session, GameRequest::WarpGate { portal_id: 105001 })?;
+    let opcodes = packets
+        .iter()
+        .map(|frame| {
+            odmo_protocol::PacketReader::from_frame(frame).map(|reader| reader.packet_type)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(opcodes.last(), Some(&1709));
+    assert_eq!(opcodes.iter().filter(|&&opcode| opcode == 1709).count(), 1);
+    assert!(!session.registered_map_presence);
+    assert_eq!(repo.character_by_id(before.id)?.unwrap().map_id, 3);
+    assert!(
+        replacement
+            .load_map_presence(before.map_id, before.channel)?
+            .is_empty()
+    );
+    assert_eq!(
+        db.portal_store()
+            .load_map_presence(before.map_id, before.channel)?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn sequential_json_departure_propagates_cleanup_failure_after_location_commit() -> anyhow::Result<()>
+{
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = JsonFixture::new()?;
+    let repo = Arc::new(JsonRepository::open_or_create(
+        fixture.repo.path().to_path_buf(),
+    )?);
+    let state_dir = fixture.root.join("presence");
+    let bridge = PortalBridge::from_json(state_dir.clone())?;
+    let before = repo.character_by_id(100)?.unwrap();
+    bridge.upsert_map_presence(&before)?;
+    let files = fs::read_dir(&state_dir)?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(files.len(), 1);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(files[0].path())?;
+    let app = GameApplication::try_new(
+        GameServiceConfig {
+            portal_state_dir: state_dir,
+        },
+        repo.clone(),
+        bridge.clone(),
+    )?;
+    let mut session = GameSession::new(300);
+    session.account_id = Some(before.account_id);
+    session.character_id = Some(before.id);
+    session.registered_map_presence = true;
+    let error = app
+        .handle_request(&mut session, GameRequest::WarpGate { portal_id: 105001 })
+        .unwrap_err();
+    assert!(matches!(error, GameFlowError::PortalBridge(_)));
+    assert_eq!(repo.character_by_id(before.id)?.unwrap().map_id, 3);
+    assert_eq!(
+        bridge
+            .load_map_presence(before.map_id, before.channel)?
+            .len(),
+        1
+    );
+    assert!(session.registered_map_presence);
+    drop(held);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_warp_rolls_back_location_when_presence_delete_fails() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = Arc::new(db.repository());
+    repo.seed_demo_world().await?;
+    let store = db.portal_store();
+    let before = repo.character_by_id(100)?.expect("seeded character");
+    store.upsert_map_presence(&before)?;
+    let backend = odmo_persistence::PersistenceBackend::Pg(repo.clone());
+    let app = GameApplication::try_from_persistence(backend.game_persistence(PathBuf::new())?)?;
+    sqlx::query("CREATE FUNCTION reject_presence_delete() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'presence deletion rejected'; END; $$ LANGUAGE plpgsql")
+        .execute(db.pool()).await?;
+    sqlx::query("CREATE TRIGGER reject_presence_delete BEFORE DELETE ON map_presence FOR EACH ROW EXECUTE FUNCTION reject_presence_delete()")
+        .execute(db.pool()).await?;
+    let mut session = GameSession::new(300);
+    session.account_id = Some(before.account_id);
+    session.character_id = Some(before.id);
+    session.registered_map_presence = true;
+    assert!(
+        app.handle_request(&mut session, GameRequest::WarpGate { portal_id: 105001 })
+            .is_err()
+    );
+    assert_eq!(
+        location(&repo.character_by_id(before.id)?.unwrap()),
+        location(&before)
+    );
+    assert_eq!(
+        store
+            .load_map_presence(before.map_id, before.channel)?
+            .len(),
+        1
+    );
+    assert!(session.registered_map_presence);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_stale_presence_removal_preserves_other_maps_and_channels() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+    let store = db.portal_store();
+    let before = repo.character_by_id(100)?.expect("seeded character");
+    let neighbor = repo.create_character(
+        before.account_id,
+        1,
+        "PresenceNeighbor".to_string(),
+        odmo_types::DEFAULT_TAMER_MODEL_ID,
+        "NeighborPartner".to_string(),
+        odmo_types::DEFAULT_PARTNER_MODEL_ID,
+    )?;
+    store.upsert_map_presence(&neighbor)?;
+    for (map_id, channel) in [(3, before.channel), (before.map_id, before.channel + 1)] {
+        repo.update_character_map(before.id, map_id, before.x, before.y)?;
+        repo.update_character_channel(before.id, channel)?;
+        let moved = repo.character_by_id(before.id)?.unwrap();
+        store.upsert_map_presence(&moved)?;
+        let remaining = store.remove_map_presence(before.map_id, before.channel, before.id)?;
+        assert_eq!(
+            remaining.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+            vec![neighbor.id]
+        );
+        assert!(
+            store
+                .load_map_presence(map_id, channel)?
+                .iter()
+                .any(|entry| entry.id == before.id),
+            "old map/channel cleanup must retain the newer presence"
+        );
+    }
+    repo.update_character_map(before.id, before.map_id, before.x, before.y)?;
+    repo.update_character_channel(before.id, before.channel)?;
+    store.upsert_map_presence(&before)?;
+    let remaining = store.remove_map_presence(before.map_id, before.channel, before.id)?;
+    assert_eq!(
+        remaining.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        vec![neighbor.id]
+    );
+    let repeated = store.remove_map_presence(before.map_id, before.channel, before.id)?;
+    assert_eq!(
+        repeated.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        vec![neighbor.id]
+    );
+    assert!(
+        store
+            .remove_map_presence(before.map_id, before.channel, neighbor.id)?
+            .is_empty()
+    );
+    assert!(
+        store
+            .load_map_presence(before.map_id, before.channel)?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_transition_commits_snapshot_and_rolls_back_decode_failure() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+    sqlx::query("UPDATE characters SET current_z = 11.0, partner_current_z = 17.0 WHERE id = 100")
+        .execute(db.pool())
+        .await?;
+    let committed = repo.transition_character_map(100, 3, 123, 456)?;
+    assert_eq!(location(&committed), (3, 123, 456, 11.0, 123, 456, 0.0));
+    assert_eq!(
+        serde_json::to_value(&committed)?,
+        serde_json::to_value(repo.character_by_id(100)?.unwrap())?
+    );
+    let error = repo.transition_character_map(999_999, 3, 1, 2).unwrap_err();
+    assert!(error.to_string().contains("not found"));
+    sqlx::query("UPDATE characters SET inventory = '\"invalid\"'::jsonb WHERE id = 100")
+        .execute(db.pool())
+        .await?;
+    assert!(repo.transition_character_map(100, 110, 321, 654).is_err());
+    let stored: (i16, i32, i32, i32, i32, f32) = sqlx::query_as(
+        "SELECT current_map_id, current_x, current_y, partner_current_x, partner_current_y, \
+         partner_current_z FROM characters WHERE id = 100",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(stored, (3, 123, 456, 123, 456, 0.0));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_warp_preserves_presence_location_and_session_views() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = Arc::new(db.repository());
+    repo.seed_demo_world().await?;
+    let store = db.portal_store();
+    let before = repo.character_by_id(100)?.expect("seeded character");
+    store.upsert_map_presence(&before)?;
+    let neighbor = repo.create_character(
+        before.account_id,
+        1,
+        "TransitionNeighbor".to_string(),
+        odmo_types::DEFAULT_TAMER_MODEL_ID,
+        "NeighborPartner".to_string(),
+        odmo_types::DEFAULT_PARTNER_MODEL_ID,
+    )?;
+    store.upsert_map_presence(&neighbor)?;
+    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone()))?;
+    sqlx::query(
+        "CREATE FUNCTION reject_map_transition() RETURNS trigger AS $$ \
+         BEGIN RAISE EXCEPTION 'map transition rejected'; END; $$ LANGUAGE plpgsql",
+    )
+    .execute(db.pool())
+    .await?;
+    sqlx::query(
+        "CREATE TRIGGER reject_map_transition BEFORE UPDATE OF current_map_id ON characters \
+         FOR EACH ROW EXECUTE FUNCTION reject_map_transition()",
+    )
+    .execute(db.pool())
+    .await?;
+
+    let mut session = GameSession::new(300);
+    session.account_id = Some(before.account_id);
+    session.character_id = Some(before.id);
+    session.registered_map_presence = true;
+    session
+        .viewed_characters
+        .insert(neighbor.id, neighbor.clone());
+    let error = app
+        .handle_request(&mut session, GameRequest::WarpGate { portal_id: 105001 })
+        .expect_err("the real database rejection must propagate");
+    assert!(matches!(error, GameFlowError::Storage(_)));
+    assert!(session.registered_map_presence);
+    assert_eq!(
+        location(&repo.character_by_id(100)?.unwrap()),
+        location(&before)
+    );
+    let presence = store.load_map_presence(before.map_id, before.channel)?;
+    assert!(presence.iter().any(|character| character.id == before.id));
+    assert!(session.viewed_characters.contains_key(&neighbor.id));
+
+    sqlx::query("DROP TRIGGER reject_map_transition ON characters")
+        .execute(db.pool())
+        .await?;
+    let packets = app.handle_request(&mut session, GameRequest::WarpGate { portal_id: 105001 })?;
+    assert_eq!(packets.len(), 1);
+    assert_eq!(
+        odmo_protocol::PacketReader::from_frame(&packets[0])?.packet_type,
+        1709
+    );
+    let updated = repo.character_by_id(100)?.unwrap();
+    assert_eq!((updated.map_id, updated.x, updated.y), (3, 19_981, 14_501));
+    assert_eq!(
+        (updated.partner_x, updated.partner_y, updated.partner_z),
+        (19_981, 14_501, 0.0)
+    );
+    assert!(!session.registered_map_presence);
+    assert!(session.viewed_characters.is_empty());
+    assert!(
+        !store
+            .load_map_presence(before.map_id, before.channel)?
+            .iter()
+            .any(|character| character.id == before.id)
+    );
+    Ok(())
+}

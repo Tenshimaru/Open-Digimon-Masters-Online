@@ -226,6 +226,21 @@ impl PortalStore for PgPortalStore {
         let y = character.y;
         let pool = self.pool.clone();
         self.block_on(async move {
+            let mut tx = pool.begin().await?;
+            let character =
+                super::character_repo::lock_character_conn(&mut tx, character_id_i64).await?;
+            let canonical = (
+                character.map_id,
+                i16::from(character.channel),
+                character.name,
+                character.model,
+                character.partner_model,
+                character.x,
+                character.y,
+            );
+            if canonical != (map_id, ch, name.clone(), model, partner_model, x, y) {
+                anyhow::bail!("stale presence snapshot for character {character_id_i64}");
+            }
             sqlx::query(
                 "INSERT INTO map_presence \
                  (character_id, map_id, channel, name, model, partner_model, x, y, updated_at) \
@@ -243,8 +258,9 @@ impl PortalStore for PgPortalStore {
             .bind(partner_model)
             .bind(x)
             .bind(y)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(())
         })
     }
@@ -261,7 +277,8 @@ impl PortalStore for PgPortalStore {
         self.block_on(async move {
             let rows: Vec<(i64, String, i32, i32, i32, i32)> = sqlx::query_as(
                 "WITH removed AS ( \
-                     DELETE FROM map_presence WHERE character_id = $1 \
+                     DELETE FROM map_presence \
+                     WHERE character_id = $1 AND map_id = $2 AND channel = $3 \
                  ) \
                  SELECT character_id, name, model, partner_model, x, y \
                  FROM map_presence \

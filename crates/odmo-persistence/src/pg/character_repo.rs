@@ -1,5 +1,7 @@
 use anyhow::bail;
 use odmo_application::character::{CharacterAccountRepository, CharacterRepository};
+use odmo_application::game::GameFlowError;
+use odmo_application::map_departure::MapDeparture;
 use odmo_types::{
     Account, AccountId, ActiveBuffSnapshot, AttendanceStatus, CashShopHistoryEntry,
     ChannelAvailability, CharacterSummary, ConsignedShopListing, DEFAULT_START_MAP_ID,
@@ -135,6 +137,79 @@ pub(crate) async fn fetch_character_by_id_conn(
     .await?;
 
     row_to_character(row)
+}
+
+pub(crate) async fn lock_character_conn(
+    conn: &mut sqlx::PgConnection,
+    character_id: i64,
+) -> anyhow::Result<CharacterSummary> {
+    let row: Option<CharacterDb> = sqlx::query_as(concat!(
+        "SELECT ",
+        character_cols!(),
+        " FROM characters WHERE id = $1 FOR UPDATE"
+    ))
+    .bind(character_id)
+    .fetch_optional(conn)
+    .await?;
+    let Some(row) = row else {
+        bail!("character {character_id} not found");
+    };
+    row_to_character(row)
+}
+
+async fn transition_map_conn(
+    conn: &mut sqlx::PgConnection,
+    character_id: u64,
+    map_id: i16,
+    x: i32,
+    y: i32,
+) -> anyhow::Result<CharacterSummary> {
+    let row: Option<CharacterDb> = sqlx::query_as(concat!(
+        "UPDATE characters SET current_map_id = $1, current_x = $2, current_y = $3, ",
+        "partner_current_x = $2, partner_current_y = $3, partner_current_z = 0.0 ",
+        "WHERE id = $4 RETURNING ",
+        character_cols!()
+    ))
+    .bind(map_id)
+    .bind(x)
+    .bind(y)
+    .bind(u64_to_i64(character_id, "characters.id")?)
+    .fetch_optional(conn)
+    .await?;
+    let Some(row) = row else {
+        bail!("character {character_id} not found");
+    };
+    row_to_character(row)
+}
+
+impl MapDeparture for PgRepository {
+    fn depart(
+        &self,
+        character_id: u64,
+        map_id: i16,
+        x: i32,
+        y: i32,
+    ) -> Result<CharacterSummary, GameFlowError> {
+        let pool = self.pool().clone();
+        let result: anyhow::Result<CharacterSummary> = self.block_on(async move {
+            let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
+            let mut tx = pool.begin().await?;
+            // Lock character state before presence so registration and departure serialize.
+            let old = lock_character_conn(&mut tx, character_id_i64).await?;
+            let committed = transition_map_conn(&mut tx, character_id, map_id, x, y).await?;
+            sqlx::query(
+                "DELETE FROM map_presence WHERE character_id = $1 AND map_id = $2 AND channel = $3",
+            )
+            .bind(character_id_i64)
+            .bind(old.map_id)
+            .bind(i16::from(old.channel))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(committed)
+        });
+        result.map_err(|error| GameFlowError::Storage(error.to_string()))
+    }
 }
 
 fn decode_digivice_snapshot(
@@ -774,6 +849,22 @@ impl CharacterRepository for PgRepository {
             .execute(&pool)
             .await?;
             Ok(())
+        })
+    }
+
+    fn transition_character_map(
+        &self,
+        character_id: u64,
+        map_id: i16,
+        x: i32,
+        y: i32,
+    ) -> anyhow::Result<CharacterSummary> {
+        let pool = self.pool().clone();
+        self.block_on(async move {
+            let mut tx = pool.begin().await?;
+            let committed = transition_map_conn(&mut tx, character_id, map_id, x, y).await?;
+            tx.commit().await?;
+            Ok(committed)
         })
     }
 
