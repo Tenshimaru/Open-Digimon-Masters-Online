@@ -3061,6 +3061,30 @@ impl GameApplication {
                 mode,
                 catalysts: _,
             } => self.handle_digimon_overclock(session, slot, option_type, mode),
+            GameRequest::PartyRecruitQueryList { category, page } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(vec![odmo_protocol::PartyRecruitQueryListPacket {
+                    value: category,
+                    second_value: page,
+                    views: Vec::new(),
+                    third_value: 0,
+                    fourth_value: 0,
+                    fifth_value: 0,
+                }
+                .encode()])
+            }
+            GameRequest::PartyRecruitMake { .. }
+            | GameRequest::PartyRecruitApply { .. }
+            | GameRequest::PartyRecruitApplyResponse { .. }
+            | GameRequest::PartyRecruitChat { .. }
+            | GameRequest::PartyRecruitWithdraw
+            | GameRequest::PartyRecruitKickout { .. }
+            | GameRequest::PartyRecruitCreateParty
+            | GameRequest::PartyRecruitQueryInfo { .. }
+            | GameRequest::PartyRecruitGetTamerDetailInfo { .. } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(Vec::new())
+            }
             // SealOpen — open the seal at `seal_idx` and persist the change. Without
             // the legacy seal asset table we mark the seal as opened (amount = 1).
             GameRequest::SealOpen { seal_idx } => self.handle_seal_open(session, seal_idx),

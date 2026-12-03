@@ -400,6 +400,39 @@ pub enum GameRequest {
         mode: u8,
         catalysts: Vec<OverclockCatalyst>,
     },
+    PartyRecruitMake {
+        purpose: u32,
+        min_level: u32,
+        title: String,
+        flag: u8,
+        note: String,
+    },
+    PartyRecruitApply {
+        recruit_id: u32,
+        message: String,
+    },
+    PartyRecruitApplyResponse {
+        accept: u8,
+        applicant_uid: u64,
+    },
+    PartyRecruitChat {
+        message: String,
+    },
+    PartyRecruitWithdraw,
+    PartyRecruitKickout {
+        slot: u8,
+    },
+    PartyRecruitCreateParty,
+    PartyRecruitQueryList {
+        category: u32,
+        page: u32,
+    },
+    PartyRecruitQueryInfo {
+        recruit_id: u32,
+    },
+    PartyRecruitGetTamerDetailInfo {
+        tamer_name: String,
+    },
     /// `Seal::Open` C→S — opcode 3971. `[u2 seal_idx]`.
     SealOpen {
         seal_idx: i16,
@@ -5532,6 +5565,35 @@ impl Notice1309Packet {
         let mut writer = PacketWriter::new(game::NOTICE_1309);
         writer.write_u32(self.value);
         writer.finalize()
+    }
+}
+
+/// `DiscardNoticeCode` — opcodes 1071 and 1315: {u4 code}.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscardNoticeCodePacket {
+    pub opcode: i16,
+    pub code: u32,
+}
+
+impl DiscardNoticeCodePacket {
+    pub fn encode(&self) -> Vec<u8> {
+        assert!(
+            matches!(self.opcode, game::MSG_ALL_FAILURE | game::NOTICE_1315),
+            "discard notice code belongs to opcodes 1071 and 1315"
+        );
+        let mut writer = PacketWriter::new(self.opcode);
+        writer.write_u32(self.code);
+        writer.finalize()
+    }
+}
+
+/// `Guild::NoPayload2104` — opcode 2104: header-only local event trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuildNoPayload2104Packet;
+
+impl GuildNoPayload2104Packet {
+    pub fn encode(&self) -> Vec<u8> {
+        PacketWriter::new(game::NO_PAYLOAD_2104).finalize()
     }
 }
 
@@ -14525,6 +14587,39 @@ impl TryFrom<RawPacket> for GameRequest {
                     catalysts,
                 })
             }
+            game::PARTY_RECRUIT_MAKE => Ok(Self::PartyRecruitMake {
+                purpose: reader.read_u32()?,
+                min_level: reader.read_u32()?,
+                title: reader.read_modern_utf8_string()?,
+                flag: reader.read_u8()?,
+                note: reader.read_modern_utf8_string()?,
+            }),
+            game::PARTY_RECRUIT_APPLY => Ok(Self::PartyRecruitApply {
+                recruit_id: reader.read_u32()?,
+                message: reader.read_modern_utf8_string()?,
+            }),
+            game::PARTY_RECRUIT_APPLY_RESPONSE => Ok(Self::PartyRecruitApplyResponse {
+                accept: reader.read_u8()?,
+                applicant_uid: reader.read_u64()?,
+            }),
+            game::PARTY_RECRUIT_CHAT => Ok(Self::PartyRecruitChat {
+                message: reader.read_modern_utf8_string()?,
+            }),
+            game::PARTY_RECRUIT_WITHDRAW => Ok(Self::PartyRecruitWithdraw),
+            game::PARTY_RECRUIT_KICKOUT => Ok(Self::PartyRecruitKickout {
+                slot: reader.read_u8()?,
+            }),
+            game::PARTY_RECRUIT_CREATE_PARTY => Ok(Self::PartyRecruitCreateParty),
+            game::PARTY_RECRUIT_QUERY_LIST => Ok(Self::PartyRecruitQueryList {
+                category: reader.read_u32()?,
+                page: reader.read_u32()?,
+            }),
+            game::RES_PARTY_RECRUIT_QUERY_INFO => Ok(Self::PartyRecruitQueryInfo {
+                recruit_id: reader.read_u32()?,
+            }),
+            game::PARTY_RECRUIT_GET_TAMER_DETAIL_INFO => Ok(Self::PartyRecruitGetTamerDetailInfo {
+                tamer_name: reader.read_modern_utf8_string()?,
+            }),
             game::SEAL_OPEN => {
                 let seal_idx = reader.read_i16()?;
                 if reader.remaining_len() >= 6 {

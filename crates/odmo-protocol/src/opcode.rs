@@ -918,10 +918,12 @@ pub mod game {
     // Party recruiter replies, each carrying a single result word.
     pub const PARTY_RECRUIT_MAKE: i16 = 2501;
     pub const PARTY_RECRUIT_APPLY: i16 = 2503;
+    pub const PARTY_RECRUIT_APPLY_RESPONSE: i16 = 2505;
     pub const PARTY_RECRUIT_KICKOUT: i16 = 2511;
     pub const PARTY_RECRUIT_WITHDRAW: i16 = 2510;
     pub const PARTY_RECRUIT_CHAT: i16 = 2508;
     pub const PARTY_RECRUIT_CREATE_PARTY: i16 = 2514;
+    pub const PARTY_RECRUIT_GET_TAMER_DETAIL_INFO: i16 = 2521;
     // Recruiter leave notice {u1 type; u4 member}.
     pub const PARTY_RECRUIT_LEAVE_MEMBER: i16 = 2512;
     // Recruiter member notices, each reading exactly one member row: 2506 is the
