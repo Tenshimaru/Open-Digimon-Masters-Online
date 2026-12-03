@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM map_presence WHERE character_id = $1 AND map_id = $2 AND channel = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3157919f690614efda19dc26ac85a20d5bc8363aab89bc6850018313ada5d1a2"
+}

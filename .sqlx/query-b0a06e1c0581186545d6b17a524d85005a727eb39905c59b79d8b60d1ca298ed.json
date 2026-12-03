@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, product_id, string_id, draw_count, rank, remaining_daily_limit, icon, name, description FROM digi_summon_products ORDER BY product_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "product_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "string_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "draw_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "rank",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "remaining_daily_limit",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "icon",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "description",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b0a06e1c0581186545d6b17a524d85005a727eb39905c59b79d8b60d1ca298ed"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM game_session_tickets WHERE account_id IN ( SELECT account_id FROM game_session_tickets WHERE created_at < NOW() - make_interval(secs => $1::double precision) LIMIT $2 )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "411506238c4e0467752515eec3a5a8c1c566cfcc6f4db1cc5fb1a3c51e93465a"
+}

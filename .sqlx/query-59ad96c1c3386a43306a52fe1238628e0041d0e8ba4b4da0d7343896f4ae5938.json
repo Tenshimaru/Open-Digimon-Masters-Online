@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH removed AS ( DELETE FROM map_presence WHERE character_id = $1 AND map_id = $2 AND channel = $3 ) SELECT character_id, name, model, partner_model, x, y FROM map_presence WHERE map_id = $2 AND channel = $3 AND character_id <> $1 ORDER BY character_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "character_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "model",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "partner_model",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "y",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "59ad96c1c3386a43306a52fe1238628e0041d0e8ba4b4da0d7343896f4ae5938"
+}

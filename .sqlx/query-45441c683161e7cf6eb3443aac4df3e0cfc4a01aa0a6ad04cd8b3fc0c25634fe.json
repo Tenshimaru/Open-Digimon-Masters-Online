@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.rank_row_id, r.item_id, r.amount, r.grade FROM combine_rank_rewards r JOIN combine_ranks k ON k.id = r.rank_row_id WHERE k.variant = $1 ORDER BY r.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rank_row_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "item_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "amount",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "grade",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "45441c683161e7cf6eb3443aac4df3e0cfc4a01aa0a6ad04cd8b3fc0c25634fe"
+}

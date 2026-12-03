@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM map_presence WHERE character_id IN ( SELECT character_id FROM map_presence WHERE updated_at < NOW() - make_interval(secs => $1::double precision) LIMIT $2 )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ecbb2c995bbb1712ab181957e895e94edec68700c32cbf1b1fc1db9db96817e3"
+}

@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, map_id, channel, handler, type_id, model, name, level, x, y, previous_x, previous_y, current_hp, max_hp, respawn, active_debuffs FROM map_mobs WHERE map_id = $1 AND channel = $2 ORDER BY handler",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "map_id",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "channel",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "handler",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "type_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "model",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 7,
+        "name": "level",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "y",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "previous_x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "previous_y",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "current_hp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 13,
+        "name": "max_hp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 14,
+        "name": "respawn",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 15,
+        "name": "active_debuffs",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "99b30c7c0cd58a1d0f3df8c609c8cca9f22cc0af8fcaf769f38a2d46d5be7c3c"
+}

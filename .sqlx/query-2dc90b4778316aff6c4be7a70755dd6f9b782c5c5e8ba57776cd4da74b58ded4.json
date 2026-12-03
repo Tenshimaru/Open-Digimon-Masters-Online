@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH drained AS ( DELETE FROM social_notifications WHERE character_id = $1 RETURNING id, payload, created_at ) SELECT id, payload FROM drained ORDER BY created_at ASC, id ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "payload",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2dc90b4778316aff6c4be7a70755dd6f9b782c5c5e8ba57776cd4da74b58ded4"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO transfer_tickets (account_id, token, server_id) VALUES ($1, $2, $3) ON CONFLICT (account_id) DO UPDATE SET token = EXCLUDED.token, server_id = EXCLUDED.server_id, created_at = NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d122d62529bc4fffd9488b3913c1f550c012954a1d97f8ba02e0c30a077fd5fc"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET guild_id = $1, guild_snapshot = $2 WHERE id = ANY($3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Jsonb",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ecb51a0723fdcdd9148b46b2543d54f5eb71f2ddc90bdd21c43fd6fb0e95f3b7"
+}

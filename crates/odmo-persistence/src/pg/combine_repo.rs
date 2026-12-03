@@ -20,132 +20,135 @@ impl PgRepository {
         let pool = self.pool().clone();
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 .execute(&mut *tx)
                 .await?;
 
-            let rank_rows: Vec<(i64, i16, i64)> = sqlx::query_as(
+            let rank_rows = sqlx::query!(
                 "SELECT id, ceiling_type, weight FROM combine_ranks WHERE variant = $1 ORDER BY id",
+                variant
             )
-            .bind(variant)
             .fetch_all(&mut *tx)
             .await?;
 
-            let rank_rewards: Vec<(i64, i32, i32, i16)> = sqlx::query_as(
+            let rank_rewards = sqlx::query!(
                 "SELECT r.rank_row_id, r.item_id, r.amount, r.grade \
                  FROM combine_rank_rewards r \
                  JOIN combine_ranks k ON k.id = r.rank_row_id \
                  WHERE k.variant = $1 ORDER BY r.id",
+                variant
             )
-            .bind(variant)
             .fetch_all(&mut *tx)
             .await?;
 
-            let item_list_rows: Vec<(i32, i32)> = sqlx::query_as(
+            let item_list_rows = sqlx::query!(
                 "SELECT item_id, group_id FROM combine_items WHERE variant = $1 ORDER BY id",
+                variant
             )
-            .bind(variant)
             .fetch_all(&mut *tx)
             .await?;
 
-            let group_rows: Vec<(i64, i32)> = sqlx::query_as(
+            let group_rows = sqlx::query!(
                 "SELECT id, group_id FROM combine_groups WHERE variant = $1 ORDER BY id",
+                variant
             )
-            .bind(variant)
             .fetch_all(&mut *tx)
             .await?;
 
-            let group_members: Vec<(i64, i32)> = sqlx::query_as(
+            let group_members = sqlx::query!(
                 "SELECT m.group_row_id, m.member_id \
                  FROM combine_group_members m \
                  JOIN combine_groups g ON g.id = m.group_row_id \
                  WHERE g.variant = $1 ORDER BY m.id",
+                variant
             )
-            .bind(variant)
             .fetch_all(&mut *tx)
             .await?;
 
-            let ceil_rows: Vec<(i64, i16)> = sqlx::query_as(
+            let ceil_rows = sqlx::query!(
                 "SELECT id, ceiling_type FROM combine_ceils WHERE variant = $1 ORDER BY id",
+                variant
             )
-            .bind(variant)
             .fetch_all(&mut *tx)
             .await?;
 
-            let ceil_entries: Vec<(i64, i16, i16, i32)> = sqlx::query_as(
+            let ceil_entries = sqlx::query!(
                 "SELECT e.ceil_row_id, e.tier, e.value_a, e.value_b \
                  FROM combine_ceil_entries e \
                  JOIN combine_ceils c ON c.id = e.ceil_row_id \
                  WHERE c.variant = $1 ORDER BY e.id",
+                variant
             )
-            .bind(variant)
             .fetch_all(&mut *tx)
             .await?;
 
             tx.commit().await?;
 
             let mut rewards_by_rank: HashMap<i64, Vec<DigiCombineReward>> = HashMap::new();
-            for (rank_row_id, item_id, amount, grade) in rank_rewards {
+            for r in rank_rewards {
                 rewards_by_rank
-                    .entry(rank_row_id)
+                    .entry(r.rank_row_id)
                     .or_default()
                     .push(DigiCombineReward {
-                        item_id,
-                        amount: i32_to_u16(amount, "combine_rank_rewards.amount")?,
-                        grade: i16_to_u8(grade, "combine_rank_rewards.grade")?,
+                        item_id: r.item_id,
+                        amount: i32_to_u16(r.amount, "combine_rank_rewards.amount")?,
+                        grade: i16_to_u8(r.grade, "combine_rank_rewards.grade")?,
                     });
             }
 
             let rank_rows = rank_rows
                 .into_iter()
-                .map(|(row_id, ceiling_type, weight)| {
+                .map(|r| {
                     Ok(DigiCombineRank {
-                        ceiling_type: i16_to_u8(ceiling_type, "combine_ranks.ceiling_type")?,
-                        weight: i64_to_u32(weight, "combine_ranks.weight")?,
-                        rewards: rewards_by_rank.remove(&row_id).unwrap_or_default(),
+                        ceiling_type: i16_to_u8(r.ceiling_type, "combine_ranks.ceiling_type")?,
+                        weight: i64_to_u32(r.weight, "combine_ranks.weight")?,
+                        rewards: rewards_by_rank.remove(&r.id).unwrap_or_default(),
                     })
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;
 
             let item_list = item_list_rows
                 .into_iter()
-                .map(|(item_id, group_id)| DigiCombineItem { item_id, group_id })
+                .map(|r| DigiCombineItem {
+                    item_id: r.item_id,
+                    group_id: r.group_id,
+                })
                 .collect();
 
             let mut members_by_group: HashMap<i64, Vec<i32>> = HashMap::new();
-            for (group_row_id, member_id) in group_members {
+            for m in group_members {
                 members_by_group
-                    .entry(group_row_id)
+                    .entry(m.group_row_id)
                     .or_default()
-                    .push(member_id);
+                    .push(m.member_id);
             }
 
             let item_groups = group_rows
                 .into_iter()
-                .map(|(row_id, group_id)| DigiCombineGroup {
-                    group_id,
-                    members: members_by_group.remove(&row_id).unwrap_or_default(),
+                .map(|r| DigiCombineGroup {
+                    group_id: r.group_id,
+                    members: members_by_group.remove(&r.id).unwrap_or_default(),
                 })
                 .collect();
 
             let mut entries_by_ceil: HashMap<i64, Vec<CombineCeilingEntry>> = HashMap::new();
-            for (ceil_row_id, tier, value_a, value_b) in ceil_entries {
+            for e in ceil_entries {
                 entries_by_ceil
-                    .entry(ceil_row_id)
+                    .entry(e.ceil_row_id)
                     .or_default()
                     .push(CombineCeilingEntry {
-                        tier: i16_to_u8(tier, "combine_ceil_entries.tier")?,
-                        value_a: i16_to_u8(value_a, "combine_ceil_entries.value_a")?,
-                        value_b: i32_to_u16(value_b, "combine_ceil_entries.value_b")?,
+                        tier: i16_to_u8(e.tier, "combine_ceil_entries.tier")?,
+                        value_a: i16_to_u8(e.value_a, "combine_ceil_entries.value_a")?,
+                        value_b: i32_to_u16(e.value_b, "combine_ceil_entries.value_b")?,
                     });
             }
 
             let ceil_groups = ceil_rows
                 .into_iter()
-                .map(|(row_id, ceiling_type)| {
+                .map(|r| {
                     Ok(DigiCombineCeil {
-                        ceiling_type: i16_to_u8(ceiling_type, "combine_ceils.ceiling_type")?,
-                        entries: entries_by_ceil.remove(&row_id).unwrap_or_default(),
+                        ceiling_type: i16_to_u8(r.ceiling_type, "combine_ceils.ceiling_type")?,
+                        entries: entries_by_ceil.remove(&r.id).unwrap_or_default(),
                     })
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;

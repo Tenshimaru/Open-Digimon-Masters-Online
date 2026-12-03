@@ -56,13 +56,14 @@ impl MapMobRepository for PgRepository {
         let pool = self.pool().clone();
         let ch = i16::from(channel);
         self.block_on(async move {
-            let rows: Vec<MobRow> = sqlx::query_as(
+            let rows = sqlx::query_as!(
+                MobRow,
                 "SELECT id, map_id, channel, handler, type_id, model, name, level, \
                  x, y, previous_x, previous_y, current_hp, max_hp, respawn, active_debuffs \
                  FROM map_mobs WHERE map_id = $1 AND channel = $2 ORDER BY handler",
+                map_id,
+                ch
             )
-            .bind(map_id)
-            .bind(ch)
             .fetch_all(&pool)
             .await
             .context("failed to query mobs by map")?;
@@ -83,14 +84,14 @@ impl MapMobRepository for PgRepository {
         let handler_i32 = u32_to_i32(handler, "map_mobs.handler")?;
         let hp = current_hp.max(0);
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE map_mobs SET current_hp = $1, alive = ($1 > 0) \
                  WHERE map_id = $2 AND channel = $3 AND handler = $4",
+                hp,
+                map_id,
+                ch,
+                handler_i32
             )
-            .bind(hp)
-            .bind(map_id)
-            .bind(ch)
-            .bind(handler_i32)
             .execute(&pool)
             .await
             .context("failed to update mob hp")?;

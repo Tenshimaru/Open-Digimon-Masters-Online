@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO combine_ceil_entries (ceil_row_id, tier, value_a, value_b) VALUES ($1,$2,$3,$4) ON CONFLICT (ceil_row_id, tier) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Int2",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a3fc594b2e891384685256255be254cdd4ee15c3a87aae529132925d079f78b7"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO extra_evolution_recipes (npc_row_id, exchange_type, object_id, material_type, need_material_value, price, way_type) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cbdbfa6999d3f0577db5527b17e744fc1b933cb4e5be1128aae060267bf3cd64"
+}

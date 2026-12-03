@@ -43,25 +43,19 @@ fn row_to_mail(row: MailDbRow) -> anyhow::Result<MailRecord> {
     })
 }
 
-macro_rules! mail_cols {
-    () => {
-        "id, recipient_character_id, sender_name, mail_type, is_read, \
-         has_withdrawn, title, message, bits, items, created_at_unix, expires_at_unix"
-    };
-}
-
 impl MailRepository for PgRepository {
     fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "mails.recipient_character_id")?;
         self.block_on(async move {
-            let rows: Vec<MailDbRow> = sqlx::query_as(concat!(
-                "SELECT ",
-                mail_cols!(),
-                " FROM mails WHERE recipient_character_id = $1 \
-                 ORDER BY created_at_unix DESC, id DESC"
-            ))
-            .bind(character_id_i64)
+            let rows = sqlx::query_as!(
+                MailDbRow,
+                "SELECT id, recipient_character_id, sender_name, mail_type, is_read, \
+                 has_withdrawn, title, message, bits, items, created_at_unix, expires_at_unix \
+                 FROM mails WHERE recipient_character_id = $1 \
+                 ORDER BY created_at_unix DESC, id DESC",
+                character_id_i64
+            )
             .fetch_all(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("list_mails_by_character: {e}"))?;
@@ -75,13 +69,14 @@ impl MailRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "mails.recipient_character_id")?;
         let mail_id_i64 = u64_to_i64(mail_id, "mails.id")?;
         self.block_on(async move {
-            let row: Option<MailDbRow> = sqlx::query_as(concat!(
-                "SELECT ",
-                mail_cols!(),
-                " FROM mails WHERE id = $1 AND recipient_character_id = $2"
-            ))
-            .bind(mail_id_i64)
-            .bind(character_id_i64)
+            let row = sqlx::query_as!(
+                MailDbRow,
+                "SELECT id, recipient_character_id, sender_name, mail_type, is_read, \
+                 has_withdrawn, title, message, bits, items, created_at_unix, expires_at_unix \
+                 FROM mails WHERE id = $1 AND recipient_character_id = $2",
+                mail_id_i64,
+                character_id_i64
+            )
             .fetch_optional(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("mail_by_id: {e}"))?;
@@ -96,24 +91,25 @@ impl MailRepository for PgRepository {
         let bits_i64 = u64_to_i64(mail.bits, "mails.bits")?;
         let items_json = serde_json::to_value(&mail.items)?;
         self.block_on(async move {
-            let row: MailDbRow = sqlx::query_as(concat!(
+            let row = sqlx::query_as!(
+                MailDbRow,
                 "INSERT INTO mails (recipient_character_id, sender_name, mail_type, is_read, \
                  has_withdrawn, title, message, bits, items, created_at_unix, expires_at_unix) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
-                 RETURNING ",
-                mail_cols!()
-            ))
-            .bind(recipient_i64)
-            .bind(&mail.sender_name)
-            .bind(i32::from(mail.mail_type))
-            .bind(mail.is_read)
-            .bind(mail.has_withdrawn)
-            .bind(&mail.title)
-            .bind(&mail.message)
-            .bind(bits_i64)
-            .bind(&items_json)
-            .bind(i64::from(mail.created_at_unix))
-            .bind(i64::from(mail.expires_at_unix))
+                 RETURNING id, recipient_character_id, sender_name, mail_type, is_read, \
+                 has_withdrawn, title, message, bits, items, created_at_unix, expires_at_unix",
+                recipient_i64,
+                &mail.sender_name,
+                i32::from(mail.mail_type),
+                mail.is_read,
+                mail.has_withdrawn,
+                &mail.title,
+                &mail.message,
+                bits_i64,
+                &items_json,
+                i64::from(mail.created_at_unix),
+                i64::from(mail.expires_at_unix)
+            )
             .fetch_one(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("create_mail: {e}"))?;
@@ -127,14 +123,15 @@ impl MailRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "mails.recipient_character_id")?;
         let mail_id_i64 = u64_to_i64(mail_id, "mails.id")?;
         self.block_on(async move {
-            let row: Option<MailDbRow> = sqlx::query_as(concat!(
+            let row = sqlx::query_as!(
+                MailDbRow,
                 "UPDATE mails SET is_read = TRUE \
                  WHERE id = $1 AND recipient_character_id = $2 \
-                 RETURNING ",
-                mail_cols!()
-            ))
-            .bind(mail_id_i64)
-            .bind(character_id_i64)
+                 RETURNING id, recipient_character_id, sender_name, mail_type, is_read, \
+                 has_withdrawn, title, message, bits, items, created_at_unix, expires_at_unix",
+                mail_id_i64,
+                character_id_i64
+            )
             .fetch_optional(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("mark_mail_read: {e}"))?;
@@ -153,13 +150,14 @@ impl MailRepository for PgRepository {
         let mail_id_i64 = u64_to_i64(mail_id, "mails.id")?;
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let row: Option<MailDbRow> = sqlx::query_as(concat!(
-                "SELECT ",
-                mail_cols!(),
-                " FROM mails WHERE id = $1 AND recipient_character_id = $2 FOR UPDATE"
-            ))
-            .bind(mail_id_i64)
-            .bind(character_id_i64)
+            let row = sqlx::query_as!(
+                MailDbRow,
+                "SELECT id, recipient_character_id, sender_name, mail_type, is_read, \
+                 has_withdrawn, title, message, bits, items, created_at_unix, expires_at_unix \
+                 FROM mails WHERE id = $1 AND recipient_character_id = $2 FOR UPDATE",
+                mail_id_i64,
+                character_id_i64
+            )
             .fetch_optional(&mut *tx)
             .await?;
 
@@ -171,12 +169,12 @@ impl MailRepository for PgRepository {
                 return Ok(None);
             }
 
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE mails SET has_withdrawn = TRUE, bits = 0, items = '[]'::jsonb \
                  WHERE id = $1 AND recipient_character_id = $2",
+                mail_id_i64,
+                character_id_i64
             )
-            .bind(mail_id_i64)
-            .bind(character_id_i64)
             .execute(&mut *tx)
             .await?;
 
@@ -203,13 +201,14 @@ impl MailRepository for PgRepository {
 
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let rows: Vec<MailDbRow> = sqlx::query_as(concat!(
-                "SELECT ",
-                mail_cols!(),
-                " FROM mails WHERE recipient_character_id = $1 AND id = ANY($2) FOR UPDATE"
-            ))
-            .bind(character_id_i64)
-            .bind(&requested_ids)
+            let rows = sqlx::query_as!(
+                MailDbRow,
+                "SELECT id, recipient_character_id, sender_name, mail_type, is_read, \
+                 has_withdrawn, title, message, bits, items, created_at_unix, expires_at_unix \
+                 FROM mails WHERE recipient_character_id = $1 AND id = ANY($2) FOR UPDATE",
+                character_id_i64,
+                &requested_ids
+            )
             .fetch_all(&mut *tx)
             .await?;
 
@@ -239,11 +238,11 @@ impl MailRepository for PgRepository {
             }
 
             if !deletable_i64.is_empty() {
-                sqlx::query(
+                sqlx::query!(
                     "DELETE FROM mails WHERE recipient_character_id = $1 AND id = ANY($2)",
+                    character_id_i64,
+                    &deletable_i64
                 )
-                .bind(character_id_i64)
-                .bind(&deletable_i64)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -256,13 +255,13 @@ impl MailRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "mails.recipient_character_id")?;
         self.block_on(async move {
-            let ids: Vec<i64> = sqlx::query_scalar(
+            let ids = sqlx::query_scalar!(
                 "DELETE FROM mails \
                  WHERE recipient_character_id = $1 AND expires_at_unix > 0 AND expires_at_unix <= $2 \
                  RETURNING id",
+                character_id_i64,
+                i64::from(now_unix)
             )
-            .bind(character_id_i64)
-            .bind(i64::from(now_unix))
             .fetch_all(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("purge_expired_mails: {e}"))?;

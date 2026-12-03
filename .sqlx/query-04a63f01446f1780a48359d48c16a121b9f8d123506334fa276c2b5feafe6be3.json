@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO character_make_limits (character_id, limit_key, used_count, reset_key)\n                 VALUES ($1, $2, 1, $3)\n                 ON CONFLICT (character_id, limit_key, reset_key)\n                 DO UPDATE SET used_count = character_make_limits.used_count + 1\n                 RETURNING used_count",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "used_count",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "04a63f01446f1780a48359d48c16a121b9f8d123506334fa276c2b5feafe6be3"
+}

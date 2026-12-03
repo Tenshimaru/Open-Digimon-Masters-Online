@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, npc_row_id, exchange_type, object_id, material_type, need_material_value, price, way_type FROM extra_evolution_recipes ORDER BY npc_row_id, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "npc_row_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "exchange_type",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "object_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "material_type",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "need_material_value",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "price",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "way_type",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "81483bad2bf0c221e01928e3ac658af3af484e933c681ec8f99e03600e41086f"
+}

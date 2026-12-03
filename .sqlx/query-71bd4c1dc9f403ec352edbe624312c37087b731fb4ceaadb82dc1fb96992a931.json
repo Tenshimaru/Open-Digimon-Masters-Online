@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, is_local, destination_map_id, destination_x, destination_y FROM portals WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "is_local",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "destination_map_id",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "destination_x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "destination_y",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "71bd4c1dc9f403ec352edbe624312c37087b731fb4ceaadb82dc1fb96992a931"
+}

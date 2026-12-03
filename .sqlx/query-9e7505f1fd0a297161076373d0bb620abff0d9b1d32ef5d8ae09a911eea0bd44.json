@@ -1,0 +1,497 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, account_id, slot, name, model, level, current_experience, general_handler, partner_handler, current_map_id, current_x, current_y, current_z, partner_current_x, partner_current_y, partner_current_z, hp, ds, current_hp, current_ds, state, channel, current_condition, xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, partner_hp, partner_ds, partner_current_hp, partner_current_ds, partner_exp, partner_transcendence_exp, partner_memory_skills, inventory, warehouse, extra_inventory, account_warehouse, seal_list, guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, friend_list, map_regions, equipment, digivice, daily_reward, attendance, available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass FROM characters WHERE name ILIKE $1 ESCAPE '\\' ORDER BY LOWER(name), id LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "slot",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "model",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "level",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "current_experience",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "general_handler",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "partner_handler",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "current_map_id",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 10,
+        "name": "current_x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "current_y",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "current_z",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 13,
+        "name": "partner_current_x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 14,
+        "name": "partner_current_y",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 15,
+        "name": "partner_current_z",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 16,
+        "name": "hp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 17,
+        "name": "ds",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 18,
+        "name": "current_hp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 19,
+        "name": "current_ds",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 20,
+        "name": "state",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 21,
+        "name": "channel",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 22,
+        "name": "current_condition",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 23,
+        "name": "xgauge",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 24,
+        "name": "xcrystals",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 25,
+        "name": "bits",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 26,
+        "name": "server_experience",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 27,
+        "name": "premium",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 28,
+        "name": "silk",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 29,
+        "name": "membership_seconds",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 30,
+        "name": "digimon_slots",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 31,
+        "name": "archive_slots",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 32,
+        "name": "current_title",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 33,
+        "name": "damage_skin_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 34,
+        "name": "deck_buff_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 35,
+        "name": "jump_booster_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 36,
+        "name": "partner_current_slot",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 37,
+        "name": "partner_name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 38,
+        "name": "partner_level",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 39,
+        "name": "partner_model",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 40,
+        "name": "partner_current_type",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 41,
+        "name": "partner_hp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 42,
+        "name": "partner_ds",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 43,
+        "name": "partner_current_hp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 44,
+        "name": "partner_current_ds",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 45,
+        "name": "partner_exp",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 46,
+        "name": "partner_transcendence_exp",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 47,
+        "name": "partner_memory_skills",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 48,
+        "name": "inventory",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 49,
+        "name": "warehouse",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 50,
+        "name": "extra_inventory",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 51,
+        "name": "account_warehouse",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 52,
+        "name": "seal_list",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 53,
+        "name": "guild_snapshot",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 54,
+        "name": "xai_snapshot",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 55,
+        "name": "active_buffs",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 56,
+        "name": "friends",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 57,
+        "name": "foes",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 58,
+        "name": "friended_character_ids",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 59,
+        "name": "friend_list",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 60,
+        "name": "map_regions",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 61,
+        "name": "equipment",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 62,
+        "name": "digivice",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 63,
+        "name": "daily_reward",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 64,
+        "name": "attendance",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 65,
+        "name": "available_channels",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 66,
+        "name": "partner_slots",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 67,
+        "name": "encyclopedia",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 68,
+        "name": "union_hack_slots",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 69,
+        "name": "quest_progress",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 70,
+        "name": "npc_repurchase_log",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 71,
+        "name": "hatch_state",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 72,
+        "name": "digimon_archive",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 73,
+        "name": "user_settings",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 74,
+        "name": "owned_titles",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 75,
+        "name": "cash_shop_history",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 76,
+        "name": "reward_storage",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 77,
+        "name": "gift_storage",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 78,
+        "name": "tamer_shop_listings",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 79,
+        "name": "season_pass",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9e7505f1fd0a297161076373d0bb620abff0d9b1d32ef5d8ae09a911eea0bd44"
+}

@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT payload AS \"payload: Json<ItemAsset>\" FROM item_assets ORDER BY item_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "payload: Json<ItemAsset>",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e4f657b0107f43249a427ec206eea3d64919ec2b40021343339a2ddf66bf21d4"
+}

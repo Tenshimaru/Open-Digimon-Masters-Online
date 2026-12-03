@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO character_breakthroughs (character_id, partner_slot, level, exp)\n                 VALUES ($1, $2, $3, $4)\n                 ON CONFLICT (character_id, partner_slot)\n                 DO UPDATE SET level = EXCLUDED.level, exp = EXCLUDED.exp",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ace03119c6e03d9f4521e92bc29a6b7a82249d12e4aca8ec0e5dc775b9237d6a"
+}

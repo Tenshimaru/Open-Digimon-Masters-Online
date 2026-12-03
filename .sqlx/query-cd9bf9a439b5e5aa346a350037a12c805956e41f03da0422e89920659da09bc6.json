@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET partner_current_type = $1, partner_model = $1, partner_slots = $2 WHERE id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cd9bf9a439b5e5aa346a350037a12c805956e41f03da0422e89920659da09bc6"
+}

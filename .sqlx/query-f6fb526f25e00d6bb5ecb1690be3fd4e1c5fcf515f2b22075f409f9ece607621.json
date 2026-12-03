@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET level = $1, current_experience = $2, partner_level = $3, partner_exp = $4, partner_slots = $5 WHERE id = $6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Int2",
+        "Int8",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f6fb526f25e00d6bb5ecb1690be3fd4e1c5fcf515f2b22075f409f9ece607621"
+}

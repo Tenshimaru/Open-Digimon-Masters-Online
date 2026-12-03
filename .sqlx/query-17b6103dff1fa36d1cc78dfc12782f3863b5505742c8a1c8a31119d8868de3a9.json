@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, maintenance, overloaded, is_new, character_count FROM servers ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "maintenance",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "overloaded",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "is_new",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "character_count",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "17b6103dff1fa36d1cc78dfc12782f3863b5505742c8a1c8a31119d8868de3a9"
+}

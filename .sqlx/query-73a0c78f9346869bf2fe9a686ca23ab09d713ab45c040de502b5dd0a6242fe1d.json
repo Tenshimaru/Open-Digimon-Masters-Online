@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT current_x, current_y, inventory FROM characters WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "current_x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "current_y",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "inventory",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "73a0c78f9346869bf2fe9a686ca23ab09d713ab45c040de502b5dd0a6242fe1d"
+}

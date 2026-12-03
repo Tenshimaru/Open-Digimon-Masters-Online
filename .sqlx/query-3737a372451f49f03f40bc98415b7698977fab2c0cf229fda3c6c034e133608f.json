@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO character_circuit_modules (character_id, module_index, flag, item_record, equipped_slot)\n                 VALUES ($1, $2, $3, $4, $5)\n                 ON CONFLICT (character_id, module_index)\n                 DO UPDATE SET flag = EXCLUDED.flag, item_record = EXCLUDED.item_record, equipped_slot = EXCLUDED.equipped_slot",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int2",
+        "Bytea",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3737a372451f49f03f40bc98415b7698977fab2c0cf229fda3c6c034e133608f"
+}

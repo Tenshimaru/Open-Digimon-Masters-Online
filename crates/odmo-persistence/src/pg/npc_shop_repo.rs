@@ -3,7 +3,6 @@ use odmo_application::game::{NpcShopDefinition, NpcShopItem, NpcShopRepository};
 use super::PgRepository;
 use super::convert::{decode_jsonb, i16_to_u8};
 
-#[derive(sqlx::FromRow)]
 struct NpcShopDbRow {
     npc_id: i32,
     map_id: i16,
@@ -15,12 +14,13 @@ impl NpcShopRepository for PgRepository {
     fn shop_by_npc(&self, npc_id: i32, map_id: i16) -> anyhow::Result<Option<NpcShopDefinition>> {
         let pool = self.pool().clone();
         self.block_on(async move {
-            let row: Option<NpcShopDbRow> = sqlx::query_as(
+            let row = sqlx::query_as!(
+                NpcShopDbRow,
                 "SELECT npc_id, map_id, shop_type, items \
                  FROM npc_shops WHERE npc_id = $1 AND map_id = $2",
+                npc_id,
+                map_id,
             )
-            .bind(npc_id)
-            .bind(map_id)
             .fetch_optional(&pool)
             .await?;
 

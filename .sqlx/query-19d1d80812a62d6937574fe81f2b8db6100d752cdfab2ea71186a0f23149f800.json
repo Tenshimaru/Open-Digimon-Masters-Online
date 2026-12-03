@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM map_drops WHERE id IN ( SELECT id FROM map_drops WHERE NOT collected AND expires_at_unix > 0 AND expires_at_unix <= $1 LIMIT $2 )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "19d1d80812a62d6937574fe81f2b8db6100d752cdfab2ea71186a0f23149f800"
+}

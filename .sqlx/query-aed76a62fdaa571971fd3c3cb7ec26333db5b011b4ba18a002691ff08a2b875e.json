@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT partner_current_slot, partner_hp, partner_ds, partner_slots FROM characters WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "partner_current_slot",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "partner_hp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "partner_ds",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "partner_slots",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "aed76a62fdaa571971fd3c3cb7ec26333db5b011b4ba18a002691ff08a2b875e"
+}

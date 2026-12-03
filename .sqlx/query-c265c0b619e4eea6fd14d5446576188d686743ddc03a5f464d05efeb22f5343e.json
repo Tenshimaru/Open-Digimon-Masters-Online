@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.group_row_id, m.member_id FROM combine_group_members m JOIN combine_groups g ON g.id = m.group_row_id WHERE g.variant = $1 ORDER BY m.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "group_row_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "member_id",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "c265c0b619e4eea6fd14d5446576188d686743ddc03a5f464d05efeb22f5343e"
+}

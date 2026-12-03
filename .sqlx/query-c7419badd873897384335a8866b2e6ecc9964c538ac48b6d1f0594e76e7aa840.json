@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET current_hp = LEAST(GREATEST($1, 0), hp), current_ds = LEAST(GREATEST($2, 0), ds), xgauge = GREATEST($3, 0) WHERE id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c7419badd873897384335a8866b2e6ecc9964c538ac48b6d1f0594e76e7aa840"
+}

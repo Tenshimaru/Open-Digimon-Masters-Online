@@ -196,12 +196,13 @@ impl PgRepository {
     }
 
     pub async fn migrate(&self) -> anyhow::Result<()> {
-        let (server_version_num, db_name): (i32, String) = sqlx::query_as(
-            "SELECT current_setting('server_version_num')::int, current_database()",
+        let ver = sqlx::query!(
+            r#"SELECT current_setting('server_version_num')::int AS "server_version_num!", current_database() AS "db_name!""#
         )
         .fetch_one(&self.pool)
         .await
         .context("failed to query PostgreSQL server version")?;
+        let (server_version_num, db_name) = (ver.server_version_num, ver.db_name);
 
         if server_version_num < 150_000 {
             bail!(
@@ -215,8 +216,8 @@ impl PgRepository {
             .await
             .context("failed to apply embedded SQLx migrations")?;
 
-        let trgm_version: Option<String> =
-            sqlx::query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'pg_trgm'")
+        let trgm_version =
+            sqlx::query_scalar!("SELECT extversion FROM pg_extension WHERE extname = 'pg_trgm'")
                 .fetch_optional(&self.pool)
                 .await
                 .context("failed to verify pg_trgm extension")?;
@@ -224,11 +225,12 @@ impl PgRepository {
             bail!("required extension pg_trgm is missing after migrations on '{db_name}'");
         }
 
-        let failed_migrations: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE NOT success")
-                .fetch_one(&self.pool)
-                .await
-                .context("failed to audit _sqlx_migrations table")?;
+        let failed_migrations = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM _sqlx_migrations WHERE NOT success"#
+        )
+        .fetch_one(&self.pool)
+        .await
+        .context("failed to audit _sqlx_migrations table")?;
         if failed_migrations > 0 {
             bail!("detected {failed_migrations} failed migration row(s) in _sqlx_migrations");
         }
@@ -257,12 +259,12 @@ impl PgRepository {
         let snapshot = crate::demo_world_snapshot();
         let mut tx = self.pool.begin().await?;
 
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('odmo_seed_demo_world'))")
+        sqlx::query!("SELECT pg_advisory_xact_lock(hashtext('odmo_seed_demo_world'))")
             .execute(&mut *tx)
             .await?;
 
-        let existing: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM accounts WHERE LOWER(username) = 'admin' LIMIT 1")
+        let existing =
+            sqlx::query_scalar!("SELECT id FROM accounts WHERE LOWER(username) = 'admin' LIMIT 1")
                 .fetch_optional(&mut *tx)
                 .await?;
 
@@ -277,40 +279,40 @@ impl PgRepository {
                     .as_ref()
                     .map(|s| i64::from(s.remaining_seconds));
                 let susp_reason = account.suspension.as_ref().map(|s| s.reason.as_str());
-                sqlx::query(
+                sqlx::query!(
                     "INSERT INTO accounts \
                      (id, username, password_hash, email, access_level, secondary_password, \
                       suspension_remaining_seconds, suspension_reason) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                    id_i64,
+                    &account.username,
+                    &account.password_hash,
+                    &account.email,
+                    access_level_to_i16(account.access_level),
+                    account.secondary_password.as_deref(),
+                    susp_secs,
+                    susp_reason,
                 )
-                .bind(id_i64)
-                .bind(&account.username)
-                .bind(&account.password_hash)
-                .bind(&account.email)
-                .bind(access_level_to_i16(account.access_level))
-                .bind(account.secondary_password.as_deref())
-                .bind(susp_secs)
-                .bind(susp_reason)
                 .execute(&mut *tx)
                 .await?;
             }
 
             // Servers
             for server in &snapshot.servers {
-                sqlx::query(
+                sqlx::query!(
                     "INSERT INTO servers (id, name, maintenance, overloaded, is_new, character_count) \
                      VALUES ($1, $2, $3, $4, $5, $6) \
                      ON CONFLICT (id) DO UPDATE SET \
                        name = EXCLUDED.name, maintenance = EXCLUDED.maintenance, \
                        overloaded = EXCLUDED.overloaded, is_new = EXCLUDED.is_new, \
                        character_count = EXCLUDED.character_count",
+                    u32_to_i32(server.id, "servers.id")?,
+                    &server.name,
+                    server.maintenance,
+                    server.overloaded,
+                    server.is_new,
+                    i16::from(server.character_count),
                 )
-                .bind(u32_to_i32(server.id, "servers.id")?)
-                .bind(&server.name)
-                .bind(server.maintenance)
-                .bind(server.overloaded)
-                .bind(server.is_new)
-                .bind(i16::from(server.character_count))
                 .execute(&mut *tx)
                 .await?;
             }
@@ -325,7 +327,7 @@ impl PgRepository {
             characters.sort_by_key(|c| c.id);
             for mut ch in characters {
                 ch.digivice.normalize();
-                sqlx::query(
+                sqlx::query!(
                     "INSERT INTO characters ( \
                          id, account_id, slot, name, model, level, current_experience, \
                          general_handler, partner_handler, \
@@ -349,87 +351,87 @@ impl PgRepository {
                          $41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60, \
                          $61,$62,$63,$64,$65,$66,$67,$68,$69,$70,$71,$72,$73,$74,$75,$76,$77,$78,$79,$80 \
                      )",
+                    u64_to_i64(ch.id, "characters.id")?,
+                    u64_to_i64(ch.account_id, "characters.account_id")?,
+                    i16::from(ch.slot),
+                    &ch.name,
+                    ch.model,
+                    i16::from(ch.level.max(1)),
+                    ch.current_experience.max(0),
+                    u32_to_i32(ch.general_handler, "characters.general_handler")?,
+                    u32_to_i32(ch.partner_handler, "characters.partner_handler")?,
+                    ch.map_id,
+                    ch.x,
+                    ch.y,
+                    ch.z,
+                    ch.partner_x,
+                    ch.partner_y,
+                    ch.partner_z,
+                    ch.hp.max(1),
+                    ch.ds.max(1),
+                    ch.current_hp.max(0),
+                    ch.current_ds.max(0),
+                    0i16,
+                    i16::from(ch.channel),
+                    ch.current_condition,
+                    ch.current_xgauge.max(0),
+                    ch.current_xcrystals.max(0),
+                    ch.inventory_bits.max(0),
+                    ch.server_experience.max(0),
+                    ch.premium.max(0),
+                    ch.silk.max(0),
+                    i64::from(ch.membership_seconds),
+                    i16::from(ch.digimon_slots.max(1)),
+                    ch.archive_slots.max(0),
+                    i32::from(ch.current_title),
+                    ch.damage_skin_id,
+                    ch.deck_buff_id,
+                    ch.jump_booster_count.max(0),
+                    i16::from(ch.partner_current_slot.max(1)),
+                    &ch.partner_name,
+                    i16::from(ch.partner_level.max(1)),
+                    ch.partner_model,
+                    ch.partner_current_type,
+                    ch.partner_hp.max(1),
+                    ch.partner_ds.max(1),
+                    ch.partner_current_hp.max(0),
+                    ch.partner_current_ds.max(0),
+                    ch.partner_current_experience.max(0),
+                    ch.partner_transcendence_experience.max(0),
+                    serde_json::to_value(ch.partner_memory_skills)?,
+                    serde_json::to_value(&ch.inventory)?,
+                    serde_json::to_value(&ch.warehouse)?,
+                    serde_json::to_value(&ch.extra_inventory)?,
+                    ch.account_warehouse.as_ref().map(serde_json::to_value).transpose()?,
+                    serde_json::to_value(&ch.seal_list)?,
+                    ch.guild.as_ref().map(serde_json::to_value).transpose()?,
+                    ch.xai.as_ref().map(serde_json::to_value).transpose()?,
+                    serde_json::to_value(&ch.active_buffs)?,
+                    serde_json::to_value(&ch.friends)?,
+                    serde_json::to_value(&ch.foes)?,
+                    serde_json::to_value(&ch.friended_character_ids)?,
+                    serde_json::to_value(&ch.friend_list)?,
+                    serde_json::to_value(&ch.map_region)?,
+                    serde_json::to_value(&ch.equipment)?,
+                    serde_json::to_value(&ch.digivice)?,
+                    serde_json::to_value(&ch.daily_reward)?,
+                    serde_json::to_value(&ch.attendance)?,
+                    serde_json::to_value(&ch.available_channels)?,
+                    serde_json::to_value(&ch.partner_slots)?,
+                    serde_json::to_value(&ch.encyclopedia)?,
+                    serde_json::to_value(&ch.union_hack_slots)?,
+                    serde_json::to_value(&ch.quest_progress)?,
+                    serde_json::to_value(&ch.npc_repurchase_log)?,
+                    serde_json::to_value(&ch.hatch_state)?,
+                    serde_json::to_value(&ch.digimon_archive)?,
+                    serde_json::to_value(&ch.user_settings)?,
+                    serde_json::to_value(&ch.owned_titles)?,
+                    serde_json::to_value(&ch.cash_shop_history)?,
+                    serde_json::to_value(&ch.reward_storage)?,
+                    serde_json::to_value(&ch.gift_storage)?,
+                    serde_json::to_value(&ch.tamer_shop_listings)?,
+                    serde_json::to_value(&ch.season_pass)?,
                 )
-                .bind(u64_to_i64(ch.id, "characters.id")?)
-                .bind(u64_to_i64(ch.account_id, "characters.account_id")?)
-                .bind(i16::from(ch.slot))
-                .bind(&ch.name)
-                .bind(ch.model)
-                .bind(i16::from(ch.level.max(1)))
-                .bind(ch.current_experience.max(0))
-                .bind(u32_to_i32(ch.general_handler, "characters.general_handler")?)
-                .bind(u32_to_i32(ch.partner_handler, "characters.partner_handler")?)
-                .bind(ch.map_id)
-                .bind(ch.x)
-                .bind(ch.y)
-                .bind(ch.z)
-                .bind(ch.partner_x)
-                .bind(ch.partner_y)
-                .bind(ch.partner_z)
-                .bind(ch.hp.max(1))
-                .bind(ch.ds.max(1))
-                .bind(ch.current_hp.max(0))
-                .bind(ch.current_ds.max(0))
-                .bind(0i16)
-                .bind(i16::from(ch.channel))
-                .bind(ch.current_condition)
-                .bind(ch.current_xgauge.max(0))
-                .bind(ch.current_xcrystals.max(0))
-                .bind(ch.inventory_bits.max(0))
-                .bind(ch.server_experience.max(0))
-                .bind(ch.premium.max(0))
-                .bind(ch.silk.max(0))
-                .bind(i64::from(ch.membership_seconds))
-                .bind(i16::from(ch.digimon_slots.max(1)))
-                .bind(ch.archive_slots.max(0))
-                .bind(i32::from(ch.current_title))
-                .bind(ch.damage_skin_id)
-                .bind(ch.deck_buff_id)
-                .bind(ch.jump_booster_count.max(0))
-                .bind(i16::from(ch.partner_current_slot.max(1)))
-                .bind(&ch.partner_name)
-                .bind(i16::from(ch.partner_level.max(1)))
-                .bind(ch.partner_model)
-                .bind(ch.partner_current_type)
-                .bind(ch.partner_hp.max(1))
-                .bind(ch.partner_ds.max(1))
-                .bind(ch.partner_current_hp.max(0))
-                .bind(ch.partner_current_ds.max(0))
-                .bind(ch.partner_current_experience.max(0))
-                .bind(ch.partner_transcendence_experience.max(0))
-                .bind(serde_json::to_value(ch.partner_memory_skills)?)
-                .bind(serde_json::to_value(&ch.inventory)?)
-                .bind(serde_json::to_value(&ch.warehouse)?)
-                .bind(serde_json::to_value(&ch.extra_inventory)?)
-                .bind(ch.account_warehouse.as_ref().map(serde_json::to_value).transpose()?)
-                .bind(serde_json::to_value(&ch.seal_list)?)
-                .bind(ch.guild.as_ref().map(serde_json::to_value).transpose()?)
-                .bind(ch.xai.as_ref().map(serde_json::to_value).transpose()?)
-                .bind(serde_json::to_value(&ch.active_buffs)?)
-                .bind(serde_json::to_value(&ch.friends)?)
-                .bind(serde_json::to_value(&ch.foes)?)
-                .bind(serde_json::to_value(&ch.friended_character_ids)?)
-                .bind(serde_json::to_value(&ch.friend_list)?)
-                .bind(serde_json::to_value(&ch.map_region)?)
-                .bind(serde_json::to_value(&ch.equipment)?)
-                .bind(serde_json::to_value(&ch.digivice)?)
-                .bind(serde_json::to_value(&ch.daily_reward)?)
-                .bind(serde_json::to_value(&ch.attendance)?)
-                .bind(serde_json::to_value(&ch.available_channels)?)
-                .bind(serde_json::to_value(&ch.partner_slots)?)
-                .bind(serde_json::to_value(&ch.encyclopedia)?)
-                .bind(serde_json::to_value(&ch.union_hack_slots)?)
-                .bind(serde_json::to_value(&ch.quest_progress)?)
-                .bind(serde_json::to_value(&ch.npc_repurchase_log)?)
-                .bind(serde_json::to_value(&ch.hatch_state)?)
-                .bind(serde_json::to_value(&ch.digimon_archive)?)
-                .bind(serde_json::to_value(&ch.user_settings)?)
-                .bind(serde_json::to_value(&ch.owned_titles)?)
-                .bind(serde_json::to_value(&ch.cash_shop_history)?)
-                .bind(serde_json::to_value(&ch.reward_storage)?)
-                .bind(serde_json::to_value(&ch.gift_storage)?)
-                .bind(serde_json::to_value(&ch.tamer_shop_listings)?)
-                .bind(serde_json::to_value(&ch.season_pass)?)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -438,29 +440,29 @@ impl PgRepository {
             let mut mobs: Vec<_> = snapshot.mobs_by_map.values().flatten().cloned().collect();
             mobs.sort_by_key(|m| m.id);
             for mob in &mobs {
-                sqlx::query(
+                sqlx::query!(
                     "INSERT INTO map_mobs \
                      (id, map_id, channel, handler, type_id, model, name, level, \
                       x, y, previous_x, previous_y, current_hp, max_hp, alive, respawn, active_debuffs) \
                      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+                    u64_to_i64(mob.id, "map_mobs.id")?,
+                    mob.map_id,
+                    i16::from(mob.channel),
+                    u32_to_i32(mob.handler, "map_mobs.handler")?,
+                    mob.type_id,
+                    mob.model,
+                    &mob.name,
+                    i16::from(mob.level.max(1)),
+                    mob.x,
+                    mob.y,
+                    mob.previous_x,
+                    mob.previous_y,
+                    mob.current_hp.max(0),
+                    mob.max_hp.max(1),
+                    mob.current_hp > 0,
+                    mob.respawn,
+                    serde_json::to_value(&mob.active_debuffs)?,
                 )
-                .bind(u64_to_i64(mob.id, "map_mobs.id")?)
-                .bind(mob.map_id)
-                .bind(i16::from(mob.channel))
-                .bind(u32_to_i32(mob.handler, "map_mobs.handler")?)
-                .bind(mob.type_id)
-                .bind(mob.model)
-                .bind(&mob.name)
-                .bind(i16::from(mob.level.max(1)))
-                .bind(mob.x)
-                .bind(mob.y)
-                .bind(mob.previous_x)
-                .bind(mob.previous_y)
-                .bind(mob.current_hp.max(0))
-                .bind(mob.max_hp.max(1))
-                .bind(mob.current_hp > 0)
-                .bind(mob.respawn)
-                .bind(serde_json::to_value(&mob.active_debuffs)?)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -474,45 +476,61 @@ impl PgRepository {
                 } else {
                     Some(u64_to_i64(drop.owner_id, "map_drops.owner_character_id")?)
                 };
-                sqlx::query(
+                sqlx::query!(
                     "INSERT INTO map_drops \
                      (id, map_id, channel, handler, owner_character_id, owner_handler, \
                       item_id, amount, x, y, owner_expires_at_unix, expires_at_unix, \
                       bits_drop, no_owner, collected) \
                      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+                    u64_to_i64(drop.id, "map_drops.id")?,
+                    drop.map_id,
+                    i16::from(drop.channel),
+                    u32_to_i32(drop.handler, "map_drops.handler")?,
+                    owner_char_id,
+                    u32_to_i32(drop.owner_handler, "map_drops.owner_handler")?,
+                    drop.item_id,
+                    drop.amount.max(1),
+                    drop.x,
+                    drop.y,
+                    u64_to_i64(
+                        drop.owner_expires_at_unix,
+                        "map_drops.owner_expires_at_unix",
+                    )?,
+                    u64_to_i64(drop.expires_at_unix, "map_drops.expires_at_unix")?,
+                    drop.bits_drop,
+                    drop.no_owner,
+                    drop.collected,
                 )
-                .bind(u64_to_i64(drop.id, "map_drops.id")?)
-                .bind(drop.map_id)
-                .bind(i16::from(drop.channel))
-                .bind(u32_to_i32(drop.handler, "map_drops.handler")?)
-                .bind(owner_char_id)
-                .bind(u32_to_i32(drop.owner_handler, "map_drops.owner_handler")?)
-                .bind(drop.item_id)
-                .bind(drop.amount.max(1))
-                .bind(drop.x)
-                .bind(drop.y)
-                .bind(u64_to_i64(
-                    drop.owner_expires_at_unix,
-                    "map_drops.owner_expires_at_unix",
-                )?)
-                .bind(u64_to_i64(drop.expires_at_unix, "map_drops.expires_at_unix")?)
-                .bind(drop.bits_drop)
-                .bind(drop.no_owner)
-                .bind(drop.collected)
                 .execute(&mut *tx)
                 .await?;
             }
 
             // Advance all serial sequences past explicit demo IDs so subsequent INSERTs never collide.
-            for seq_stmt in [
-                "SELECT setval(pg_get_serial_sequence('accounts', 'id'), COALESCE((SELECT MAX(id) FROM accounts), 1), true)",
-                "SELECT setval(pg_get_serial_sequence('characters', 'id'), COALESCE((SELECT MAX(id) FROM characters), 1), true)",
-                "SELECT setval(pg_get_serial_sequence('map_mobs', 'id'), COALESCE((SELECT MAX(id) FROM map_mobs), 1), true)",
-                "SELECT setval(pg_get_serial_sequence('map_drops', 'id'), COALESCE((SELECT MAX(id) FROM map_drops), 1), true)",
-                "SELECT setval('character_general_handler_seq', GREATEST(COALESCE((SELECT MAX(general_handler) FROM characters), 14000), 14000), true)",
-            ] {
-                sqlx::query(seq_stmt).execute(&mut *tx).await?;
-            }
+            sqlx::query!(
+                "SELECT setval(pg_get_serial_sequence('accounts', 'id'), COALESCE((SELECT MAX(id) FROM accounts), 1), true)"
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query!(
+                "SELECT setval(pg_get_serial_sequence('characters', 'id'), COALESCE((SELECT MAX(id) FROM characters), 1), true)"
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query!(
+                "SELECT setval(pg_get_serial_sequence('map_mobs', 'id'), COALESCE((SELECT MAX(id) FROM map_mobs), 1), true)"
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query!(
+                "SELECT setval(pg_get_serial_sequence('map_drops', 'id'), COALESCE((SELECT MAX(id) FROM map_drops), 1), true)"
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query!(
+                "SELECT setval('character_general_handler_seq', GREATEST(COALESCE((SELECT MAX(general_handler) FROM characters), 14000), 14000), true)"
+            )
+            .fetch_one(&mut *tx)
+            .await?;
         }
 
         // Seed gameplay catalogs idempotently from the single-source WorldSnapshot::demo().
@@ -523,11 +541,11 @@ impl PgRepository {
 
         let hash_hex = configured_resource_hash_hex().or(snapshot.resource_hash_hex);
         if let Some(hash_hex) = hash_hex.filter(|v| !v.trim().is_empty()) {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO server_config (key, value) VALUES ('resource_hash_hex', $1) \
                  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                &hash_hex,
             )
-            .bind(&hash_hex)
             .execute(&mut *tx)
             .await?;
         }
@@ -541,26 +559,26 @@ impl PgRepository {
         let digest = crate::server_asset_catalogs_sha256()?;
 
         let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('odmo_seed_asset_catalogs'))")
+        sqlx::query!("SELECT pg_advisory_xact_lock(hashtext('odmo_seed_asset_catalogs'))")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("SET LOCAL statement_timeout = '60s'")
+        sqlx::query!("SET LOCAL statement_timeout = '60s'")
             .execute(&mut *tx)
             .await?;
 
-        let existing_digest: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM server_config WHERE key = 'asset_catalog_sha256'",
+        let existing_digest = sqlx::query_scalar!(
+            "SELECT value FROM server_config WHERE key = 'asset_catalog_sha256'"
         )
         .fetch_optional(&mut *tx)
         .await?;
 
-        let evo_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM evolution_assets")
+        let evo_cnt = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM evolution_assets"#)
             .fetch_one(&mut *tx)
             .await?;
-        let item_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_assets")
+        let item_cnt = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM item_assets"#)
             .fetch_one(&mut *tx)
             .await?;
-        let digi_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM digimon_assets")
+        let digi_cnt = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM digimon_assets"#)
             .fetch_one(&mut *tx)
             .await?;
 
@@ -577,7 +595,7 @@ impl PgRepository {
         let item_assets = crate::load_item_asset_catalog()?;
         let digimon_assets = crate::load_digimon_asset_catalog()?;
 
-        sqlx::query("TRUNCATE TABLE evolution_assets, item_assets, digimon_assets")
+        sqlx::query!("TRUNCATE TABLE evolution_assets, item_assets, digimon_assets")
             .execute(&mut *tx)
             .await?;
 
@@ -588,13 +606,13 @@ impl PgRepository {
                 ids.push(asset.base_type);
                 payloads.push(serde_json::to_value(asset)?);
             }
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO evolution_assets (base_type, payload) \
                  SELECT * FROM UNNEST($1::int4[], $2::jsonb[]) \
                  ON CONFLICT (base_type) DO UPDATE SET payload = EXCLUDED.payload",
+                &ids,
+                &payloads,
             )
-            .bind(&ids)
-            .bind(&payloads)
             .execute(&mut *tx)
             .await?;
         }
@@ -606,13 +624,13 @@ impl PgRepository {
                 ids.push(asset.item_id);
                 payloads.push(serde_json::to_value(asset)?);
             }
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO item_assets (item_id, payload) \
                  SELECT * FROM UNNEST($1::int4[], $2::jsonb[]) \
                  ON CONFLICT (item_id) DO UPDATE SET payload = EXCLUDED.payload",
+                &ids,
+                &payloads,
             )
-            .bind(&ids)
-            .bind(&payloads)
             .execute(&mut *tx)
             .await?;
         }
@@ -624,22 +642,22 @@ impl PgRepository {
                 ids.push(asset.digimon_id);
                 payloads.push(serde_json::to_value(asset)?);
             }
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO digimon_assets (digimon_id, payload) \
                  SELECT * FROM UNNEST($1::int4[], $2::jsonb[]) \
                  ON CONFLICT (digimon_id) DO UPDATE SET payload = EXCLUDED.payload",
+                &ids,
+                &payloads,
             )
-            .bind(&ids)
-            .bind(&payloads)
             .execute(&mut *tx)
             .await?;
         }
 
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO server_config (key, value) VALUES ('asset_catalog_sha256', $1) \
              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            &digest,
         )
-        .bind(&digest)
         .execute(&mut *tx)
         .await?;
 
@@ -658,106 +676,107 @@ impl PgRepository {
         let batch = config.batch_limit.max(1);
         let mut tx = self.pool.begin().await?;
 
-        let acquired: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext('odmo_retention_sweep'))")
-                .fetch_one(&mut *tx)
-                .await?;
+        let acquired = sqlx::query_scalar!(
+            r#"SELECT pg_try_advisory_xact_lock(hashtext('odmo_retention_sweep')) AS "acquired!""#
+        )
+        .fetch_one(&mut *tx)
+        .await?;
         if !acquired {
             tx.rollback().await?;
             return Ok(RetentionSweepReport::default());
         }
 
-        let transfer_tickets = sqlx::query(
+        let transfer_tickets = sqlx::query!(
             "DELETE FROM transfer_tickets \
              WHERE account_id IN ( \
                  SELECT account_id FROM transfer_tickets \
                  WHERE created_at < NOW() - make_interval(secs => $1::double precision) \
                  LIMIT $2 \
              )",
+            config.transfer_ticket_ttl_secs as f64,
+            batch,
         )
-        .bind(config.transfer_ticket_ttl_secs as f64)
-        .bind(batch)
         .execute(&mut *tx)
         .await?
         .rows_affected();
 
-        let game_session_tickets = sqlx::query(
+        let game_session_tickets = sqlx::query!(
             "DELETE FROM game_session_tickets \
              WHERE account_id IN ( \
                  SELECT account_id FROM game_session_tickets \
                  WHERE created_at < NOW() - make_interval(secs => $1::double precision) \
                  LIMIT $2 \
              )",
+            config.game_session_ticket_ttl_secs as f64,
+            batch,
         )
-        .bind(config.game_session_ticket_ttl_secs as f64)
-        .bind(batch)
         .execute(&mut *tx)
         .await?
         .rows_affected();
 
-        let social_notifications = sqlx::query(
+        let social_notifications = sqlx::query!(
             "DELETE FROM social_notifications \
              WHERE id IN ( \
                  SELECT id FROM social_notifications \
                  WHERE created_at < NOW() - make_interval(secs => $1::double precision) \
                  LIMIT $2 \
              )",
+            config.social_notification_ttl_secs as f64,
+            batch,
         )
-        .bind(config.social_notification_ttl_secs as f64)
-        .bind(batch)
         .execute(&mut *tx)
         .await?
         .rows_affected();
 
-        let map_presence = sqlx::query(
+        let map_presence = sqlx::query!(
             "DELETE FROM map_presence \
              WHERE character_id IN ( \
                  SELECT character_id FROM map_presence \
                  WHERE updated_at < NOW() - make_interval(secs => $1::double precision) \
                  LIMIT $2 \
              )",
+            config.map_presence_ttl_secs as f64,
+            batch,
         )
-        .bind(config.map_presence_ttl_secs as f64)
-        .bind(batch)
         .execute(&mut *tx)
         .await?
         .rows_affected();
 
-        let expired_drops = sqlx::query(
+        let expired_drops = sqlx::query!(
             "DELETE FROM map_drops \
              WHERE id IN ( \
                  SELECT id FROM map_drops \
                  WHERE NOT collected AND expires_at_unix > 0 AND expires_at_unix <= $1 \
                  LIMIT $2 \
              )",
+            now_i64,
+            batch,
         )
-        .bind(now_i64)
-        .bind(batch)
         .execute(&mut *tx)
         .await?
         .rows_affected();
 
-        let collected_drops = sqlx::query(
+        let collected_drops = sqlx::query!(
             "DELETE FROM map_drops \
              WHERE id IN ( \
                  SELECT id FROM map_drops WHERE collected LIMIT $1 \
              )",
+            batch,
         )
-        .bind(batch)
         .execute(&mut *tx)
         .await?
         .rows_affected();
 
-        let expired_mails = sqlx::query(
+        let expired_mails = sqlx::query!(
             "DELETE FROM mails \
              WHERE id IN ( \
                  SELECT id FROM mails \
                  WHERE expires_at_unix > 0 AND expires_at_unix <= $1 \
                  LIMIT $2 \
              )",
+            now_i64,
+            batch,
         )
-        .bind(now_i64)
-        .bind(batch)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -794,11 +813,11 @@ impl PgRepository {
             return Ok(());
         };
 
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO server_config (key, value) VALUES ('resource_hash_hex', $1) \
              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            hash_hex,
         )
-        .bind(hash_hex)
         .execute(&self.pool)
         .await?;
 
@@ -811,57 +830,58 @@ async fn seed_digi_summon_demo_tx(
     products: &[odmo_types::DigiSummonProduct],
 ) -> anyhow::Result<()> {
     for product in products {
-        let existing: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM digi_summon_products WHERE product_id = $1")
-                .bind(product.product_id)
-                .fetch_optional(&mut **tx)
-                .await?;
+        let existing = sqlx::query_scalar!(
+            "SELECT id FROM digi_summon_products WHERE product_id = $1",
+            product.product_id,
+        )
+        .fetch_optional(&mut **tx)
+        .await?;
         if existing.is_some() {
             continue;
         }
 
-        let product_row: (i64,) = sqlx::query_as(
+        let product_row_id = sqlx::query_scalar!(
             "INSERT INTO digi_summon_products \
              (product_id, string_id, draw_count, rank, remaining_daily_limit, icon, name, description) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+            product.product_id,
+            product.string_id,
+            product.draw_count.max(1),
+            product.rank.max(0),
+            product.remaining_daily_limit.max(0),
+            &product.icon,
+            &product.name,
+            &product.description,
         )
-        .bind(product.product_id)
-        .bind(product.string_id)
-        .bind(product.draw_count.max(1))
-        .bind(product.rank.max(0))
-        .bind(product.remaining_daily_limit.max(0))
-        .bind(&product.icon)
-        .bind(&product.name)
-        .bind(&product.description)
         .fetch_one(&mut **tx)
         .await?;
 
         for ticket in &product.tickets {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO digi_summon_tickets (product_row_id, item_id, cost) \
                  VALUES ($1, $2, $3)",
+                product_row_id,
+                ticket.item_id,
+                ticket.cost.max(1),
             )
-            .bind(product_row.0)
-            .bind(ticket.item_id)
-            .bind(ticket.cost.max(1))
             .execute(&mut **tx)
             .await?;
         }
 
         for reward in &product.rewards {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO digi_summon_rewards \
                  (product_row_id, item_list_id, item_id, grade, amount, weight, reward_group, group_code) \
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+                product_row_id,
+                reward.item_list_id,
+                reward.item_id,
+                reward.grade.max(0),
+                reward.amount.max(1),
+                reward.weight.max(0),
+                reward.group,
+                reward.group_code,
             )
-            .bind(product_row.0)
-            .bind(reward.item_list_id)
-            .bind(reward.item_id)
-            .bind(reward.grade.max(0))
-            .bind(reward.amount.max(1))
-            .bind(reward.weight.max(0))
-            .bind(reward.group)
-            .bind(reward.group_code)
             .execute(&mut **tx)
             .await?;
         }
@@ -874,56 +894,58 @@ async fn seed_extra_evolution_demo_tx(
     npcs: &[odmo_types::ExtraEvolutionNpc],
 ) -> anyhow::Result<()> {
     for npc in npcs {
-        let existing: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM extra_evolution_npcs WHERE npc_id = $1")
-                .bind(npc.npc_id)
-                .fetch_optional(&mut **tx)
-                .await?;
+        let existing = sqlx::query_scalar!(
+            "SELECT id FROM extra_evolution_npcs WHERE npc_id = $1",
+            npc.npc_id,
+        )
+        .fetch_optional(&mut **tx)
+        .await?;
         if existing.is_some() {
             continue;
         }
 
-        let npc_row: (i64,) =
-            sqlx::query_as("INSERT INTO extra_evolution_npcs (npc_id) VALUES ($1) RETURNING id")
-                .bind(npc.npc_id)
-                .fetch_one(&mut **tx)
-                .await?;
+        let npc_row_id = sqlx::query_scalar!(
+            "INSERT INTO extra_evolution_npcs (npc_id) VALUES ($1) RETURNING id",
+            npc.npc_id,
+        )
+        .fetch_one(&mut **tx)
+        .await?;
 
         for recipe in &npc.recipes {
-            let recipe_row: (i64,) = sqlx::query_as(
+            let recipe_row_id = sqlx::query_scalar!(
                 "INSERT INTO extra_evolution_recipes \
                  (npc_row_id, exchange_type, object_id, material_type, need_material_value, price, way_type) \
                  VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+                npc_row_id,
+                i32::from(recipe.exchange_type),
+                recipe.object_id,
+                i32::from(recipe.material_type),
+                recipe.need_material_value.max(0),
+                recipe.price.max(0),
+                i32::from(recipe.way_type),
             )
-            .bind(npc_row.0)
-            .bind(i32::from(recipe.exchange_type))
-            .bind(recipe.object_id)
-            .bind(i32::from(recipe.material_type))
-            .bind(recipe.need_material_value.max(0))
-            .bind(recipe.price.max(0))
-            .bind(i32::from(recipe.way_type))
             .fetch_one(&mut **tx)
             .await?;
 
             for mat in &recipe.main_materials {
-                sqlx::query(
+                sqlx::query!(
                     "INSERT INTO extra_evolution_materials (recipe_row_id, material_scope, material_id, amount) \
                      VALUES ($1, 1, $2, $3)",
+                    recipe_row_id,
+                    mat.material_id,
+                    mat.amount.max(1),
                 )
-                .bind(recipe_row.0)
-                .bind(mat.material_id)
-                .bind(mat.amount.max(1))
                 .execute(&mut **tx)
                 .await?;
             }
             for mat in &recipe.sub_materials {
-                sqlx::query(
+                sqlx::query!(
                     "INSERT INTO extra_evolution_materials (recipe_row_id, material_scope, material_id, amount) \
                      VALUES ($1, 2, $2, $3)",
+                    recipe_row_id,
+                    mat.material_id,
+                    mat.amount.max(1),
                 )
-                .bind(recipe_row.0)
-                .bind(mat.material_id)
-                .bind(mat.amount.max(1))
                 .execute(&mut **tx)
                 .await?;
             }
@@ -937,90 +959,91 @@ async fn seed_combine_demo_tx(
     variant: i16,
     catalog: &odmo_types::DigiCombineCatalog,
 ) -> anyhow::Result<()> {
-    let existing: Option<(i64,)> =
-        sqlx::query_as("SELECT id FROM combine_ranks WHERE variant = $1 LIMIT 1")
-            .bind(variant)
-            .fetch_optional(&mut **tx)
-            .await?;
+    let existing = sqlx::query_scalar!(
+        "SELECT id FROM combine_ranks WHERE variant = $1 LIMIT 1",
+        variant,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
     if existing.is_some() {
         return Ok(());
     }
 
     for rank in &catalog.rank_rows {
-        let rank_row: (i64,) = sqlx::query_as(
+        let rank_row_id = sqlx::query_scalar!(
             "INSERT INTO combine_ranks (variant, ceiling_type, weight) VALUES ($1,$2,$3) RETURNING id",
+            variant,
+            i16::from(rank.ceiling_type),
+            i64::from(rank.weight),
         )
-        .bind(variant)
-        .bind(i16::from(rank.ceiling_type))
-        .bind(i64::from(rank.weight))
         .fetch_one(&mut **tx)
         .await?;
 
         for reward in &rank.rewards {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO combine_rank_rewards (rank_row_id, item_id, amount, grade) \
                  VALUES ($1,$2,$3,$4)",
+                rank_row_id,
+                reward.item_id,
+                i32::from(reward.amount.max(1)),
+                i16::from(reward.grade),
             )
-            .bind(rank_row.0)
-            .bind(reward.item_id)
-            .bind(i32::from(reward.amount.max(1)))
-            .bind(i16::from(reward.grade))
             .execute(&mut **tx)
             .await?;
         }
     }
 
     for item in &catalog.item_list {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO combine_items (variant, item_id, group_id) VALUES ($1,$2,$3) \
              ON CONFLICT (variant, item_id, group_id) DO NOTHING",
+            variant,
+            item.item_id,
+            item.group_id,
         )
-        .bind(variant)
-        .bind(item.item_id)
-        .bind(item.group_id)
         .execute(&mut **tx)
         .await?;
     }
 
     for group in &catalog.item_groups {
-        let group_row: (i64,) = sqlx::query_as(
+        let group_row_id = sqlx::query_scalar!(
             "INSERT INTO combine_groups (variant, group_id) VALUES ($1,$2) RETURNING id",
+            variant,
+            group.group_id,
         )
-        .bind(variant)
-        .bind(group.group_id)
         .fetch_one(&mut **tx)
         .await?;
 
         for &member_id in &group.members {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO combine_group_members (group_row_id, member_id) VALUES ($1,$2) \
                  ON CONFLICT (group_row_id, member_id) DO NOTHING",
+                group_row_id,
+                member_id,
             )
-            .bind(group_row.0)
-            .bind(member_id)
             .execute(&mut **tx)
             .await?;
         }
     }
 
     for ceil in &catalog.ceil_groups {
-        let ceil_row: (i64,) = sqlx::query_as(
+        let ceil_row_id = sqlx::query_scalar!(
             "INSERT INTO combine_ceils (variant, ceiling_type) VALUES ($1,$2) RETURNING id",
+            variant,
+            i16::from(ceil.ceiling_type),
         )
-        .bind(variant)
-        .bind(i16::from(ceil.ceiling_type))
         .fetch_one(&mut **tx)
         .await?;
 
         for entry in &ceil.entries {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO combine_ceil_entries (ceil_row_id, tier, value_a, value_b) \
                  VALUES ($1,$2,$3,$4) ON CONFLICT (ceil_row_id, tier) DO NOTHING",
+                ceil_row_id,
+                i16::from(entry.tier),
+                i16::from(entry.value_a),
+                i32::from(entry.value_b),
             )
-            .bind(ceil_row.0)
-            .bind(i16::from(entry.tier))
-            .bind(i16::from(entry.value_a))
-            .bind(i32::from(entry.value_b))
             .execute(&mut **tx)
             .await?;
         }

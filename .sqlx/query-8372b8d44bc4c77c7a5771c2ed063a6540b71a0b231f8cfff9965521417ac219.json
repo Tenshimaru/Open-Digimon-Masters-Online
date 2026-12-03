@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT setval(pg_get_serial_sequence('map_drops', 'id'), COALESCE((SELECT MAX(id) FROM map_drops), 1), true)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "setval",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8372b8d44bc4c77c7a5771c2ed063a6540b71a0b231f8cfff9965521417ac219"
+}

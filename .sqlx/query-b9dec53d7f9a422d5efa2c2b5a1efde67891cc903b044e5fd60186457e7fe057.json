@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO extra_evolution_materials (recipe_row_id, material_scope, material_id, amount) VALUES ($1, 1, $2, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b9dec53d7f9a422d5efa2c2b5a1efde67891cc903b044e5fd60186457e7fe057"
+}

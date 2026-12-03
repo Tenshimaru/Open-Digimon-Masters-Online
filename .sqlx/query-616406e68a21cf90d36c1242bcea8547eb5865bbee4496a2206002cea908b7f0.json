@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT current_setting('server_version_num')::int AS \"server_version_num!\", current_database() AS \"db_name!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "server_version_num!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "db_name!",
+        "type_info": "Name"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "616406e68a21cf90d36c1242bcea8547eb5865bbee4496a2206002cea908b7f0"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM map_drops WHERE id IN ( SELECT id FROM map_drops WHERE collected LIMIT $1 )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "223571e804206e6d62efd982cb4f9a45e83c49bc56e1edec6c7e17b4ec2ab7ee"
+}

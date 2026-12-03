@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT npc_id, map_id, shop_type, items FROM npc_shops WHERE npc_id = $1 AND map_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "npc_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "map_id",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "shop_type",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "items",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5d67131e6592e0ac0ba154ebf6c94a0c8ff70329c61738c6d928ff2bbf6518b9"
+}

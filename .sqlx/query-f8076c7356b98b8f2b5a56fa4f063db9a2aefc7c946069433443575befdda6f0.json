@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET bits = $1, inventory = jsonb_set(inventory, '{bits}', to_jsonb($1::bigint), true) WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f8076c7356b98b8f2b5a56fa4f063db9a2aefc7c946069433443575befdda6f0"
+}

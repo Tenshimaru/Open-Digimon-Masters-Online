@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET account_warehouse = $1 WHERE account_id = (SELECT account_id FROM characters WHERE id = $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f4e0e400dae2b9725d3486e752b3632002bea4ad9b06ba1a66562def1edb78c"
+}

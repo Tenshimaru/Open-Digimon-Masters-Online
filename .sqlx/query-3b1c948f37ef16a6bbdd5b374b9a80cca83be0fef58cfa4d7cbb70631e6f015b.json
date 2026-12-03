@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "TRUNCATE TABLE evolution_assets, item_assets, digimon_assets",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "3b1c948f37ef16a6bbdd5b374b9a80cca83be0fef58cfa4d7cbb70631e6f015b"
+}

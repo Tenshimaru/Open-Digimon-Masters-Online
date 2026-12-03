@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO game_session_tickets (account_id, token, character_id) VALUES ($1, $2, $3) ON CONFLICT (account_id) DO UPDATE SET token = EXCLUDED.token, character_id = EXCLUDED.character_id, created_at = NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f7ab5196ac2ae786c4adfed23384cacd25cea5b3bc554a5ab3bc71359a6c4573"
+}

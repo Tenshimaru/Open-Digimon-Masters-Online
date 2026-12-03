@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO map_presence (character_id, map_id, channel, name, model, partner_model, x, y, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW()) ON CONFLICT (character_id) DO UPDATE SET map_id = EXCLUDED.map_id, channel = EXCLUDED.channel, name = EXCLUDED.name, model = EXCLUDED.model, partner_model = EXCLUDED.partner_model, x = EXCLUDED.x, y = EXCLUDED.y, updated_at = NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Int2",
+        "Text",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1fc64e82dabb63642a61ea4130c06f4eed3ec32ccb977bb9101ee6a74c70bbc4"
+}

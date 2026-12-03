@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE characters SET guild_id = NULL, guild_snapshot = NULL WHERE guild_id = $1 OR id = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7eb215df6cf58d53ddfab483f3461fd1f679c2d415e51c746748ea6abd22f82c"
+}

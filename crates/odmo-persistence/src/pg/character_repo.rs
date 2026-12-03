@@ -18,7 +18,7 @@ use super::convert::{
     i64_to_u32, i64_to_u64, u64_to_i64,
 };
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug)]
 pub(crate) struct CharacterDb {
     pub id: i64,
     pub account_id: i64,
@@ -103,9 +103,13 @@ pub(crate) struct CharacterDb {
     pub season_pass: serde_json::Value,
 }
 
-macro_rules! character_cols {
-    () => {
-        "id, account_id, slot, name, model, level, current_experience, \
+pub(crate) async fn fetch_character_by_id_conn(
+    conn: &mut sqlx::PgConnection,
+    character_id: i64,
+) -> anyhow::Result<CharacterSummary> {
+    let row = sqlx::query_as!(
+        CharacterDb,
+        "SELECT id, account_id, slot, name, model, level, current_experience, \
          general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
          partner_current_x, partner_current_y, partner_current_z, \
          hp, ds, current_hp, current_ds, state, channel, current_condition, \
@@ -119,20 +123,10 @@ macro_rules! character_cols {
          friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
          available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
          npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass"
-    };
-}
-
-pub(crate) async fn fetch_character_by_id_conn(
-    conn: &mut sqlx::PgConnection,
-    character_id: i64,
-) -> anyhow::Result<CharacterSummary> {
-    let row: CharacterDb = sqlx::query_as(concat!(
-        "SELECT ",
-        character_cols!(),
-        " FROM characters WHERE id = $1"
-    ))
-    .bind(character_id)
+         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+         FROM characters WHERE id = $1",
+        character_id,
+    )
     .fetch_one(conn)
     .await?;
 
@@ -143,12 +137,26 @@ pub(crate) async fn lock_character_conn(
     conn: &mut sqlx::PgConnection,
     character_id: i64,
 ) -> anyhow::Result<CharacterSummary> {
-    let row: Option<CharacterDb> = sqlx::query_as(concat!(
-        "SELECT ",
-        character_cols!(),
-        " FROM characters WHERE id = $1 FOR UPDATE"
-    ))
-    .bind(character_id)
+    let row = sqlx::query_as!(
+        CharacterDb,
+        "SELECT id, account_id, slot, name, model, level, current_experience, \
+         general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+         partner_current_x, partner_current_y, partner_current_z, \
+         hp, ds, current_hp, current_ds, state, channel, current_condition, \
+         xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+         digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+         partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+         partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+         partner_exp, partner_transcendence_exp, partner_memory_skills, \
+         inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+         guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+         friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+         available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+         npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+         FROM characters WHERE id = $1 FOR UPDATE",
+        character_id,
+    )
     .fetch_optional(conn)
     .await?;
     let Some(row) = row else {
@@ -164,16 +172,32 @@ async fn transition_map_conn(
     x: i32,
     y: i32,
 ) -> anyhow::Result<CharacterSummary> {
-    let row: Option<CharacterDb> = sqlx::query_as(concat!(
-        "UPDATE characters SET current_map_id = $1, current_x = $2, current_y = $3, ",
-        "partner_current_x = $2, partner_current_y = $3, partner_current_z = 0.0 ",
-        "WHERE id = $4 RETURNING ",
-        character_cols!()
-    ))
-    .bind(map_id)
-    .bind(x)
-    .bind(y)
-    .bind(u64_to_i64(character_id, "characters.id")?)
+    let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
+    let row = sqlx::query_as!(
+        CharacterDb,
+        "UPDATE characters SET current_map_id = $1, current_x = $2, current_y = $3, \
+         partner_current_x = $2, partner_current_y = $3, partner_current_z = 0.0 \
+         WHERE id = $4 RETURNING \
+         id, account_id, slot, name, model, level, current_experience, \
+         general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+         partner_current_x, partner_current_y, partner_current_z, \
+         hp, ds, current_hp, current_ds, state, channel, current_condition, \
+         xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+         digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+         partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+         partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+         partner_exp, partner_transcendence_exp, partner_memory_skills, \
+         inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+         guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+         friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+         available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+         npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+        map_id,
+        x,
+        y,
+        character_id_i64,
+    )
     .fetch_optional(conn)
     .await?;
     let Some(row) = row else {
@@ -188,13 +212,29 @@ async fn transition_channel_conn(
     channel: u8,
 ) -> anyhow::Result<CharacterSummary> {
     odmo_application::map_departure::validate_channel(character, channel)?;
-    let row: CharacterDb = sqlx::query_as(concat!(
-        "UPDATE characters SET channel = $1, partner_current_x = current_x, ",
-        "partner_current_y = current_y, partner_current_z = 0.0 WHERE id = $2 RETURNING ",
-        character_cols!()
-    ))
-    .bind(i16::from(channel))
-    .bind(u64_to_i64(character.id, "characters.id")?)
+    let character_id_i64 = u64_to_i64(character.id, "characters.id")?;
+    let row = sqlx::query_as!(
+        CharacterDb,
+        "UPDATE characters SET channel = $1, partner_current_x = current_x, \
+         partner_current_y = current_y, partner_current_z = 0.0 WHERE id = $2 RETURNING \
+         id, account_id, slot, name, model, level, current_experience, \
+         general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+         partner_current_x, partner_current_y, partner_current_z, \
+         hp, ds, current_hp, current_ds, state, channel, current_condition, \
+         xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+         digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+         partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+         partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+         partner_exp, partner_transcendence_exp, partner_memory_skills, \
+         inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+         guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+         friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+         available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+         npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+        i16::from(channel),
+        character_id_i64,
+    )
     .fetch_one(conn)
     .await?;
     row_to_character(row)
@@ -212,12 +252,12 @@ impl MapDeparture for PgRepository {
             let mut tx = pool.begin().await?;
             let old = lock_character_conn(&mut tx, character_id_i64).await?;
             let committed = transition_channel_conn(&mut tx, &old, channel).await?;
-            sqlx::query(
+            sqlx::query!(
                 "DELETE FROM map_presence WHERE character_id = $1 AND map_id = $2 AND channel = $3",
+                character_id_i64,
+                old.map_id,
+                i16::from(old.channel),
             )
-            .bind(character_id_i64)
-            .bind(old.map_id)
-            .bind(i16::from(old.channel))
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -240,12 +280,12 @@ impl MapDeparture for PgRepository {
             // Lock character state before presence so registration and departure serialize.
             let old = lock_character_conn(&mut tx, character_id_i64).await?;
             let committed = transition_map_conn(&mut tx, character_id, map_id, x, y).await?;
-            sqlx::query(
+            sqlx::query!(
                 "DELETE FROM map_presence WHERE character_id = $1 AND map_id = $2 AND channel = $3",
+                character_id_i64,
+                old.map_id,
+                i16::from(old.channel),
             )
-            .bind(character_id_i64)
-            .bind(old.map_id)
-            .bind(i16::from(old.channel))
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -542,12 +582,26 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let account_id_i64 = u64_to_i64(account_id, "characters.account_id")?;
         self.block_on(async move {
-            let rows: Vec<CharacterDb> = sqlx::query_as(concat!(
-                "SELECT ",
-                character_cols!(),
-                " FROM characters WHERE account_id = $1 ORDER BY slot"
-            ))
-            .bind(account_id_i64)
+            let rows = sqlx::query_as!(
+                CharacterDb,
+                "SELECT id, account_id, slot, name, model, level, current_experience, \
+                 general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+                 partner_current_x, partner_current_y, partner_current_z, \
+                 hp, ds, current_hp, current_ds, state, channel, current_condition, \
+                 xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+                 digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+                 partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+                 partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+                 partner_exp, partner_transcendence_exp, partner_memory_skills, \
+                 inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+                 guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+                 friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+                 available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+                 npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 FROM characters WHERE account_id = $1 ORDER BY slot",
+                account_id_i64,
+            )
             .fetch_all(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("list_characters_by_account: {e}"))?;
@@ -565,13 +619,27 @@ impl CharacterRepository for PgRepository {
         let account_id_i64 = u64_to_i64(account_id, "characters.account_id")?;
         let slot_i16 = i16::from(slot);
         self.block_on(async move {
-            let row: Option<CharacterDb> = sqlx::query_as(concat!(
-                "SELECT ",
-                character_cols!(),
-                " FROM characters WHERE account_id = $1 AND slot = $2"
-            ))
-            .bind(account_id_i64)
-            .bind(slot_i16)
+            let row = sqlx::query_as!(
+                CharacterDb,
+                "SELECT id, account_id, slot, name, model, level, current_experience, \
+                 general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+                 partner_current_x, partner_current_y, partner_current_z, \
+                 hp, ds, current_hp, current_ds, state, channel, current_condition, \
+                 xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+                 digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+                 partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+                 partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+                 partner_exp, partner_transcendence_exp, partner_memory_skills, \
+                 inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+                 guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+                 friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+                 available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+                 npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 FROM characters WHERE account_id = $1 AND slot = $2",
+                account_id_i64,
+                slot_i16,
+            )
             .fetch_optional(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("character_by_slot: {e}"))?;
@@ -584,12 +652,26 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            let row: Option<CharacterDb> = sqlx::query_as(concat!(
-                "SELECT ",
-                character_cols!(),
-                " FROM characters WHERE id = $1"
-            ))
-            .bind(character_id_i64)
+            let row = sqlx::query_as!(
+                CharacterDb,
+                "SELECT id, account_id, slot, name, model, level, current_experience, \
+                 general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+                 partner_current_x, partner_current_y, partner_current_z, \
+                 hp, ds, current_hp, current_ds, state, channel, current_condition, \
+                 xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+                 digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+                 partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+                 partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+                 partner_exp, partner_transcendence_exp, partner_memory_skills, \
+                 inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+                 guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+                 friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+                 available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+                 npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 FROM characters WHERE id = $1",
+                character_id_i64,
+            )
             .fetch_optional(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("character_by_id: {e}"))?;
@@ -602,12 +684,26 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let name = name.to_string();
         self.block_on(async move {
-            let row: Option<CharacterDb> = sqlx::query_as(concat!(
-                "SELECT ",
-                character_cols!(),
-                " FROM characters WHERE LOWER(name) = LOWER($1)"
-            ))
-            .bind(&name)
+            let row = sqlx::query_as!(
+                CharacterDb,
+                "SELECT id, account_id, slot, name, model, level, current_experience, \
+                 general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+                 partner_current_x, partner_current_y, partner_current_z, \
+                 hp, ds, current_hp, current_ds, state, channel, current_condition, \
+                 xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+                 digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+                 partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+                 partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+                 partner_exp, partner_transcendence_exp, partner_memory_skills, \
+                 inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+                 guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+                 friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+                 available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+                 npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 FROM characters WHERE LOWER(name) = LOWER($1)",
+                &name,
+            )
             .fetch_optional(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("character_by_name: {e}"))?;
@@ -620,12 +716,13 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let name = name.to_string();
         self.block_on(async move {
-            let exists: Option<(i64,)> =
-                sqlx::query_as("SELECT id FROM characters WHERE LOWER(name) = LOWER($1) LIMIT 1")
-                    .bind(&name)
-                    .fetch_optional(&pool)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("is_name_available: {e}"))?;
+            let exists = sqlx::query_scalar!(
+                "SELECT id FROM characters WHERE LOWER(name) = LOWER($1) LIMIT 1",
+                &name,
+            )
+            .fetch_optional(&pool)
+            .await
+            .map_err(|e| anyhow::anyhow!("is_name_available: {e}"))?;
             Ok(exists.is_none())
         })
     }
@@ -665,7 +762,8 @@ impl CharacterRepository for PgRepository {
         }])?;
 
         self.block_on(async move {
-            let row: CharacterDb = sqlx::query_as(concat!(
+            let row = sqlx::query_as!(
+                CharacterDb,
                 "WITH alloc AS ( \
                      SELECT nextval('character_general_handler_seq')::int AS gh \
                  ) \
@@ -693,29 +791,43 @@ impl CharacterRepository for PgRepository {
                      $14, $15, $16, \
                      $17, $18, $19, $20 \
                  FROM alloc \
-                 RETURNING ",
-                character_cols!()
-            ))
-            .bind(account_id_i64)
-            .bind(slot_i16)
-            .bind(&tamer_name)
-            .bind(tamer_model)
-            .bind(DEFAULT_START_X)
-            .bind(DEFAULT_START_Y)
-            .bind(DEFAULT_START_MAP_ID)
-            .bind(&partner_name)
-            .bind(partner_model)
-            .bind(&default_inv)
-            .bind(&default_warehouse)
-            .bind(&default_extra_inv)
-            .bind(&default_account_warehouse)
-            .bind(&default_seals)
-            .bind(&default_channels)
-            .bind(&default_partner_slots)
-            .bind(&default_map_regions)
-            .bind(&default_equipment)
-            .bind(&default_digivice_json)
-            .bind(&default_quest_progress)
+                 RETURNING \
+                 id, account_id, slot, name, model, level, current_experience, \
+                 general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+                 partner_current_x, partner_current_y, partner_current_z, \
+                 hp, ds, current_hp, current_ds, state, channel, current_condition, \
+                 xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+                 digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+                 partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+                 partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+                 partner_exp, partner_transcendence_exp, partner_memory_skills, \
+                 inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+                 guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+                 friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+                 available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+                 npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+                account_id_i64,
+                slot_i16,
+                &tamer_name,
+                tamer_model,
+                DEFAULT_START_X,
+                DEFAULT_START_Y,
+                DEFAULT_START_MAP_ID,
+                &partner_name,
+                partner_model,
+                &default_inv,
+                &default_warehouse,
+                &default_extra_inv,
+                &default_account_warehouse,
+                &default_seals,
+                &default_channels,
+                &default_partner_slots,
+                &default_map_regions,
+                &default_equipment,
+                &default_digivice_json,
+                &default_quest_progress,
+            )
             .fetch_one(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("create_character: {e}"))?;
@@ -729,13 +841,14 @@ impl CharacterRepository for PgRepository {
         let account_id_i64 = u64_to_i64(account_id, "characters.account_id")?;
         let slot_i16 = i16::from(slot);
         self.block_on(async move {
-            let result =
-                sqlx::query("DELETE FROM characters WHERE account_id = $1 AND slot = $2")
-                    .bind(account_id_i64)
-                    .bind(slot_i16)
-                    .execute(&pool)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("delete_character: {e}"))?;
+            let result = sqlx::query!(
+                "DELETE FROM characters WHERE account_id = $1 AND slot = $2",
+                account_id_i64,
+                slot_i16,
+            )
+            .execute(&pool)
+            .await
+            .map_err(|e| anyhow::anyhow!("delete_character: {e}"))?;
             Ok(result.rows_affected() > 0)
         })
     }
@@ -750,13 +863,13 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters SET current_x = $1, current_y = $2, current_z = $3 WHERE id = $4",
+                x,
+                y,
+                z,
+                character_id_i64,
             )
-            .bind(x)
-            .bind(y)
-            .bind(z)
-            .bind(character_id_i64)
             .execute(&pool)
             .await?;
             Ok(())
@@ -773,15 +886,15 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters \
                  SET partner_current_x = $1, partner_current_y = $2, partner_current_z = $3 \
                  WHERE id = $4",
+                x,
+                y,
+                z,
+                character_id_i64,
             )
-            .bind(x)
-            .bind(y)
-            .bind(z)
-            .bind(character_id_i64)
             .execute(&pool)
             .await?;
             Ok(())
@@ -797,12 +910,26 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let row: Option<CharacterDb> = sqlx::query_as(concat!(
-                "SELECT ",
-                character_cols!(),
-                " FROM characters WHERE id = $1 FOR UPDATE"
-            ))
-            .bind(character_id_i64)
+            let row = sqlx::query_as!(
+                CharacterDb,
+                "SELECT id, account_id, slot, name, model, level, current_experience, \
+                 general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+                 partner_current_x, partner_current_y, partner_current_z, \
+                 hp, ds, current_hp, current_ds, state, channel, current_condition, \
+                 xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+                 digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+                 partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+                 partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+                 partner_exp, partner_transcendence_exp, partner_memory_skills, \
+                 inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+                 guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+                 friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+                 available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+                 npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 FROM characters WHERE id = $1 FOR UPDATE",
+                character_id_i64,
+            )
             .fetch_optional(&mut *tx)
             .await?;
 
@@ -840,27 +967,42 @@ impl CharacterRepository for PgRepository {
             character.partner_slots[target_index] = previous_active;
 
             let slots_json = serde_json::to_value(&character.partner_slots)?;
-            let updated: CharacterDb = sqlx::query_as(concat!(
+            let updated = sqlx::query_as!(
+                CharacterDb,
                 "UPDATE characters SET \
                      partner_current_slot = $1, partner_name = $2, partner_level = $3, \
                      partner_model = $4, partner_current_type = $5, \
                      partner_hp = $6, partner_ds = $7, partner_current_hp = $8, partner_current_ds = $9, \
                      partner_slots = $10 \
                  WHERE id = $11 \
-                 RETURNING ",
-                character_cols!()
-            ))
-            .bind(i16::from(current_slot))
-            .bind(&next_active.name)
-            .bind(i16::from(next_active.level.max(1)))
-            .bind(next_active.model)
-            .bind(next_active.digimon_type)
-            .bind(next_active.hp.max(1))
-            .bind(next_active.ds.max(1))
-            .bind(next_active.current_hp.max(0))
-            .bind(next_active.current_ds.max(0))
-            .bind(&slots_json)
-            .bind(character_id_i64)
+                 RETURNING \
+                 id, account_id, slot, name, model, level, current_experience, \
+                 general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+                 partner_current_x, partner_current_y, partner_current_z, \
+                 hp, ds, current_hp, current_ds, state, channel, current_condition, \
+                 xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+                 digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+                 partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+                 partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+                 partner_exp, partner_transcendence_exp, partner_memory_skills, \
+                 inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+                 guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+                 friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+                 available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+                 npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+                i16::from(current_slot),
+                &next_active.name,
+                i16::from(next_active.level.max(1)),
+                next_active.model,
+                next_active.digimon_type,
+                next_active.hp.max(1),
+                next_active.ds.max(1),
+                next_active.current_hp.max(0),
+                next_active.current_ds.max(0),
+                &slots_json,
+                character_id_i64,
+            )
             .fetch_one(&mut *tx)
             .await?;
 
@@ -879,16 +1021,16 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters \
                  SET current_map_id = $1, current_x = $2, current_y = $3, \
                      partner_current_x = $2, partner_current_y = $3 \
                  WHERE id = $4",
+                map_id,
+                x,
+                y,
+                character_id_i64,
             )
-            .bind(map_id)
-            .bind(x)
-            .bind(y)
-            .bind(character_id_i64)
             .execute(&pool)
             .await?;
             Ok(())
@@ -930,11 +1072,13 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET channel = $1 WHERE id = $2")
-                .bind(i16::from(channel))
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET channel = $1 WHERE id = $2",
+                i16::from(channel),
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -948,11 +1092,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let settings_json = serde_json::to_value(&settings)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET user_settings = $1 WHERE id = $2")
-                .bind(&settings_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET user_settings = $1 WHERE id = $2",
+                &settings_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -967,12 +1113,14 @@ impl CharacterRepository for PgRepository {
         let bits = inventory.bits.max(0);
         let inv_json = serde_json::to_value(&inventory)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET inventory = $1, bits = $2 WHERE id = $3")
-                .bind(&inv_json)
-                .bind(bits)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET inventory = $1, bits = $2 WHERE id = $3",
+                &inv_json,
+                bits,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -982,11 +1130,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let equip_json = serde_json::to_value(&equipment)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET equipment = $1 WHERE id = $2")
-                .bind(&equip_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET equipment = $1 WHERE id = $2",
+                &equip_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1001,11 +1151,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let digivice_json = serde_json::to_value(&digivice)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET digivice = $1 WHERE id = $2")
-                .bind(&digivice_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET digivice = $1 WHERE id = $2",
+                &digivice_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1019,11 +1171,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let inv_json = serde_json::to_value(&extra_inventory)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET extra_inventory = $1 WHERE id = $2")
-                .bind(&inv_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET extra_inventory = $1 WHERE id = $2",
+                &inv_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1037,11 +1191,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let wh_json = serde_json::to_value(&warehouse)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET warehouse = $1 WHERE id = $2")
-                .bind(&wh_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET warehouse = $1 WHERE id = $2",
+                &wh_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1055,12 +1211,12 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let awh_json = serde_json::to_value(&account_warehouse)?;
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters SET account_warehouse = $1 \
                  WHERE account_id = (SELECT account_id FROM characters WHERE id = $2)",
+                &awh_json,
+                character_id_i64,
             )
-            .bind(&awh_json)
-            .bind(character_id_i64)
             .execute(&pool)
             .await?;
             Ok(())
@@ -1090,11 +1246,12 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let raw: Option<serde_json::Value> =
-                sqlx::query_scalar("SELECT map_regions FROM characters WHERE id = $1 FOR UPDATE")
-                    .bind(character_id_i64)
-                    .fetch_optional(&mut *tx)
-                    .await?;
+            let raw = sqlx::query_scalar!(
+                "SELECT map_regions FROM characters WHERE id = $1 FOR UPDATE",
+                character_id_i64,
+            )
+            .fetch_optional(&mut *tx)
+            .await?;
             let Some(raw) = raw else {
                 return Ok(());
             };
@@ -1110,11 +1267,13 @@ impl CharacterRepository for PgRepository {
                 regions[idx] &= !(1 << region_idx);
             }
             let updated_json = serde_json::to_value(&regions)?;
-            sqlx::query("UPDATE characters SET map_regions = $1 WHERE id = $2")
-                .bind(&updated_json)
-                .bind(character_id_i64)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET map_regions = $1 WHERE id = $2",
+                &updated_json,
+                character_id_i64,
+            )
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await?;
             Ok(())
         })
@@ -1124,11 +1283,13 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET state = $1 WHERE id = $2")
-                .bind(i16::from(state))
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET state = $1 WHERE id = $2",
+                i16::from(state),
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1137,11 +1298,13 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let account_id_i64 = u64_to_i64(account_id, "accounts.id")?;
         self.block_on(async move {
-            sqlx::query("UPDATE accounts SET welcome_sent = $1 WHERE id = $2")
-                .bind(welcome)
-                .bind(account_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE accounts SET welcome_sent = $1 WHERE id = $2",
+                welcome,
+                account_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1151,33 +1314,33 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let row: Option<(i16, serde_json::Value)> = sqlx::query_as(
+            let row = sqlx::query!(
                 "SELECT partner_current_slot, partner_slots FROM characters WHERE id = $1 FOR UPDATE",
+                character_id_i64,
             )
-            .bind(character_id_i64)
             .fetch_optional(&mut *tx)
             .await?;
 
-            let Some((current_slot_i16, slots_val)) = row else {
+            let Some(row) = row else {
                 return Ok(());
             };
-            let current_slot = i16_to_u8(current_slot_i16, "characters.partner_current_slot")?;
+            let current_slot = i16_to_u8(row.partner_current_slot, "characters.partner_current_slot")?;
             let mut slots: Vec<PartnerSlotSnapshot> =
-                decode_jsonb(slots_val, "characters", "partner_slots", character_id_i64)?;
+                decode_jsonb(row.partner_slots, "characters", "partner_slots", character_id_i64)?;
             if let Some(active) = slots.iter_mut().find(|p| p.slot == current_slot) {
                 active.digimon_type = new_type;
                 active.model = new_type;
             }
             let slots_json = serde_json::to_value(&slots)?;
 
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters \
                  SET partner_current_type = $1, partner_model = $1, partner_slots = $2 \
                  WHERE id = $3",
+                new_type,
+                &slots_json,
+                character_id_i64,
             )
-            .bind(new_type)
-            .bind(&slots_json)
-            .bind(character_id_i64)
             .execute(&mut *tx)
             .await?;
 
@@ -1203,34 +1366,34 @@ impl CharacterRepository for PgRepository {
 
         self.block_on(async move {
             if let Some(active) = active {
-                sqlx::query(
+                sqlx::query!(
                     "UPDATE characters SET \
                          partner_current_slot = $1, partner_name = $2, partner_level = $3, \
                          partner_model = $4, partner_current_type = $5, \
                          partner_hp = $6, partner_ds = $7, partner_current_hp = $8, partner_current_ds = $9, \
                          partner_slots = $10 \
                      WHERE id = $11",
+                    i16::from(partner_current_slot.max(1)),
+                    &active.name,
+                    i16::from(active.level.max(1)),
+                    active.model,
+                    active.digimon_type,
+                    active.hp.max(1),
+                    active.ds.max(1),
+                    active.current_hp.max(0),
+                    active.current_ds.max(0),
+                    &slots_json,
+                    character_id_i64,
                 )
-                .bind(i16::from(partner_current_slot.max(1)))
-                .bind(&active.name)
-                .bind(i16::from(active.level.max(1)))
-                .bind(active.model)
-                .bind(active.digimon_type)
-                .bind(active.hp.max(1))
-                .bind(active.ds.max(1))
-                .bind(active.current_hp.max(0))
-                .bind(active.current_ds.max(0))
-                .bind(&slots_json)
-                .bind(character_id_i64)
                 .execute(&pool)
                 .await?;
             } else {
-                sqlx::query(
+                sqlx::query!(
                     "UPDATE characters SET partner_current_slot = $1, partner_slots = $2 WHERE id = $3",
+                    i16::from(partner_current_slot.max(1)),
+                    &slots_json,
+                    character_id_i64,
                 )
-                .bind(i16::from(partner_current_slot.max(1)))
-                .bind(&slots_json)
-                .bind(character_id_i64)
                 .execute(&pool)
                 .await?;
             }
@@ -1247,11 +1410,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let progress_json = serde_json::to_value(&progress)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET quest_progress = $1 WHERE id = $2")
-                .bind(&progress_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET quest_progress = $1 WHERE id = $2",
+                &progress_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1265,11 +1430,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let enc_json = serde_json::to_value(&encyclopedia)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET encyclopedia = $1 WHERE id = $2")
-                .bind(&enc_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET encyclopedia = $1 WHERE id = $2",
+                &enc_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1283,11 +1450,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let friends_json = serde_json::to_value(&friends)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET friend_list = $1 WHERE id = $2")
-                .bind(&friends_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET friend_list = $1 WHERE id = $2",
+                &friends_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1301,11 +1470,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let hist_json = serde_json::to_value(&history)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET cash_shop_history = $1 WHERE id = $2")
-                .bind(&hist_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET cash_shop_history = $1 WHERE id = $2",
+                &hist_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1319,11 +1490,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let archive_json = serde_json::to_value(&archive)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET digimon_archive = $1 WHERE id = $2")
-                .bind(&archive_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET digimon_archive = $1 WHERE id = $2",
+                &archive_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1333,11 +1506,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let state_json = serde_json::to_value(&state)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET hatch_state = $1 WHERE id = $2")
-                .bind(&state_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET hatch_state = $1 WHERE id = $2",
+                &state_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1346,11 +1521,13 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET damage_skin_id = $1 WHERE id = $2")
-                .bind(skin_id)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET damage_skin_id = $1 WHERE id = $2",
+                skin_id,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1359,11 +1536,13 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET current_title = $1 WHERE id = $2")
-                .bind(i32::from(title_id))
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET current_title = $1 WHERE id = $2",
+                i32::from(title_id),
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1373,11 +1552,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let owned_json = serde_json::to_value(&owned)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET owned_titles = $1 WHERE id = $2")
-                .bind(&owned_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET owned_titles = $1 WHERE id = $2",
+                &owned_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1386,11 +1567,13 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET model = $1 WHERE id = $2")
-                .bind(model_id)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET model = $1 WHERE id = $2",
+                model_id,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1400,11 +1583,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let new_name = new_name.to_string();
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET name = $1 WHERE id = $2")
-                .bind(&new_name)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET name = $1 WHERE id = $2",
+                &new_name,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1419,17 +1604,17 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters \
                  SET current_hp = LEAST(GREATEST($1, 0), hp), \
                      current_ds = LEAST(GREATEST($2, 0), ds), \
                      xgauge = GREATEST($3, 0) \
                  WHERE id = $4",
+                current_hp,
+                current_ds,
+                current_xgauge,
+                character_id_i64,
             )
-            .bind(current_hp)
-            .bind(current_ds)
-            .bind(current_xgauge)
-            .bind(character_id_i64)
             .execute(&pool)
             .await?;
             Ok(())
@@ -1441,14 +1626,14 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let safe_bits = bits.max(0);
         self.block_on(async move {
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters \
                  SET bits = $1, \
                      inventory = jsonb_set(inventory, '{bits}', to_jsonb($1::bigint), true) \
                  WHERE id = $2",
+                safe_bits,
+                character_id_i64,
             )
-            .bind(safe_bits)
-            .bind(character_id_i64)
             .execute(&pool)
             .await?;
             Ok(())
@@ -1459,12 +1644,14 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET premium = $1, silk = $2 WHERE id = $3")
-                .bind(premium.max(0))
-                .bind(silk.max(0))
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET premium = $1, silk = $2 WHERE id = $3",
+                premium.max(0),
+                silk.max(0),
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1478,11 +1665,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let seal_json = serde_json::to_value(&seal_list)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET seal_list = $1 WHERE id = $2")
-                .bind(&seal_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET seal_list = $1 WHERE id = $2",
+                &seal_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1496,11 +1685,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let buffs_json = serde_json::to_value(&buffs)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET active_buffs = $1 WHERE id = $2")
-                .bind(&buffs_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET active_buffs = $1 WHERE id = $2",
+                &buffs_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1509,11 +1700,13 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET deck_buff_id = $1 WHERE id = $2")
-                .bind(deck_buff_id)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET deck_buff_id = $1 WHERE id = $2",
+                deck_buff_id,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1527,11 +1720,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let items_json = serde_json::to_value(&items)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET reward_storage = $1 WHERE id = $2")
-                .bind(&items_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET reward_storage = $1 WHERE id = $2",
+                &items_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1545,11 +1740,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let items_json = serde_json::to_value(&items)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET gift_storage = $1 WHERE id = $2")
-                .bind(&items_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET gift_storage = $1 WHERE id = $2",
+                &items_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1563,11 +1760,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let items_json = serde_json::to_value(&items)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET npc_repurchase_log = $1 WHERE id = $2")
-                .bind(&items_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET npc_repurchase_log = $1 WHERE id = $2",
+                &items_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1581,11 +1780,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let listings_json = serde_json::to_value(&listings)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET tamer_shop_listings = $1 WHERE id = $2")
-                .bind(&listings_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET tamer_shop_listings = $1 WHERE id = $2",
+                &listings_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1599,11 +1800,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let state_json = serde_json::to_value(&state)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET season_pass = $1 WHERE id = $2")
-                .bind(&state_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET season_pass = $1 WHERE id = $2",
+                &state_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1618,23 +1821,23 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let row: Option<(i16, i32, i32, serde_json::Value)> = sqlx::query_as(
+            let row = sqlx::query!(
                 "SELECT partner_current_slot, partner_hp, partner_ds, partner_slots \
                  FROM characters WHERE id = $1 FOR UPDATE",
+                character_id_i64,
             )
-            .bind(character_id_i64)
             .fetch_optional(&mut *tx)
             .await?;
 
-            let Some((slot_i16, max_hp, max_ds, slots_val)) = row else {
+            let Some(row) = row else {
                 return Ok(());
             };
-            let current_slot = i16_to_u8(slot_i16, "characters.partner_current_slot")?;
+            let current_slot = i16_to_u8(row.partner_current_slot, "characters.partner_current_slot")?;
             let mut slots: Vec<PartnerSlotSnapshot> =
-                decode_jsonb(slots_val, "characters", "partner_slots", character_id_i64)?;
+                decode_jsonb(row.partner_slots, "characters", "partner_slots", character_id_i64)?;
 
-            let mut clamped_hp = current_hp.clamp(0, max_hp.max(1));
-            let mut clamped_ds = current_ds.clamp(0, max_ds.max(1));
+            let mut clamped_hp = current_hp.clamp(0, row.partner_hp.max(1));
+            let mut clamped_ds = current_ds.clamp(0, row.partner_ds.max(1));
             if let Some(active) = slots.iter_mut().find(|p| p.slot == current_slot) {
                 clamped_hp = current_hp.clamp(0, active.hp.max(1));
                 clamped_ds = current_ds.clamp(0, active.ds.max(1));
@@ -1643,15 +1846,15 @@ impl CharacterRepository for PgRepository {
             }
             let slots_json = serde_json::to_value(&slots)?;
 
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters \
                  SET partner_current_hp = $1, partner_current_ds = $2, partner_slots = $3 \
                  WHERE id = $4",
+                clamped_hp,
+                clamped_ds,
+                &slots_json,
+                character_id_i64,
             )
-            .bind(clamped_hp)
-            .bind(clamped_ds)
-            .bind(&slots_json)
-            .bind(character_id_i64)
             .execute(&mut *tx)
             .await?;
 
@@ -1666,30 +1869,30 @@ impl CharacterRepository for PgRepository {
         let new_name = new_name.to_string();
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let row: Option<(i16, serde_json::Value)> = sqlx::query_as(
+            let row = sqlx::query!(
                 "SELECT partner_current_slot, partner_slots FROM characters WHERE id = $1 FOR UPDATE",
+                character_id_i64,
             )
-            .bind(character_id_i64)
             .fetch_optional(&mut *tx)
             .await?;
 
-            let Some((slot_i16, slots_val)) = row else {
+            let Some(row) = row else {
                 return Ok(());
             };
-            let current_slot = i16_to_u8(slot_i16, "characters.partner_current_slot")?;
+            let current_slot = i16_to_u8(row.partner_current_slot, "characters.partner_current_slot")?;
             let mut slots: Vec<PartnerSlotSnapshot> =
-                decode_jsonb(slots_val, "characters", "partner_slots", character_id_i64)?;
+                decode_jsonb(row.partner_slots, "characters", "partner_slots", character_id_i64)?;
             if let Some(active) = slots.iter_mut().find(|p| p.slot == current_slot) {
                 active.name = new_name.clone();
             }
             let slots_json = serde_json::to_value(&slots)?;
 
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters SET partner_name = $1, partner_slots = $2 WHERE id = $3",
+                &new_name,
+                &slots_json,
+                character_id_i64,
             )
-            .bind(&new_name)
-            .bind(&slots_json)
-            .bind(character_id_i64)
             .execute(&mut *tx)
             .await?;
 
@@ -1707,11 +1910,13 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let skills_json = serde_json::to_value(skills)?;
         self.block_on(async move {
-            sqlx::query("UPDATE characters SET partner_memory_skills = $1 WHERE id = $2")
-                .bind(&skills_json)
-                .bind(character_id_i64)
-                .execute(&pool)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET partner_memory_skills = $1 WHERE id = $2",
+                &skills_json,
+                character_id_i64,
+            )
+            .execute(&pool)
+            .await?;
             Ok(())
         })
     }
@@ -1733,36 +1938,36 @@ impl CharacterRepository for PgRepository {
 
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let row: Option<(i16, serde_json::Value)> = sqlx::query_as(
+            let row = sqlx::query!(
                 "SELECT partner_current_slot, partner_slots FROM characters WHERE id = $1 FOR UPDATE",
+                character_id_i64,
             )
-            .bind(character_id_i64)
             .fetch_optional(&mut *tx)
             .await?;
 
-            let Some((slot_i16, slots_val)) = row else {
+            let Some(row) = row else {
                 return Ok(());
             };
-            let current_slot = i16_to_u8(slot_i16, "characters.partner_current_slot")?;
+            let current_slot = i16_to_u8(row.partner_current_slot, "characters.partner_current_slot")?;
             let mut slots: Vec<PartnerSlotSnapshot> =
-                decode_jsonb(slots_val, "characters", "partner_slots", character_id_i64)?;
+                decode_jsonb(row.partner_slots, "characters", "partner_slots", character_id_i64)?;
             if let Some(active) = slots.iter_mut().find(|p| p.slot == current_slot) {
                 active.level = p_lvl;
             }
             let slots_json = serde_json::to_value(&slots)?;
 
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE characters \
                  SET level = $1, current_experience = $2, \
                      partner_level = $3, partner_exp = $4, partner_slots = $5 \
                  WHERE id = $6",
+                i16::from(t_lvl),
+                t_exp,
+                i16::from(p_lvl),
+                p_exp,
+                &slots_json,
+                character_id_i64,
             )
-            .bind(i16::from(t_lvl))
-            .bind(t_exp)
-            .bind(i16::from(p_lvl))
-            .bind(p_exp)
-            .bind(&slots_json)
-            .bind(character_id_i64)
             .execute(&mut *tx)
             .await?;
 
@@ -1775,13 +1980,14 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         self.block_on(async move {
-            let row: Option<(serde_json::Value,)> =
-                sqlx::query_as("SELECT union_hack_slots FROM characters WHERE id = $1")
-                    .bind(character_id_i64)
-                    .fetch_optional(&pool)
-                    .await?;
+            let row = sqlx::query_scalar!(
+                "SELECT union_hack_slots FROM characters WHERE id = $1",
+                character_id_i64,
+            )
+            .fetch_optional(&pool)
+            .await?;
             match row {
-                Some((value,)) => {
+                Some(value) => {
                     decode_jsonb(value, "characters", "union_hack_slots", character_id_i64)
                 }
                 None => Ok(Vec::new()),
@@ -1801,14 +2007,14 @@ impl CharacterRepository for PgRepository {
         let idx = usize::from(slot);
         self.block_on(async move {
             let mut tx = pool.begin().await?;
-            let row: Option<(serde_json::Value,)> = sqlx::query_as(
+            let row = sqlx::query_scalar!(
                 "SELECT union_hack_slots FROM characters WHERE id = $1 FOR UPDATE",
+                character_id_i64,
             )
-            .bind(character_id_i64)
             .fetch_optional(&mut *tx)
             .await?;
 
-            let Some((value,)) = row else {
+            let Some(value) = row else {
                 return Ok(false);
             };
             let mut slots: Vec<UnionHackSlotRow> =
@@ -1826,11 +2032,13 @@ impl CharacterRepository for PgRepository {
             slots[idx].grade = grade;
 
             let updated = serde_json::to_value(&slots)?;
-            sqlx::query("UPDATE characters SET union_hack_slots = $1 WHERE id = $2")
-                .bind(&updated)
-                .bind(character_id_i64)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query!(
+                "UPDATE characters SET union_hack_slots = $1 WHERE id = $2",
+                &updated,
+                character_id_i64,
+            )
+            .execute(&mut *tx)
+            .await?;
 
             tx.commit().await?;
             Ok(true)
@@ -1846,16 +2054,30 @@ impl CharacterRepository for PgRepository {
         let pattern = escape_ilike_pattern(name_fragment);
         let limit_i64 = i64::from(limit.max(1));
         self.block_on(async move {
-            let rows: Vec<CharacterDb> = sqlx::query_as(concat!(
-                "SELECT ",
-                character_cols!(),
-                " FROM characters \
+            let rows = sqlx::query_as!(
+                CharacterDb,
+                "SELECT id, account_id, slot, name, model, level, current_experience, \
+                 general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+                 partner_current_x, partner_current_y, partner_current_z, \
+                 hp, ds, current_hp, current_ds, state, channel, current_condition, \
+                 xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+                 digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+                 partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+                 partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+                 partner_exp, partner_transcendence_exp, partner_memory_skills, \
+                 inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+                 guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+                 friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+                 available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+                 npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 FROM characters \
                  WHERE name ILIKE $1 ESCAPE '\\' \
                  ORDER BY LOWER(name), id \
-                 LIMIT $2"
-            ))
-            .bind(&pattern)
-            .bind(limit_i64)
+                 LIMIT $2",
+                &pattern,
+                limit_i64,
+            )
             .fetch_all(&pool)
             .await
             .map_err(|e| anyhow::anyhow!("search_characters_by_name: {e}"))?;
