@@ -50,16 +50,17 @@ impl AccountSession {
     }
 }
 
+#[async_trait::async_trait]
 pub trait AccountRepository: Send + Sync {
-    fn account_by_username(&self, username: &str) -> anyhow::Result<Option<Account>>;
-    fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>>;
-    fn update_secondary_password(
+    async fn account_by_username(&self, username: &str) -> anyhow::Result<Option<Account>>;
+    async fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>>;
+    async fn update_secondary_password(
         &self,
         account_id: AccountId,
         password: String,
     ) -> anyhow::Result<()>;
-    fn list_servers(&self) -> anyhow::Result<Vec<ServerDescriptor>>;
-    fn resource_hash_hex(&self) -> anyhow::Result<Option<String>>;
+    async fn list_servers(&self) -> anyhow::Result<Vec<ServerDescriptor>>;
+    async fn resource_hash_hex(&self) -> anyhow::Result<Option<String>>;
 }
 
 #[derive(Clone)]
@@ -94,7 +95,7 @@ impl AccountApplication {
         self
     }
 
-    pub fn handle_request(
+    pub async fn handle_request(
         &self,
         session: &mut AccountSession,
         request: AccountRequest,
@@ -112,6 +113,7 @@ impl AccountApplication {
                 let account = self
                     .repository
                     .account_by_username(&login.username)
+                    .await
                     .map_err(|error| AccountFlowError::Storage(error.to_string()))?
                     .ok_or(AccountFlowError::Login(LoginResponse::UserNotFound))?;
 
@@ -143,7 +145,7 @@ impl AccountApplication {
 
                 let mut responses = vec![LoginRequestAnswerPacket::Success(screen).encode()];
                 if self.config.use_resource_hash
-                    && let Some(packet) = self.resources_hash_packet()?
+                    && let Some(packet) = self.resources_hash_packet().await?
                 {
                     responses.push(packet);
                 }
@@ -151,7 +153,7 @@ impl AccountApplication {
             }
             AccountRequest::SecondaryPasswordRegister { password } => {
                 let account_id = self.require_authenticated(session)?;
-                self.update_secondary_password(account_id, password)?;
+                self.update_secondary_password(account_id, password).await?;
                 Ok(vec![
                     SecondaryPasswordNoticePacket { result: 0 }.encode(),
                     LoginRequestAnswerPacket::Success(SecondaryPasswordScreen::RequestInput)
@@ -163,7 +165,7 @@ impl AccountApplication {
                 password,
             } => {
                 let account_id = self.require_authenticated(session)?;
-                let account = self.account_by_id(account_id)?;
+                let account = self.account_by_id(account_id).await?;
 
                 let result = if check_mode == SecondaryPasswordCheck::DontCheck
                     || account.secondary_password == password
@@ -181,11 +183,11 @@ impl AccountApplication {
                 new_password,
             } => {
                 let account_id = self.require_authenticated(session)?;
-                let account = self.account_by_id(account_id)?;
+                let account = self.account_by_id(account_id).await?;
 
                 let result =
                     if account.secondary_password.as_deref() == Some(current_password.as_str()) {
-                        self.update_secondary_password(account_id, new_password)?;
+                        self.update_secondary_password(account_id, new_password).await?;
                         SecondaryPasswordChange::Changed
                     } else {
                         SecondaryPasswordChange::IncorrectCurrentPassword
@@ -202,6 +204,7 @@ impl AccountApplication {
                         servers: self
                             .repository
                             .list_servers()
+                            .await
                             .map_err(|error| AccountFlowError::Storage(error.to_string()))?,
                     }
                     .encode(),
@@ -212,6 +215,7 @@ impl AccountApplication {
                 let server = self
                     .repository
                     .list_servers()
+                    .await
                     .map_err(|error| AccountFlowError::Storage(error.to_string()))?
                     .into_iter()
                     .find(|s| s.id == server_id as u32 || (server_id == 0 && s.id == 1))
@@ -221,7 +225,7 @@ impl AccountApplication {
 
                 let mut responses = Vec::new();
                 if self.config.use_resource_hash
-                    && let Some(packet) = self.resources_hash_packet()?
+                    && let Some(packet) = self.resources_hash_packet().await?
                 {
                     responses.push(packet);
                 }
@@ -281,27 +285,30 @@ impl AccountApplication {
         Ok(account_id)
     }
 
-    fn account_by_id(&self, account_id: AccountId) -> Result<Account, AccountFlowError> {
+    async fn account_by_id(&self, account_id: AccountId) -> Result<Account, AccountFlowError> {
         self.repository
             .account_by_id(account_id)
+            .await
             .map_err(|error| AccountFlowError::Storage(error.to_string()))?
             .ok_or(AccountFlowError::Unauthenticated)
     }
 
-    fn update_secondary_password(
+    async fn update_secondary_password(
         &self,
         account_id: AccountId,
         password: String,
     ) -> Result<(), AccountFlowError> {
         self.repository
             .update_secondary_password(account_id, password)
+            .await
             .map_err(|error| AccountFlowError::Storage(error.to_string()))
     }
 
-    fn resources_hash_packet(&self) -> Result<Option<Vec<u8>>, AccountFlowError> {
+    async fn resources_hash_packet(&self) -> Result<Option<Vec<u8>>, AccountFlowError> {
         let hash_hex = self
             .repository
             .resource_hash_hex()
+            .await
             .map_err(|error| AccountFlowError::Storage(error.to_string()))?;
         Ok(hash_hex.map(|hash_hex| ResourcesHashPacket { hash_hex }.encode()))
     }
@@ -470,8 +477,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl AccountRepository for InMemoryAccountRepository {
-        fn account_by_username(&self, username: &str) -> anyhow::Result<Option<Account>> {
+        async fn account_by_username(&self, username: &str) -> anyhow::Result<Option<Account>> {
             Ok(self
                 .accounts
                 .read()
@@ -480,7 +488,7 @@ mod tests {
                 .cloned())
         }
 
-        fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
+        async fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
             Ok(self
                 .accounts
                 .read()
@@ -490,7 +498,7 @@ mod tests {
                 .cloned())
         }
 
-        fn update_secondary_password(
+        async fn update_secondary_password(
             &self,
             account_id: AccountId,
             password: String,
@@ -507,17 +515,17 @@ mod tests {
             Ok(())
         }
 
-        fn list_servers(&self) -> anyhow::Result<Vec<ServerDescriptor>> {
+        async fn list_servers(&self) -> anyhow::Result<Vec<ServerDescriptor>> {
             Ok(self.servers.clone())
         }
 
-        fn resource_hash_hex(&self) -> anyhow::Result<Option<String>> {
+        async fn resource_hash_hex(&self) -> anyhow::Result<Option<String>> {
             Ok(self.resource_hash_hex.clone())
         }
     }
 
-    #[test]
-    fn successful_login_updates_session_and_returns_hide_secondary_password() {
+    #[tokio::test]
+    async fn successful_login_updates_session_and_returns_hide_secondary_password() {
         let app = AccountApplication::new(
             AccountServiceConfig {
                 character_server: CharacterServerTarget {
@@ -541,6 +549,7 @@ mod tests {
                     gpu: "gpu".to_string(),
                 }),
             )
+            .await
             .expect("login should succeed");
 
         assert_eq!(session.account_id, Some(1));
@@ -552,8 +561,8 @@ mod tests {
         assert_eq!(hash.packet_type, 10003);
     }
 
-    #[test]
-    fn unauthenticated_server_list_is_rejected() {
+    #[tokio::test]
+    async fn unauthenticated_server_list_is_rejected() {
         let app = AccountApplication::new(
             AccountServiceConfig {
                 character_server: CharacterServerTarget {
@@ -569,13 +578,14 @@ mod tests {
 
         let error = app
             .handle_request(&mut session, AccountRequest::LoadServerList)
+            .await
             .expect_err("server list should require auth");
 
         assert!(matches!(error, AccountFlowError::Unauthenticated));
     }
 
-    #[test]
-    fn connect_character_server_uses_selected_target() {
+    #[tokio::test]
+    async fn connect_character_server_uses_selected_target() {
         let portal_state_dir = unique_test_dir("account-connect-character");
         let app = AccountApplication::new(
             AccountServiceConfig {
@@ -597,6 +607,7 @@ mod tests {
                 &mut session,
                 AccountRequest::ConnectCharacterServer { server_id: 1 },
             )
+            .await
             .expect("redirect should succeed");
 
         let raw = PacketReader::from_frame(&responses[0]).expect("frame should decode");
@@ -617,8 +628,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn login_with_existing_secondary_password_requests_input() {
+    #[tokio::test]
+    async fn login_with_existing_secondary_password_requests_input() {
         let app = AccountApplication::new(
             AccountServiceConfig {
                 character_server: CharacterServerTarget {
@@ -642,14 +653,15 @@ mod tests {
                     gpu: "gpu".to_string(),
                 }),
             )
+            .await
             .expect("login should succeed");
 
         let raw = PacketReader::from_frame(&responses[0]).expect("packet should decode");
         assert_eq!(raw.payload, vec![0, 0, 0, 0, 2]);
     }
 
-    #[test]
-    fn secondary_password_check_unlocks_server_list() {
+    #[tokio::test]
+    async fn secondary_password_check_unlocks_server_list() {
         let app = AccountApplication::new(
             AccountServiceConfig {
                 character_server: CharacterServerTarget {
@@ -672,6 +684,7 @@ mod tests {
                     password: Some(TEST_SECONDARY_PASSWORD.to_string()),
                 },
             )
+            .await
             .expect("secondary password should succeed");
 
         let raw = PacketReader::from_frame(&responses[0]).expect("packet should decode");
@@ -679,8 +692,8 @@ mod tests {
         assert!(session.secondary_verified);
     }
 
-    #[test]
-    fn suspended_accounts_return_banned_packet() {
+    #[tokio::test]
+    async fn suspended_accounts_return_banned_packet() {
         let app = AccountApplication::new(
             AccountServiceConfig {
                 character_server: CharacterServerTarget {
@@ -703,6 +716,7 @@ mod tests {
                     gpu: "gpu".to_string(),
                 }),
             )
+            .await
             .expect_err("banned login should fail");
 
         let packet = AccountApplication::failure_packet(&error).expect("ban should map to packet");

@@ -502,8 +502,9 @@ impl JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl AccountRepository for JsonRepository {
-    fn account_by_username(&self, username: &str) -> anyhow::Result<Option<Account>> {
+    async fn account_by_username(&self, username: &str) -> anyhow::Result<Option<Account>> {
         let state = self.state.read().expect("repository poisoned");
         if let Some(exact) = state.accounts.get(username) {
             return Ok(Some(exact.clone()));
@@ -515,7 +516,7 @@ impl AccountRepository for JsonRepository {
             .cloned())
     }
 
-    fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
+    async fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state
             .accounts
@@ -524,7 +525,7 @@ impl AccountRepository for JsonRepository {
             .cloned())
     }
 
-    fn update_secondary_password(
+    async fn update_secondary_password(
         &self,
         account_id: AccountId,
         password: String,
@@ -540,12 +541,12 @@ impl AccountRepository for JsonRepository {
         self.persist(&state)
     }
 
-    fn list_servers(&self) -> anyhow::Result<Vec<ServerDescriptor>> {
+    async fn list_servers(&self) -> anyhow::Result<Vec<ServerDescriptor>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state.servers.clone())
     }
 
-    fn resource_hash_hex(&self) -> anyhow::Result<Option<String>> {
+    async fn resource_hash_hex(&self) -> anyhow::Result<Option<String>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state.resource_hash_hex.clone())
     }
@@ -1334,7 +1335,12 @@ impl CharacterRepository for JsonRepository {
 
 impl CharacterAccountRepository for JsonRepository {
     fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
-        AccountRepository::account_by_id(self, account_id)
+        let state = self.state.read().expect("repository poisoned");
+        Ok(state
+            .accounts
+            .values()
+            .find(|account| account.id == account_id)
+            .cloned())
     }
 }
 
