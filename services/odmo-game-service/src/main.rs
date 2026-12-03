@@ -11,9 +11,7 @@ use tokio::{
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use odmo_application::game::{
-    GameApplication, GameFlowError, GameServiceConfig, GameSessionFactory,
-};
+use odmo_application::game::{GameApplication, GameFlowError, GameSessionFactory};
 use odmo_persistence::{RetentionConfig, ServiceRole};
 use odmo_protocol::{GameRequest, PacketReader};
 
@@ -119,16 +117,9 @@ async fn main() -> anyhow::Result<()> {
     let broadcast = Arc::new(SessionBroadcast::new());
 
     let backend = Arc::new(odmo_persistence::initialize_backend_for(ServiceRole::Game).await?);
-    let repository = backend.game_repository();
-    let portal_bridge = backend.portal_bridge(portal_state_dir.clone())?;
-
-    let app = GameApplication::try_new(
-        GameServiceConfig { portal_state_dir },
-        repository,
-        portal_bridge,
-    )?
-    .with_broadcast(broadcast.clone())
-    .with_game_server(game_server_address, game_server_port);
+    let app = GameApplication::try_from_persistence(backend.game_persistence(portal_state_dir)?)?
+        .with_broadcast(broadcast.clone())
+        .with_game_server(game_server_address, game_server_port);
 
     let maintenance_task = backend.pg_repository().map(|pg| {
         let interval_secs = std::env::var("ODMO_PG_RETENTION_INTERVAL_SECS")

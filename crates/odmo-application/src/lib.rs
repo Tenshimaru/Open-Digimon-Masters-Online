@@ -2,6 +2,7 @@ pub mod account;
 pub mod character;
 pub mod game;
 mod jump_booster;
+pub mod map_departure;
 pub mod portal;
 
 pub fn bootstrap_message() -> &'static str {

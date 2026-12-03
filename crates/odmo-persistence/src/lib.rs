@@ -5,8 +5,12 @@ pub use pg::{PgPortalStore, RetentionConfig, RetentionSweepReport, ServiceRole};
 use std::{
     collections::HashMap,
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -362,6 +366,20 @@ impl PersistenceBackend {
         }
     }
 
+    pub fn game_persistence(
+        &self,
+        fallback_dir: PathBuf,
+    ) -> anyhow::Result<odmo_application::map_departure::GamePersistence> {
+        use odmo_application::map_departure::GamePersistence;
+        match self {
+            PersistenceBackend::Pg(pg) => Ok(GamePersistence::unified(pg.clone())),
+            PersistenceBackend::Json(json) => Ok(GamePersistence::sequential(
+                json.clone(),
+                PortalBridge::from_json(fallback_dir)?,
+            )),
+        }
+    }
+
     /// Build a cross-service `PortalBridge`: PostgreSQL-backed in production mode,
     /// JSON file-backed in `ODMO_DEV_MODE`.
     pub fn portal_bridge(&self, fallback_dir: PathBuf) -> anyhow::Result<PortalBridge> {
@@ -428,6 +446,41 @@ impl JsonRepository {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn persist_atomically(&self, snapshot: &WorldSnapshot) -> anyhow::Result<()> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let payload = serde_json::to_vec_pretty(snapshot)?;
+        let staged_path = self.path.with_extension(format!(
+            "transition-{}-{}.tmp",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged_path)
+            .with_context(|| format!("failed to stage repository {}", staged_path.display()))?;
+        let result: anyhow::Result<()> = (|| {
+            file.write_all(&payload)
+                .context("failed to write staged repository")?;
+            file.sync_all()
+                .context("failed to synchronize staged repository")?;
+            drop(file);
+            fs::rename(&staged_path, &self.path)
+                .with_context(|| format!("failed to replace repository {}", self.path.display()))?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if let Err(cleanup_error) = fs::remove_file(&staged_path) {
+                return Err(error.context(format!(
+                    "staging cleanup also failed for {}: {cleanup_error}",
+                    staged_path.display()
+                )));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Apply a mutation to the character with the given id and persist the world.
@@ -753,6 +806,33 @@ impl CharacterRepository for JsonRepository {
             }
         }
         Ok(())
+    }
+
+    fn transition_character_map(
+        &self,
+        character_id: u64,
+        map_id: i16,
+        x: i32,
+        y: i32,
+    ) -> anyhow::Result<CharacterSummary> {
+        let mut state = self.state.write().expect("repository poisoned");
+        let mut staged = state.clone();
+        let character = staged
+            .characters_by_account
+            .values_mut()
+            .flatten()
+            .find(|character| character.id == character_id)
+            .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+        character.map_id = map_id;
+        character.x = x;
+        character.y = y;
+        character.partner_x = x;
+        character.partner_y = y;
+        character.partner_z = 0.0;
+        let committed = character.clone();
+        self.persist_atomically(&staged)?;
+        *state = staged;
+        Ok(committed)
     }
 
     fn update_inventory(

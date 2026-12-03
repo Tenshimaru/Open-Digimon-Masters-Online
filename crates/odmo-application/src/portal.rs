@@ -277,6 +277,10 @@ impl std::fmt::Debug for PortalBridge {
 }
 
 impl PortalBridge {
+    pub fn from_shared_store(store: Arc<dyn PortalStore>) -> Self {
+        Self { inner: store }
+    }
+
     pub fn from_store(store: impl PortalStore) -> Self {
         Self {
             inner: Arc::new(store),
