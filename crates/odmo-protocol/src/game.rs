@@ -433,6 +433,26 @@ pub enum GameRequest {
     PartyRecruitGetTamerDetailInfo {
         tamer_name: String,
     },
+    ItemUpgrade {
+        target_slot: u16,
+        item_id: u32,
+        aux_a: u16,
+        aux_b: u16,
+        option_or_guard: u32,
+    },
+    ItemUpgradeDataTransfer {
+        src_slot: u16,
+        dst_slot: u16,
+        npc_or_mode: u32,
+    },
+    UnionHackReward {
+        reward_id: u32,
+    },
+    UnionHackOpen {
+        first: u32,
+        second: u32,
+        third: u32,
+    },
     /// `Seal::Open` C→S — opcode 3971. `[u2 seal_idx]`.
     SealOpen {
         seal_idx: i16,
@@ -5594,6 +5614,20 @@ pub struct GuildNoPayload2104Packet;
 impl GuildNoPayload2104Packet {
     pub fn encode(&self) -> Vec<u8> {
         PacketWriter::new(game::NO_PAYLOAD_2104).finalize()
+    }
+}
+
+/// `Item::GotchaNotice` — opcode 3959: {u4 value}.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemGotchaNoticePacket {
+    pub value: u32,
+}
+
+impl ItemGotchaNoticePacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = PacketWriter::new(game::ITEM_GOTCHA);
+        writer.write_u32(self.value);
+        writer.finalize()
     }
 }
 
@@ -14619,6 +14653,26 @@ impl TryFrom<RawPacket> for GameRequest {
             }),
             game::PARTY_RECRUIT_GET_TAMER_DETAIL_INFO => Ok(Self::PartyRecruitGetTamerDetailInfo {
                 tamer_name: reader.read_modern_utf8_string()?,
+            }),
+            game::RES_ITEM_UPGRADE => Ok(Self::ItemUpgrade {
+                target_slot: reader.read_u16()?,
+                item_id: reader.read_u32()?,
+                aux_a: reader.read_u16()?,
+                aux_b: reader.read_u16()?,
+                option_or_guard: reader.read_u32()?,
+            }),
+            game::RES_ITEM_UPGRADE_DATA_TRANSFER => Ok(Self::ItemUpgradeDataTransfer {
+                src_slot: reader.read_u16()?,
+                dst_slot: reader.read_u16()?,
+                npc_or_mode: reader.read_u32()?,
+            }),
+            game::NOTICE_3172 => Ok(Self::UnionHackReward {
+                reward_id: reader.read_u32()?,
+            }),
+            game::RES_UNION_HACK_OPEN => Ok(Self::UnionHackOpen {
+                first: reader.read_u32()?,
+                second: reader.read_u32()?,
+                third: reader.read_u32()?,
             }),
             game::SEAL_OPEN => {
                 let seal_idx = reader.read_i16()?;
