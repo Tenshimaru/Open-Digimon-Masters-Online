@@ -1,5 +1,6 @@
 pub mod account;
 pub mod character;
+pub mod cycle15_notices;
 pub mod game;
 pub use game::Feature14Repository;
 mod jump_booster;
