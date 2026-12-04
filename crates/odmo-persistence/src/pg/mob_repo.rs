@@ -51,28 +51,28 @@ fn row_to_mob(r: MobRow) -> anyhow::Result<MobSummary> {
     })
 }
 
+#[async_trait::async_trait]
 impl MapMobRepository for PgRepository {
-    fn mobs_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<MobSummary>> {
+    async fn mobs_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<MobSummary>> {
         let pool = self.pool().clone();
         let ch = i16::from(channel);
-        self.block_on(async move {
-            let rows = sqlx::query_as!(
-                MobRow,
-                "SELECT id, map_id, channel, handler, type_id, model, name, level, \
-                 x, y, previous_x, previous_y, current_hp, max_hp, respawn, active_debuffs \
-                 FROM map_mobs WHERE map_id = $1 AND channel = $2 ORDER BY handler",
-                map_id,
-                ch
-            )
-            .fetch_all(&pool)
-            .await
-            .context("failed to query mobs by map")?;
+        let rows = sqlx::query_as!(
+            MobRow,
+            "SELECT id, map_id, channel, handler, type_id, model, name, level, \
+             x, y, previous_x, previous_y, current_hp, max_hp, respawn, active_debuffs \
+             FROM map_mobs WHERE map_id = $1 AND channel = $2 ORDER BY handler",
+            map_id,
+            ch
+        )
+        .fetch_all(&pool)
+        .await
+        .context("failed to query mobs by map")?;
 
-            rows.into_iter().map(row_to_mob).collect()
-        })
+        rows.into_iter().map(row_to_mob).collect()
+    
     }
 
-    fn update_mob_hp(
+    async fn update_mob_hp(
         &self,
         map_id: i16,
         channel: u8,
@@ -83,20 +83,19 @@ impl MapMobRepository for PgRepository {
         let ch = i16::from(channel);
         let handler_i32 = u32_to_i32(handler, "map_mobs.handler")?;
         let hp = current_hp.max(0);
-        self.block_on(async move {
-            sqlx::query!(
-                "UPDATE map_mobs SET current_hp = $1, alive = ($1 > 0) \
-                 WHERE map_id = $2 AND channel = $3 AND handler = $4",
-                hp,
-                map_id,
-                ch,
-                handler_i32
-            )
-            .execute(&pool)
-            .await
-            .context("failed to update mob hp")?;
+        sqlx::query!(
+            "UPDATE map_mobs SET current_hp = $1, alive = ($1 > 0) \
+             WHERE map_id = $2 AND channel = $3 AND handler = $4",
+            hp,
+            map_id,
+            ch,
+            handler_i32
+        )
+        .execute(&pool)
+        .await
+        .context("failed to update mob hp")?;
 
-            Ok(())
-        })
+        Ok(())
+    
     }
 }

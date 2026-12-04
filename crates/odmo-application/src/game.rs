@@ -417,12 +417,13 @@ impl GameSession {
     }
 }
 
+#[async_trait::async_trait]
 pub trait MapMobRepository: Send + Sync {
-    fn mobs_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<odmo_types::MobSummary>>;
+    async fn mobs_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<odmo_types::MobSummary>>;
 
     /// Persist the mob's current HP after a damage event. Default implementation is a
     /// no-op so backends that store transient mob state in memory don't need to override.
-    fn update_mob_hp(
+    async fn update_mob_hp(
         &self,
         _map_id: i16,
         _channel: u8,
@@ -433,13 +434,14 @@ pub trait MapMobRepository: Send + Sync {
     }
 }
 
+#[async_trait::async_trait]
 pub trait MapDropRepository: Send + Sync {
-    fn drops_by_map(
+    async fn drops_by_map(
         &self,
         map_id: i16,
         channel: u8,
     ) -> anyhow::Result<Vec<odmo_types::DropSummary>>;
-    fn collect_drop(
+    async fn collect_drop(
         &self,
         character_id: u64,
         map_id: i16,
@@ -448,7 +450,7 @@ pub trait MapDropRepository: Send + Sync {
     ) -> anyhow::Result<DropCollectionResult>;
 
     /// Persist a newly spawned ground drop and return it with assigned id and handler.
-    fn spawn_drop(&self, drop: odmo_types::DropSummary) -> anyhow::Result<odmo_types::DropSummary> {
+    async fn spawn_drop(&self, drop: odmo_types::DropSummary) -> anyhow::Result<odmo_types::DropSummary> {
         Ok(drop)
     }
 }
@@ -481,8 +483,9 @@ pub struct PortalDefinition {
     pub destination_y: i32,
 }
 
+#[async_trait::async_trait]
 pub trait PortalRepository: Send + Sync {
-    fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>>;
+    async fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>>;
 }
 
 fn default_npc_shop_type() -> u8 {
@@ -511,86 +514,98 @@ pub struct NpcShopDefinition {
     pub items: Vec<NpcShopItem>,
 }
 
+#[async_trait::async_trait]
 pub trait NpcShopRepository: Send + Sync {
-    fn shop_by_npc(&self, npc_id: i32, map_id: i16) -> anyhow::Result<Option<NpcShopDefinition>>;
+    async fn shop_by_npc(&self, npc_id: i32, map_id: i16) -> anyhow::Result<Option<NpcShopDefinition>>;
 }
 
+#[async_trait::async_trait]
 pub trait DigiSummonRepository: Send + Sync {
-    fn digi_summon_products(&self) -> anyhow::Result<Vec<odmo_types::DigiSummonProduct>>;
+    async fn digi_summon_products(&self) -> anyhow::Result<Vec<odmo_types::DigiSummonProduct>>;
 }
 
+#[async_trait::async_trait]
 pub trait ExtraEvolutionRepository: Send + Sync {
-    fn extra_evolution_npcs(&self) -> anyhow::Result<Vec<odmo_types::ExtraEvolutionNpc>>;
+    async fn extra_evolution_npcs(&self) -> anyhow::Result<Vec<odmo_types::ExtraEvolutionNpc>>;
 }
 
+#[async_trait::async_trait]
 pub trait ItemAssetRepository: Send + Sync {
-    fn item_assets(&self) -> anyhow::Result<Vec<odmo_types::ItemAsset>>;
+    async fn item_assets(&self) -> anyhow::Result<Vec<odmo_types::ItemAsset>>;
 }
 
+#[async_trait::async_trait]
 pub trait EvolutionAssetRepository: Send + Sync {
-    fn evolution_assets(&self) -> anyhow::Result<Vec<odmo_types::EvolutionAsset>>;
+    async fn evolution_assets(&self) -> anyhow::Result<Vec<odmo_types::EvolutionAsset>>;
 }
 
+#[async_trait::async_trait]
 pub trait DigimonAssetRepository: Send + Sync {
-    fn digimon_assets(&self) -> anyhow::Result<Vec<odmo_types::DigimonAsset>>;
+    async fn digimon_assets(&self) -> anyhow::Result<Vec<odmo_types::DigimonAsset>>;
 }
 
+#[async_trait::async_trait]
 pub trait DigiCombineRepository: Send + Sync {
-    fn digi_combine_catalog(&self) -> anyhow::Result<DigiCombineCatalog>;
+    async fn digi_combine_catalog(&self) -> anyhow::Result<DigiCombineCatalog>;
 }
 
+#[async_trait::async_trait]
 pub trait UnionCombineRepository: Send + Sync {
-    fn union_combine_catalog(&self) -> anyhow::Result<UnionCombineCatalog>;
+    async fn union_combine_catalog(&self) -> anyhow::Result<UnionCombineCatalog>;
 }
 
+#[async_trait::async_trait]
 pub trait RandomBoxRepository: Send + Sync {
     /// The weighted reward pool a random box rolls a single reward from.
-    fn random_box_rewards(&self) -> anyhow::Result<Vec<RandomBoxReward>>;
+    async fn random_box_rewards(&self) -> anyhow::Result<Vec<RandomBoxReward>>;
 }
 
+#[async_trait::async_trait]
 pub trait MailRepository: Send + Sync {
-    fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>>;
+    async fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>>;
 
-    fn mail_by_id(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>>;
+    async fn mail_by_id(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>>;
 
-    fn create_mail(&self, mail: MailRecord) -> anyhow::Result<MailRecord>;
+    async fn create_mail(&self, mail: MailRecord) -> anyhow::Result<MailRecord>;
 
-    fn mark_mail_read(&self, character_id: u64, mail_id: u64)
+    async fn mark_mail_read(&self, character_id: u64, mail_id: u64)
         -> anyhow::Result<Option<MailRecord>>;
 
     /// Clears attached bits/items and sets `has_withdrawn = true`, returning
     /// the pre-withdrawal mail record when unclaimed attachments existed.
-    fn withdraw_mail_attachments(
+    async fn withdraw_mail_attachments(
         &self,
         character_id: u64,
         mail_id: u64,
     ) -> anyhow::Result<Option<MailRecord>>;
 
     /// Deletes requested mails that have no unclaimed attachments; returns `(removed, failed)`.
-    fn delete_mails(&self, character_id: u64, mail_ids: &[u64])
+    async fn delete_mails(&self, character_id: u64, mail_ids: &[u64])
         -> anyhow::Result<(Vec<u64>, Vec<u64>)>;
 
     /// Removes expired mails (`expires_at_unix > 0 && <= now_unix`) and returns their ids.
-    fn purge_expired_mails(&self, character_id: u64, now_unix: u32) -> anyhow::Result<Vec<u64>>;
+    async fn purge_expired_mails(&self, character_id: u64, now_unix: u32) -> anyhow::Result<Vec<u64>>;
 }
 
+#[async_trait::async_trait]
 pub trait GuildRepository: Send + Sync {
-    fn load_guilds(&self) -> anyhow::Result<Vec<odmo_types::GuildSnapshot>>;
-    fn save_guild(&self, guild: &odmo_types::GuildSnapshot) -> anyhow::Result<()>;
-    fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()>;
+    async fn load_guilds(&self) -> anyhow::Result<Vec<odmo_types::GuildSnapshot>>;
+    async fn save_guild(&self, guild: &odmo_types::GuildSnapshot) -> anyhow::Result<()>;
+    async fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()>;
 }
 
+#[async_trait::async_trait]
 pub trait Feature14Repository: Send + Sync {
-    fn upsert_damage_skin(
+    async fn upsert_damage_skin(
         &self,
         character_id: u64,
         skin_type: i16,
         skin_id: i32,
         equipped_slot: Option<i16>,
     ) -> anyhow::Result<()>;
-    fn claim_recompense(&self, character_id: u64, reward_id: i32) -> anyhow::Result<bool>;
-    fn list_presets(&self, character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>>;
-    fn upsert_circuit_module(
+    async fn claim_recompense(&self, character_id: u64, reward_id: i32) -> anyhow::Result<bool>;
+    async fn list_presets(&self, character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>>;
+    async fn upsert_circuit_module(
         &self,
         character_id: u64,
         module_index: i32,
@@ -598,7 +613,7 @@ pub trait Feature14Repository: Send + Sync {
         item_record: &[u8],
         equipped_slot: Option<i16>,
     ) -> anyhow::Result<()>;
-    fn upsert_explore_slot(
+    async fn upsert_explore_slot(
         &self,
         character_id: u64,
         slot_key: i32,
@@ -608,14 +623,14 @@ pub trait Feature14Repository: Send + Sync {
         started_at_unix: i64,
         duration_secs: i32,
     ) -> anyhow::Result<()>;
-    fn upsert_breakthrough(
+    async fn upsert_breakthrough(
         &self,
         character_id: u64,
         partner_slot: i16,
         level: i32,
         exp: i32,
     ) -> anyhow::Result<()>;
-    fn increment_make_limit(
+    async fn increment_make_limit(
         &self,
         character_id: u64,
         limit_key: i32,
@@ -679,11 +694,11 @@ pub struct GameApplication {
 }
 
 impl GameApplication {
-    pub fn new(config: GameServiceConfig, repository: Arc<dyn GameRepository>) -> Self {
+    pub async fn new(config: GameServiceConfig, repository: Arc<dyn GameRepository>) -> Self {
         let portal_bridge = PortalBridge::from_json(config.portal_state_dir)
             .expect("portal bridge should initialize");
         let mut guild_runtime = GuildRuntimeState::default();
-        match repository.load_guilds() {
+        match repository.load_guilds().await {
             Ok(guilds) => {
                 for guild in guilds {
                     guild_runtime.insert_snapshot(guild);
@@ -699,7 +714,7 @@ impl GameApplication {
         )
     }
 
-    pub fn try_new(
+    pub async fn try_new(
         _config: GameServiceConfig,
         repository: Arc<dyn GameRepository>,
         portal_bridge: PortalBridge,
@@ -708,13 +723,14 @@ impl GameApplication {
             repository,
             portal_bridge,
         ))
+        .await
     }
 
-    pub fn try_from_persistence(
+    pub async fn try_from_persistence(
         persistence: crate::map_departure::GamePersistence,
     ) -> anyhow::Result<Self> {
         let mut guild_runtime = GuildRuntimeState::default();
-        for guild in persistence.repository().load_guilds()? {
+        for guild in persistence.repository().load_guilds().await? {
             guild_runtime.insert_snapshot(guild);
         }
         Ok(Self::from_parts(persistence, guild_runtime))
@@ -962,7 +978,7 @@ impl GameApplication {
                 let now_unix = current_unix_timestamp() as u32;
                 let expired_ids = self
                     .repository
-                    .purge_expired_mails(character_id, now_unix)
+                    .purge_expired_mails(character_id, now_unix).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 for mail_id in expired_ids {
                     responses.push(
@@ -975,7 +991,7 @@ impl GameApplication {
                 }
                 let mails = self
                     .repository
-                    .list_mails_by_character(character_id)
+                    .list_mails_by_character(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 let unread_rows: Vec<MailInfoRow> = mails
                     .iter()
@@ -1172,7 +1188,7 @@ impl GameApplication {
                 ) {
                     Some(
                         self.repository
-                            .item_assets()
+                            .item_assets().await
                             .map_err(|error| GameFlowError::Storage(error.to_string()))?,
                     )
                 } else {
@@ -2174,7 +2190,7 @@ impl GameApplication {
                         character.map_id,
                         character.channel,
                         drop_handler,
-                    )
+                    ).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                 {
                     DropCollectionResult::Missing => {
@@ -2368,7 +2384,7 @@ impl GameApplication {
 
                 let portal = self
                     .repository
-                    .portal_by_id(portal_id)
+                    .portal_by_id(portal_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::Storage(format!(
                         "portal {portal_id} not found"
@@ -4292,7 +4308,7 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         let Some(npc) = self
             .repository
-            .extra_evolution_npcs()
+            .extra_evolution_npcs().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .into_iter()
             .find(|npc| npc.npc_id == npc_id)
@@ -4391,7 +4407,7 @@ impl GameApplication {
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let products = self
             .repository
-            .digi_summon_products()
+            .digi_summon_products().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let result = if products.is_empty() {
             DIGI_SUMMON_NO_PRODUCTS
@@ -4417,7 +4433,7 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         let products = self
             .repository
-            .digi_summon_products()
+            .digi_summon_products().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         if products.is_empty() {
@@ -4863,9 +4879,9 @@ impl GameApplication {
     /// Read the Digi or Union combine catalog from the repository.
     async fn combine_catalog(&self, is_union: bool) -> Result<DigiCombineCatalog, GameFlowError> {
         if is_union {
-            self.repository.union_combine_catalog()
+            self.repository.union_combine_catalog().await
         } else {
-            self.repository.digi_combine_catalog()
+            self.repository.digi_combine_catalog().await
         }
         .map_err(|error| GameFlowError::Storage(error.to_string()))
     }
@@ -4883,7 +4899,7 @@ impl GameApplication {
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let rewards = self
             .repository
-            .random_box_rewards()
+            .random_box_rewards().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let entries = rewards
@@ -4922,7 +4938,7 @@ impl GameApplication {
 
         let rewards = self
             .repository
-            .random_box_rewards()
+            .random_box_rewards().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let empty_result = || -> Vec<u8> {
@@ -5005,7 +5021,7 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
         let Some(npc) = self
             .repository
-            .extra_evolution_npcs()
+            .extra_evolution_npcs().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .into_iter()
             .find(|npc| npc.npc_id == npc_id)
@@ -5326,7 +5342,7 @@ impl GameApplication {
         let mut responses = Vec::new();
         let expired_ids = self
             .repository
-            .purge_expired_mails(character_id, now_unix)
+            .purge_expired_mails(character_id, now_unix).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         for mail_id in expired_ids {
             responses.push(
@@ -5339,7 +5355,7 @@ impl GameApplication {
         }
         let mails = self
             .repository
-            .list_mails_by_character(character_id)
+            .list_mails_by_character(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let rows = mails.iter().map(mail_record_to_info_row).collect();
         responses.push(
@@ -5361,7 +5377,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mail = self
             .repository
-            .mark_mail_read(character_id, mail_id)
+            .mark_mail_read(character_id, mail_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let packet = match mail {
             Some(mail) => {
@@ -5521,7 +5537,7 @@ impl GameApplication {
                 items: attached_items,
                 created_at_unix: now_unix,
                 expires_at_unix: now_unix.saturating_add(30 * 86_400),
-            })
+            }).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let recv_frame = MailRecvPacket {
@@ -5569,7 +5585,7 @@ impl GameApplication {
         let current_bits = character.inventory_bits.max(0) as u64;
         let Some(mail) = self
             .repository
-            .mail_by_id(character_id, mail_id)
+            .mail_by_id(character_id, mail_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         else {
             return Ok(vec![
@@ -5600,7 +5616,7 @@ impl GameApplication {
         let mut next_inventory = character.inventory.clone();
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let mut withdrawn_rows = Vec::with_capacity(mail.items.len());
 
@@ -5634,7 +5650,7 @@ impl GameApplication {
 
         let Some(withdrawn) = self
             .repository
-            .withdraw_mail_attachments(character_id, mail_id)
+            .withdraw_mail_attachments(character_id, mail_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         else {
             return Ok(vec![
@@ -5687,7 +5703,7 @@ impl GameApplication {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let (removed, failed) = self
             .repository
-            .delete_mails(character_id, mail_ids)
+            .delete_mails(character_id, mail_ids).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let to_pairs = |ids: Vec<u64>| {
             ids.into_iter()
@@ -6867,7 +6883,7 @@ impl GameApplication {
 
         if let Ok(map_mobs) = self
             .repository
-            .mobs_by_map(character.map_id, character.channel)
+            .mobs_by_map(character.map_id, character.channel).await
             && let Some(fresh) = map_mobs.into_iter().find(|mob| mob.id == viewed.id)
         {
             return Some(fresh);
@@ -6931,7 +6947,7 @@ impl GameApplication {
         };
 
         self.repository
-            .update_mob_hp(mob.map_id, mob.channel, mob.handler, new_hp)
+            .update_mob_hp(mob.map_id, mob.channel, mob.handler, new_hp).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         if lethal {
@@ -7167,7 +7183,7 @@ impl GameApplication {
             for candidate in kill_drops {
                 let spawned = self
                     .repository
-                    .spawn_drop(candidate)
+                    .spawn_drop(candidate).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 session.viewed_drops.insert(spawned.id, spawned.clone());
                 let drop_packet = LoadDropsPacket {
@@ -7383,7 +7399,7 @@ impl GameApplication {
 
         let shop = self
             .repository
-            .shop_by_npc(npc_id, character.map_id)
+            .shop_by_npc(npc_id, character.map_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::Storage(format!(
                 "NPC shop {npc_id} not found on map {}",
@@ -7419,7 +7435,7 @@ impl GameApplication {
 
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let max_overlap = max_overlap_for_item(&item_assets, npc_item.item_id);
         let Some(placed_slots) = place_item_delta(&mut next_inventory, npc_item.item_id, qty, max_overlap)
@@ -7473,11 +7489,11 @@ impl GameApplication {
 
         let shop = self
             .repository
-            .shop_by_npc(npc_id, character.map_id)
+            .shop_by_npc(npc_id, character.map_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let slot_idx = usize::from(item_slot);
@@ -7536,11 +7552,11 @@ impl GameApplication {
 
         let shop = self
             .repository
-            .shop_by_npc(npc_id, character.map_id)
+            .shop_by_npc(npc_id, character.map_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut next_inventory = character.inventory.clone();
@@ -7636,11 +7652,11 @@ impl GameApplication {
         let item = character.npc_repurchase_log[idx].clone();
         let shop = self
             .repository
-            .shop_by_npc(npc_id, character.map_id)
+            .shop_by_npc(npc_id, character.map_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let unit_price =
             resolve_sell_unit_price(shop.as_ref(), &item_assets, item.item_id, false);
@@ -7736,7 +7752,7 @@ impl GameApplication {
 
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let max_overlap = max_overlap_for_item(&item_assets, recipe.output_item_id);
         let output_total = recipe.output_amount.saturating_mul(qty);
@@ -7806,7 +7822,7 @@ impl GameApplication {
         if !apply_items.is_empty() {
             let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
             let mut next_inventory = character.inventory.clone();
             for &(item_id, amount) in apply_items {
@@ -7849,7 +7865,7 @@ impl GameApplication {
         let reward = quest_reward_spec(quest_id);
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut next_inventory = character.inventory.clone();
@@ -8116,7 +8132,7 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         if skin_id > 0 {
             self.repository
-                .upsert_damage_skin(character_id, 0, skin_id, Some(0))
+                .upsert_damage_skin(character_id, 0, skin_id, Some(0)).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
         Ok(vec![odmo_protocol::ChangeSkinResultPacket { result: 0 }.encode()])
@@ -8401,7 +8417,7 @@ impl GameApplication {
 
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let unit_price = resolve_sell_unit_price(None, &item_assets, existing.item_id, true);
         let Some((refund, _, _)) =
@@ -8801,7 +8817,7 @@ impl GameApplication {
         };
         let evolutions = self
             .repository
-            .evolution_assets()
+            .evolution_assets().await
             .ok()
             .and_then(|assets| assets.into_iter().find(|asset| asset.base_type == digimon_type))
             .map(|asset| {
@@ -9152,15 +9168,15 @@ impl GameApplication {
 
         let assets = self
             .repository
-            .evolution_assets()
+            .evolution_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let digimon_assets = self
             .repository
-            .digimon_assets()
+            .digimon_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let Some(active_slot_index) = character
             .partner_slots
@@ -9386,7 +9402,7 @@ impl GameApplication {
 
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let item_sections = item_section_index(&item_assets);
         let mut consumed_items = Vec::new();
@@ -9468,11 +9484,11 @@ impl GameApplication {
 
         let assets = self
             .repository
-            .evolution_assets()
+            .evolution_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let item_assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let active_slot = &character.partner_slots[active_slot_index];
@@ -11036,7 +11052,7 @@ impl GameApplication {
 
         let assets = self
             .repository
-            .item_assets()
+            .item_assets().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let duration_secs = assets
             .iter()
@@ -11345,7 +11361,7 @@ impl GameApplication {
             })?;
         let current = self
             .repository
-            .mobs_by_map(character.map_id, character.channel)?;
+            .mobs_by_map(character.map_id, character.channel).await?;
         let mut responses = Vec::new();
         let mut next_viewed_mobs = HashMap::new();
 
@@ -11402,7 +11418,7 @@ impl GameApplication {
             })?;
         let current = self
             .repository
-            .drops_by_map(character.map_id, character.channel)?;
+            .drops_by_map(character.map_id, character.channel).await?;
         let mut responses = Vec::new();
         let mut next_viewed_drops = HashMap::new();
 
@@ -11532,7 +11548,7 @@ impl GameApplication {
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
-                .save_guild(guild)
+                .save_guild(guild).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -11594,7 +11610,7 @@ impl GameApplication {
         };
 
         self.repository
-            .delete_guild(guild_id, &member_ids)
+            .delete_guild(guild_id, &member_ids).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let packet = GuildDeletePacket { guild_name }.encode();
@@ -11827,7 +11843,7 @@ impl GameApplication {
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
-                .save_guild(guild)
+                .save_guild(guild).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -11967,7 +11983,7 @@ impl GameApplication {
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
-                .save_guild(guild)
+                .save_guild(guild).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -12048,11 +12064,11 @@ impl GameApplication {
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
-                .save_guild(guild)
+                .save_guild(guild).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         } else {
             self.repository
-                .delete_guild(guild_id, &[character_id])
+                .delete_guild(guild_id, &[character_id]).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -12151,7 +12167,7 @@ impl GameApplication {
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
-                .save_guild(guild)
+                .save_guild(guild).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -12233,7 +12249,7 @@ impl GameApplication {
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
-                .save_guild(guild)
+                .save_guild(guild).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -12336,7 +12352,7 @@ impl GameApplication {
 
         if let Some(ref guild) = guild_snapshot {
             self.repository
-                .save_guild(guild)
+                .save_guild(guild).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         }
 
@@ -15078,8 +15094,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl PortalRepository for InMemoryCharacterRepository {
-        fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
+        async fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
             Ok(match portal_id {
                 3004 => Some(PortalDefinition {
                     id: 3004,
@@ -15156,8 +15173,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl NpcShopRepository for InMemoryCharacterRepository {
-        fn shop_by_npc(
+        async fn shop_by_npc(
             &self,
             npc_id: i32,
             map_id: i16,
@@ -15170,56 +15188,65 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl DigiSummonRepository for InMemoryCharacterRepository {
-        fn digi_summon_products(&self) -> anyhow::Result<Vec<odmo_types::DigiSummonProduct>> {
+        async fn digi_summon_products(&self) -> anyhow::Result<Vec<odmo_types::DigiSummonProduct>> {
             Ok(self.digi_summon_products.clone())
         }
     }
 
+    #[async_trait::async_trait]
     impl ExtraEvolutionRepository for InMemoryCharacterRepository {
-        fn extra_evolution_npcs(&self) -> anyhow::Result<Vec<ExtraEvolutionNpc>> {
+        async fn extra_evolution_npcs(&self) -> anyhow::Result<Vec<ExtraEvolutionNpc>> {
             Ok(self.extra_evolution_npcs.clone())
         }
     }
 
+    #[async_trait::async_trait]
     impl EvolutionAssetRepository for InMemoryCharacterRepository {
-        fn evolution_assets(&self) -> anyhow::Result<Vec<EvolutionAsset>> {
+        async fn evolution_assets(&self) -> anyhow::Result<Vec<EvolutionAsset>> {
             Ok(self.evolution_assets.clone())
         }
     }
 
+    #[async_trait::async_trait]
     impl ItemAssetRepository for InMemoryCharacterRepository {
-        fn item_assets(&self) -> anyhow::Result<Vec<ItemAsset>> {
+        async fn item_assets(&self) -> anyhow::Result<Vec<ItemAsset>> {
             Ok(self.item_assets.clone())
         }
     }
 
+    #[async_trait::async_trait]
     impl DigimonAssetRepository for InMemoryCharacterRepository {
-        fn digimon_assets(&self) -> anyhow::Result<Vec<DigimonAsset>> {
+        async fn digimon_assets(&self) -> anyhow::Result<Vec<DigimonAsset>> {
             Ok(self.digimon_assets.clone())
         }
     }
 
+    #[async_trait::async_trait]
     impl DigiCombineRepository for InMemoryCharacterRepository {
-        fn digi_combine_catalog(&self) -> anyhow::Result<odmo_types::DigiCombineCatalog> {
+        async fn digi_combine_catalog(&self) -> anyhow::Result<odmo_types::DigiCombineCatalog> {
             Ok(self.digi_combine_catalog.clone())
         }
     }
 
+    #[async_trait::async_trait]
     impl UnionCombineRepository for InMemoryCharacterRepository {
-        fn union_combine_catalog(&self) -> anyhow::Result<odmo_types::UnionCombineCatalog> {
+        async fn union_combine_catalog(&self) -> anyhow::Result<odmo_types::UnionCombineCatalog> {
             Ok(self.union_combine_catalog.clone())
         }
     }
 
+    #[async_trait::async_trait]
     impl RandomBoxRepository for InMemoryCharacterRepository {
-        fn random_box_rewards(&self) -> anyhow::Result<Vec<odmo_types::RandomBoxReward>> {
+        async fn random_box_rewards(&self) -> anyhow::Result<Vec<odmo_types::RandomBoxReward>> {
             Ok(self.random_box_rewards.clone())
         }
     }
 
+    #[async_trait::async_trait]
     impl MapMobRepository for InMemoryCharacterRepository {
-        fn mobs_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<MobSummary>> {
+        async fn mobs_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<MobSummary>> {
             Ok(self
                 .mobs_by_map
                 .read()
@@ -15229,7 +15256,7 @@ mod tests {
                 .unwrap_or_default())
         }
 
-        fn update_mob_hp(
+        async fn update_mob_hp(
             &self,
             map_id: i16,
             channel: u8,
@@ -15246,8 +15273,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl MapDropRepository for InMemoryCharacterRepository {
-        fn drops_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<DropSummary>> {
+        async fn drops_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<DropSummary>> {
             Ok(self
                 .drops_by_map
                 .read()
@@ -15261,7 +15289,7 @@ mod tests {
                 .collect())
         }
 
-        fn collect_drop(
+        async fn collect_drop(
             &self,
             character_id: u64,
             map_id: i16,
@@ -15326,7 +15354,7 @@ mod tests {
             })
         }
 
-        fn spawn_drop(&self, mut drop: DropSummary) -> anyhow::Result<DropSummary> {
+        async fn spawn_drop(&self, mut drop: DropSummary) -> anyhow::Result<DropSummary> {
             let mut drops = self.drops_by_map.write().expect("repo poisoned");
             let next_id = drops
                 .values()
@@ -15348,8 +15376,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl MailRepository for InMemoryCharacterRepository {
-        fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>> {
+        async fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>> {
             let mut result: Vec<MailRecord> = self
                 .mails
                 .read()
@@ -15362,7 +15391,7 @@ mod tests {
             Ok(result)
         }
 
-        fn mail_by_id(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>> {
+        async fn mail_by_id(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>> {
             Ok(self
                 .mails
                 .read()
@@ -15372,7 +15401,7 @@ mod tests {
                 .cloned())
         }
 
-        fn create_mail(&self, mut mail: MailRecord) -> anyhow::Result<MailRecord> {
+        async fn create_mail(&self, mut mail: MailRecord) -> anyhow::Result<MailRecord> {
             let mut next = self.next_mail_id.write().expect("mail seq poisoned");
             if *next == 0 {
                 *next = 1;
@@ -15383,7 +15412,7 @@ mod tests {
             Ok(mail)
         }
 
-        fn mark_mail_read(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>> {
+        async fn mark_mail_read(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>> {
             let mut guard = self.mails.write().expect("mail repo poisoned");
             if let Some(mail) = guard
                 .iter_mut()
@@ -15395,7 +15424,7 @@ mod tests {
             Ok(None)
         }
 
-        fn withdraw_mail_attachments(
+        async fn withdraw_mail_attachments(
             &self,
             character_id: u64,
             mail_id: u64,
@@ -15417,7 +15446,7 @@ mod tests {
             Ok(Some(pre))
         }
 
-        fn delete_mails(
+        async fn delete_mails(
             &self,
             character_id: u64,
             mail_ids: &[u64],
@@ -15444,7 +15473,7 @@ mod tests {
             Ok((removed, failed))
         }
 
-        fn purge_expired_mails(&self, character_id: u64, now_unix: u32) -> anyhow::Result<Vec<u64>> {
+        async fn purge_expired_mails(&self, character_id: u64, now_unix: u32) -> anyhow::Result<Vec<u64>> {
             let mut guard = self.mails.write().expect("mail repo poisoned");
             let mut expired = Vec::new();
             guard.retain(|m| {
@@ -15460,8 +15489,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl Feature14Repository for InMemoryCharacterRepository {
-        fn upsert_damage_skin(
+        async fn upsert_damage_skin(
             &self,
             _character_id: u64,
             _skin_type: i16,
@@ -15471,15 +15501,15 @@ mod tests {
             Ok(())
         }
 
-        fn claim_recompense(&self, _character_id: u64, _reward_id: i32) -> anyhow::Result<bool> {
+        async fn claim_recompense(&self, _character_id: u64, _reward_id: i32) -> anyhow::Result<bool> {
             Ok(true)
         }
 
-        fn list_presets(&self, _character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
+        async fn list_presets(&self, _character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
             Ok(Vec::new())
         }
 
-        fn upsert_circuit_module(
+        async fn upsert_circuit_module(
             &self,
             _character_id: u64,
             _module_index: i32,
@@ -15490,7 +15520,7 @@ mod tests {
             Ok(())
         }
 
-        fn upsert_explore_slot(
+        async fn upsert_explore_slot(
             &self,
             _character_id: u64,
             _slot_key: i32,
@@ -15503,7 +15533,7 @@ mod tests {
             Ok(())
         }
 
-        fn upsert_breakthrough(
+        async fn upsert_breakthrough(
             &self,
             _character_id: u64,
             _partner_slot: i16,
@@ -15513,7 +15543,7 @@ mod tests {
             Ok(())
         }
 
-        fn increment_make_limit(
+        async fn increment_make_limit(
             &self,
             _character_id: u64,
             _limit_key: i32,
@@ -15523,8 +15553,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl GuildRepository for InMemoryCharacterRepository {
-        fn load_guilds(&self) -> anyhow::Result<Vec<GuildSnapshot>> {
+        async fn load_guilds(&self) -> anyhow::Result<Vec<GuildSnapshot>> {
             let mut guilds: Vec<GuildSnapshot> = self
                 .guilds
                 .read()
@@ -15536,7 +15567,7 @@ mod tests {
             Ok(guilds)
         }
 
-        fn save_guild(&self, guild: &GuildSnapshot) -> anyhow::Result<()> {
+        async fn save_guild(&self, guild: &GuildSnapshot) -> anyhow::Result<()> {
             self.guilds
                 .write()
                 .expect("guild repo poisoned")
@@ -15554,7 +15585,7 @@ mod tests {
             Ok(())
         }
 
-        fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()> {
+        async fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()> {
             self.guilds
                 .write()
                 .expect("guild repo poisoned")
@@ -15661,7 +15692,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("missing-ticket"),
             },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         let error = app
             .handle_request(
@@ -15690,7 +15721,7 @@ mod tests {
         let app = GameApplication::new(
             GameServiceConfig { portal_state_dir },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         let responses = app
             .handle_request(
@@ -15733,7 +15764,7 @@ mod tests {
         let app = GameApplication::new(
             GameServiceConfig { portal_state_dir },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         // Knowing the account id is not enough.
         for access_code in [0, 1, 776] {
@@ -15782,7 +15813,7 @@ mod tests {
         let app = GameApplication::new(
             GameServiceConfig { portal_state_dir },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         let mut first_session = GameSession::new(1);
         let first = app
@@ -15832,7 +15863,7 @@ mod tests {
         let app = GameApplication::new(
             GameServiceConfig { portal_state_dir },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
         let mut existing_session = GameSession::new(2);
         app.handle_request(
             &mut existing_session,
@@ -15929,7 +15960,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("membership-status"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -15980,7 +16011,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("emoticon-oneway"),
             },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -16020,7 +16051,7 @@ mod tests {
                 portal_state_dir: portal_state_dir.clone(),
             },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         let mut friend_session = GameSession::new(2);
         app.handle_request(
@@ -16096,7 +16127,7 @@ mod tests {
                 portal_state_dir: portal_state_dir.clone(),
             },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         let mut occupant_session = GameSession::new(1);
         app.handle_request(
@@ -16171,7 +16202,7 @@ mod tests {
                 portal_state_dir: portal_state_dir.clone(),
             },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -16226,7 +16257,7 @@ mod tests {
         let app = GameApplication::new(
             GameServiceConfig { portal_state_dir },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         app.handle_request(
@@ -16279,7 +16310,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("mob-distance-hide"),
             },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -16334,7 +16365,7 @@ mod tests {
         let app = GameApplication::new(
             GameServiceConfig { portal_state_dir },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         app.handle_request(
@@ -16374,7 +16405,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("drop-distance-hide"),
             },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -16421,7 +16452,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("loot-bits"),
             },
             Arc::new(InMemoryCharacterRepository::demo()),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -16488,7 +16519,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("loot-item"),
             },
             Arc::new(repo),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -16550,7 +16581,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("loot-owner-fail"),
             },
             Arc::new(repo),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -16588,7 +16619,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-accept"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         let mut inviter_session = GameSession::new(1);
@@ -16676,7 +16707,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-reject"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         let mut inviter_session = GameSession::new(1);
@@ -16729,7 +16760,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-leave"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
@@ -16759,7 +16790,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-kick"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
@@ -16794,7 +16825,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("chat-general"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         let mut session = GameSession::new(1);
@@ -16833,7 +16864,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("chat-shout"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         let mut session = GameSession::new(1);
@@ -16875,7 +16906,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("chat-whisper"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         let mut session = GameSession::new(1);
@@ -16907,7 +16938,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("chat-whisper-offline"),
             },
             Arc::new(InMemoryCharacterRepository::demo()),
-        )
+        ).await
         .with_broadcast(Arc::new(RecordingBroadcast::with_online([100])));
 
         for (target_name, expected_result) in [("Matt", 0_u8), ("Nobody", 2)] {
@@ -16956,7 +16987,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-chat"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         let mut leader = GameSession::new(1);
@@ -17018,7 +17049,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("guild-chat"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         let mut master = GameSession::new(1);
@@ -17079,7 +17110,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-master"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
@@ -17112,7 +17143,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-loot"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
@@ -17165,7 +17196,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-info"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
@@ -17205,7 +17236,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-position"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
@@ -17251,7 +17282,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-map-change"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
@@ -17290,7 +17321,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-disconnected"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
@@ -17325,7 +17356,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("party-partner-switch"),
             },
             repo,
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         establish_party(&app, 100, 200, "Matt", "AdminTamer").await;
@@ -17386,7 +17417,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-switch-fail"),
             },
             repo,
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17412,7 +17443,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-success"),
             },
             repo,
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17449,7 +17480,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-consume-resources"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17483,7 +17514,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-wrong-handler"),
             },
             repo,
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17521,7 +17552,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-not-enough-ds"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17568,7 +17599,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-slot-closed"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17606,7 +17637,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-open-quest"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17644,7 +17675,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-open-level"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17688,7 +17719,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-intimacy"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17788,7 +17819,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-jogress-level"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -17901,7 +17932,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-jogress-chipset-missing"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18015,7 +18046,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-evolution-jogress-chipset-consume"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18075,7 +18106,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("move-item-chipset-to-inventory"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18137,7 +18168,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("move-item-inventory-to-digivice"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18191,7 +18222,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("move-item-digivice-overflow-fail"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18255,7 +18286,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("move-item-chipset-invalid-type"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18313,7 +18344,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("move-item-chipset-closed-slot"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18355,7 +18386,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("evolution-unlock-modern"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18409,7 +18440,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("evolution-unlock-open-quest"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18464,7 +18495,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("evolution-unlock-jogress-quest"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18513,7 +18544,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("evolution-unlock-level-ignored"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18554,7 +18585,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("evolution-unlock-capsule"),
             },
             repo,
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18595,7 +18626,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("open-ride-mode"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18632,7 +18663,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("digi-summon-sync"),
             },
             repo,
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18660,7 +18691,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("digi-summon-purchase"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18750,7 +18781,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("digi-summon-full"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -18805,7 +18836,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("digital-fusion-item-to-digimon"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.account_id = Some(1);
@@ -18872,7 +18903,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("digital-fusion-digimon-to-item"),
             },
             repo.clone(),
-        );
+        ).await;
 
         let mut session = GameSession::new(1);
         session.account_id = Some(1);
@@ -18914,7 +18945,7 @@ mod tests {
         );
     }
 
-    fn build_combat_app() -> (
+    async fn build_combat_app() -> (
         GameApplication,
         Arc<InMemoryCharacterRepository>,
         Arc<RecordingBroadcast>,
@@ -18926,7 +18957,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("combat"),
             },
             repo.clone(),
-        )
+        ).await
         .with_broadcast(broadcast.clone() as Arc<dyn crate::BroadcastSink>);
         (app, repo, broadcast)
     }
@@ -18952,7 +18983,7 @@ mod tests {
 
     #[tokio::test]
     async fn partner_attack_emits_hit_packet_when_target_survives() {
-        let (app, _repo, _broadcast) = build_combat_app();
+        let (app, _repo, _broadcast) = build_combat_app().await;
         let mut session = seed_session_with_mob(50_000, 100_000, 100_000);
 
         let responses = app
@@ -18980,7 +19011,7 @@ mod tests {
 
     #[tokio::test]
     async fn partner_attack_emits_kill_exp_level_up_and_drops_when_lethal() {
-        let (app, repo, _broadcast) = build_combat_app();
+        let (app, repo, _broadcast) = build_combat_app().await;
         // Set HP very low so the deterministic damage formula one-shots.
         let mut session = seed_session_with_mob(50_001, 1, 1_000);
 
@@ -19025,7 +19056,7 @@ mod tests {
 
     #[tokio::test]
     async fn partner_attack_misses_when_target_unknown() {
-        let (app, _repo, _broadcast) = build_combat_app();
+        let (app, _repo, _broadcast) = build_combat_app().await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -19046,7 +19077,7 @@ mod tests {
 
     #[tokio::test]
     async fn partner_skill_emits_apply_around_without_retired_s2c_cast() {
-        let (app, _repo, _broadcast) = build_combat_app();
+        let (app, _repo, _broadcast) = build_combat_app().await;
         let mut session = seed_session_with_mob(50_002, 100_000, 100_000);
 
         let responses = app
@@ -19084,7 +19115,7 @@ mod tests {
 
     #[tokio::test]
     async fn partner_skill_rejects_invalid_slot() {
-        let (app, _repo, _broadcast) = build_combat_app();
+        let (app, _repo, _broadcast) = build_combat_app().await;
         let mut session = seed_session_with_mob(50_003, 100_000, 100_000);
 
         let responses = app
@@ -19108,7 +19139,7 @@ mod tests {
 
     #[tokio::test]
     async fn combat_targets_map_mob_with_distinct_id_and_spawns_lootable_drops() {
-        let (app, repo, _broadcast) = build_combat_app();
+        let (app, repo, _broadcast) = build_combat_app().await;
         repo.mobs_by_map
             .write()
             .expect("repo poisoned")
@@ -19186,6 +19217,7 @@ mod tests {
 
         let spawned = repo
             .drops_by_map(DEFAULT_START_MAP_ID, 0)
+            .await
             .expect("drops");
         let bits_drop = spawned
             .iter()
@@ -19231,7 +19263,7 @@ mod tests {
 
     #[tokio::test]
     async fn combat_helpers_cover_memory_skill_tamer_skill_level_up_and_die_confirm() {
-        let (app, repo, _broadcast) = build_combat_app();
+        let (app, repo, _broadcast) = build_combat_app().await;
         let mut session = seed_session_with_mob(50_004, 100_000, 100_000);
 
         // 1120 PartnerMemorySkill emits 1102 Tag 1 StatUpdate when non-lethal.
@@ -19380,6 +19412,7 @@ mod tests {
             });
         assert!(
             repo.drops_by_map(DEFAULT_START_MAP_ID, 0)
+                .await
                 .expect("drops")
                 .iter()
                 .all(|d| d.handler != 49_999)
@@ -19420,7 +19453,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("inven-ops-parity"),
             },
             repo.clone(),
-        );
+        ).await;
         repo.characters
             .write()
             .expect("repo poisoned")
@@ -19558,7 +19591,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("move-item-tamer-equip"),
             },
             repo.clone(),
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         let mut session = GameSession::new(1);
@@ -19737,7 +19770,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("move-split-account-warehouse"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -19875,7 +19908,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("chipset-bind-and-remove"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -19963,7 +19996,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("sort-lock-and-sort"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -20042,7 +20075,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("cash-trade-timeout-3984"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -20124,7 +20157,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("npc-shop-purchase-sell"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -20262,7 +20295,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("npc-exchange-craft"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -20323,7 +20356,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("quest-lifecycle-return"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -20412,7 +20445,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("partner-switch-symmetric"),
             },
             repo.clone(),
-        )
+        ).await
         .with_broadcast(broadcast.clone());
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
@@ -20501,7 +20534,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("hatch-finish-28b"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -20566,7 +20599,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("archive-move-list"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -20623,7 +20656,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("mail-roundtrip"),
             },
             repo.clone(),
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         {
@@ -20697,7 +20730,7 @@ mod tests {
         assert_eq!(dr.read_modern_utf8_string().unwrap(), "Take this item and bits.");
         assert_eq!(dr.read_u64().unwrap(), 1_500);
         assert_eq!(dr.read_u16().unwrap(), 1);
-        assert!(repo.mail_by_id(200, mail_id).unwrap().unwrap().is_read);
+        assert!(repo.mail_by_id(200, mail_id).await.unwrap().unwrap().is_read);
 
         // Delete is refused while attachments remain unclaimed.
         let denied_del = app
@@ -20764,6 +20797,7 @@ mod tests {
                 created_at_unix: 1,
                 expires_at_unix: 2,
             })
+            .await
             .unwrap();
         let _unread = repo
             .create_mail(odmo_types::MailRecord {
@@ -20780,6 +20814,7 @@ mod tests {
                 created_at_unix: current_unix_timestamp() as u32,
                 expires_at_unix: (current_unix_timestamp() as u32).saturating_add(3600),
             })
+            .await
             .unwrap();
         let enter_frames = app
             .handle_request(&mut recipient_session, GameRequest::ComplementarInformation).await
@@ -20790,7 +20825,7 @@ mod tests {
             .collect();
         assert!(opcodes.contains(&odmo_protocol::opcode::game::NOTICE_16055));
         assert!(opcodes.contains(&odmo_protocol::opcode::game::NTF_MAIL_RECV));
-        assert!(repo.mail_by_id(200, expired.id).unwrap().is_none());
+        assert!(repo.mail_by_id(200, expired.id).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -20801,7 +20836,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("user-settings"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
 
@@ -20868,7 +20903,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("channel-switch"),
             },
             repo.clone(),
-        );
+        ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
         app.handle_request(&mut session, GameRequest::ComplementarInformation).await
@@ -20926,7 +20961,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("jump-booster"),
             },
             repo.clone(),
-        );
+        ).await;
         {
             let mut chars = repo.characters.write().expect("repo");
             let c = chars.get_mut(&100).expect("char 100");
@@ -21056,7 +21091,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("guild-persist"),
             },
             repo.clone(),
-        )
+        ).await
         .with_broadcast(broadcast.clone());
 
         let mut master = GameSession::new(1);
@@ -21122,13 +21157,13 @@ mod tests {
         ).await
         .expect("transfer master");
 
-        // Simulate server restart: new GameApplication hydrates from repository.load_guilds().
+        // Simulate server restart: new GameApplication hydrates from repository.load_guilds().await.
         let restarted = GameApplication::new(
             GameServiceConfig {
                 portal_state_dir: unique_test_dir("guild-restart"),
             },
             repo.clone(),
-        );
+        ).await;
         let history_frames = restarted
             .handle_request(&mut recruit, GameRequest::GuildHistory).await
             .expect("guild history after restart");
@@ -21148,7 +21183,7 @@ mod tests {
             decoded_types.push(kind);
         }
         assert_eq!(decoded_types, vec![100, 101, 1]);
-        let stored_guilds = repo.load_guilds().unwrap();
+        let stored_guilds = repo.load_guilds().await.unwrap();
         assert_eq!(stored_guilds.len(), 1);
         assert_eq!(
             stored_guilds[0]
@@ -21195,7 +21230,7 @@ mod tests {
                 portal_state_dir: unique_test_dir("region-unlock"),
             },
             repo.clone(),
-        );
+        ).await;
         repo.update_character_map(100, 105, 39_375, 30_935).await.unwrap();
         let mut session = GameSession::new(1);
         session.character_id = Some(100);

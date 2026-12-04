@@ -1346,8 +1346,9 @@ impl CharacterAccountRepository for JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl MapMobRepository for JsonRepository {
-    fn mobs_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<MobSummary>> {
+    async fn mobs_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<MobSummary>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state
             .mobs_by_map
@@ -1356,7 +1357,7 @@ impl MapMobRepository for JsonRepository {
             .unwrap_or_default())
     }
 
-    fn update_mob_hp(
+    async fn update_mob_hp(
         &self,
         map_id: i16,
         channel: u8,
@@ -1374,8 +1375,9 @@ impl MapMobRepository for JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl MapDropRepository for JsonRepository {
-    fn drops_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<DropSummary>> {
+    async fn drops_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<DropSummary>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state
             .drops_by_map
@@ -1388,7 +1390,7 @@ impl MapDropRepository for JsonRepository {
             .collect())
     }
 
-    fn collect_drop(
+    async fn collect_drop(
         &self,
         character_id: u64,
         map_id: i16,
@@ -1510,7 +1512,7 @@ impl MapDropRepository for JsonRepository {
         })
     }
 
-    fn spawn_drop(&self, mut drop: DropSummary) -> anyhow::Result<DropSummary> {
+    async fn spawn_drop(&self, mut drop: DropSummary) -> anyhow::Result<DropSummary> {
         let mut state = self.state.write().expect("repository poisoned");
         let next_id = state
             .drops_by_map
@@ -1539,8 +1541,9 @@ impl MapDropRepository for JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl PortalRepository for JsonRepository {
-    fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
+    async fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
         let state = self.state.read().expect("repository poisoned");
         let portals = if state.portals.is_empty() {
             get_portal_definitions()
@@ -1551,8 +1554,9 @@ impl PortalRepository for JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl MailRepository for JsonRepository {
-    fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>> {
+    async fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>> {
         let state = self.state.read().expect("repository poisoned");
         let mut mails: Vec<MailRecord> = state
             .mails
@@ -1568,7 +1572,7 @@ impl MailRepository for JsonRepository {
         Ok(mails)
     }
 
-    fn mail_by_id(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>> {
+    async fn mail_by_id(&self, character_id: u64, mail_id: u64) -> anyhow::Result<Option<MailRecord>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state
             .mails
@@ -1577,7 +1581,7 @@ impl MailRepository for JsonRepository {
             .cloned())
     }
 
-    fn create_mail(&self, mut mail: MailRecord) -> anyhow::Result<MailRecord> {
+    async fn create_mail(&self, mut mail: MailRecord) -> anyhow::Result<MailRecord> {
         let mut state = self.state.write().expect("repository poisoned");
         let max_existing = state.mails.iter().map(|m| m.id).max().unwrap_or(0);
         let next_id = state.next_mail_id.max(max_existing.saturating_add(1)).max(1);
@@ -1588,7 +1592,7 @@ impl MailRepository for JsonRepository {
         Ok(mail)
     }
 
-    fn mark_mail_read(
+    async fn mark_mail_read(
         &self,
         character_id: u64,
         mail_id: u64,
@@ -1613,7 +1617,7 @@ impl MailRepository for JsonRepository {
         Ok(found)
     }
 
-    fn withdraw_mail_attachments(
+    async fn withdraw_mail_attachments(
         &self,
         character_id: u64,
         mail_id: u64,
@@ -1637,7 +1641,7 @@ impl MailRepository for JsonRepository {
         Ok(Some(pre))
     }
 
-    fn delete_mails(
+    async fn delete_mails(
         &self,
         character_id: u64,
         mail_ids: &[u64],
@@ -1668,7 +1672,7 @@ impl MailRepository for JsonRepository {
         Ok((removed, failed))
     }
 
-    fn purge_expired_mails(&self, character_id: u64, now_unix: u32) -> anyhow::Result<Vec<u64>> {
+    async fn purge_expired_mails(&self, character_id: u64, now_unix: u32) -> anyhow::Result<Vec<u64>> {
         let mut state = self.state.write().expect("repository poisoned");
         let mut expired = Vec::new();
         state.mails.retain(|m| {
@@ -1687,8 +1691,9 @@ impl MailRepository for JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl odmo_application::Feature14Repository for JsonRepository {
-    fn upsert_damage_skin(
+    async fn upsert_damage_skin(
         &self,
         character_id: u64,
         _skin_type: i16,
@@ -1705,15 +1710,15 @@ impl odmo_application::Feature14Repository for JsonRepository {
         self.persist(&state)
     }
 
-    fn claim_recompense(&self, _character_id: u64, _reward_id: i32) -> anyhow::Result<bool> {
+    async fn claim_recompense(&self, _character_id: u64, _reward_id: i32) -> anyhow::Result<bool> {
         Ok(true)
     }
 
-    fn list_presets(&self, _character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
+    async fn list_presets(&self, _character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
         Ok(Vec::new())
     }
 
-    fn upsert_circuit_module(
+    async fn upsert_circuit_module(
         &self,
         _character_id: u64,
         _module_index: i32,
@@ -1724,7 +1729,7 @@ impl odmo_application::Feature14Repository for JsonRepository {
         Ok(())
     }
 
-    fn upsert_explore_slot(
+    async fn upsert_explore_slot(
         &self,
         _character_id: u64,
         _slot_key: i32,
@@ -1737,7 +1742,7 @@ impl odmo_application::Feature14Repository for JsonRepository {
         Ok(())
     }
 
-    fn upsert_breakthrough(
+    async fn upsert_breakthrough(
         &self,
         _character_id: u64,
         _partner_slot: i16,
@@ -1747,7 +1752,7 @@ impl odmo_application::Feature14Repository for JsonRepository {
         Ok(())
     }
 
-    fn increment_make_limit(
+    async fn increment_make_limit(
         &self,
         _character_id: u64,
         _limit_key: i32,
@@ -1757,8 +1762,9 @@ impl odmo_application::Feature14Repository for JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl GuildRepository for JsonRepository {
-    fn load_guilds(&self) -> anyhow::Result<Vec<GuildSnapshot>> {
+    async fn load_guilds(&self) -> anyhow::Result<Vec<GuildSnapshot>> {
         let state = self.state.read().expect("repository poisoned");
         let mut guilds: HashMap<u32, GuildSnapshot> = state.guilds.clone();
         for character in state.characters_by_account.values().flatten() {
@@ -1771,7 +1777,7 @@ impl GuildRepository for JsonRepository {
         Ok(sorted)
     }
 
-    fn save_guild(&self, guild: &GuildSnapshot) -> anyhow::Result<()> {
+    async fn save_guild(&self, guild: &GuildSnapshot) -> anyhow::Result<()> {
         let mut state = self.state.write().expect("repository poisoned");
         state.guilds.insert(guild.id, guild.clone());
         let member_ids: std::collections::HashSet<u64> =
@@ -1787,7 +1793,7 @@ impl GuildRepository for JsonRepository {
         Ok(())
     }
 
-    fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()> {
+    async fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()> {
         let mut state = self.state.write().expect("repository poisoned");
         state.guilds.remove(&guild_id);
         for character in state.characters_by_account.values_mut().flatten() {
@@ -1877,62 +1883,71 @@ pub(crate) fn get_portal_definitions() -> Vec<PortalDefinition> {
     ]
 }
 
+#[async_trait::async_trait]
 impl NpcShopRepository for JsonRepository {
-    fn shop_by_npc(&self, npc_id: i32, map_id: i16) -> anyhow::Result<Option<NpcShopDefinition>> {
+    async fn shop_by_npc(&self, npc_id: i32, map_id: i16) -> anyhow::Result<Option<NpcShopDefinition>> {
         Ok(get_npc_shops()
             .into_iter()
             .find(|s| s.npc_id == npc_id && s.map_id == map_id))
     }
 }
 
+#[async_trait::async_trait]
 impl DigiSummonRepository for JsonRepository {
-    fn digi_summon_products(&self) -> anyhow::Result<Vec<DigiSummonProduct>> {
+    async fn digi_summon_products(&self) -> anyhow::Result<Vec<DigiSummonProduct>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state.digi_summon_products.clone())
     }
 }
 
+#[async_trait::async_trait]
 impl ExtraEvolutionRepository for JsonRepository {
-    fn extra_evolution_npcs(&self) -> anyhow::Result<Vec<ExtraEvolutionNpc>> {
+    async fn extra_evolution_npcs(&self) -> anyhow::Result<Vec<ExtraEvolutionNpc>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state.extra_evolution_npcs.clone())
     }
 }
 
+#[async_trait::async_trait]
 impl EvolutionAssetRepository for JsonRepository {
-    fn evolution_assets(&self) -> anyhow::Result<Vec<EvolutionAsset>> {
+    async fn evolution_assets(&self) -> anyhow::Result<Vec<EvolutionAsset>> {
         load_evolution_asset_catalog()
     }
 }
 
+#[async_trait::async_trait]
 impl ItemAssetRepository for JsonRepository {
-    fn item_assets(&self) -> anyhow::Result<Vec<ItemAsset>> {
+    async fn item_assets(&self) -> anyhow::Result<Vec<ItemAsset>> {
         load_item_asset_catalog()
     }
 }
 
+#[async_trait::async_trait]
 impl DigimonAssetRepository for JsonRepository {
-    fn digimon_assets(&self) -> anyhow::Result<Vec<DigimonAsset>> {
+    async fn digimon_assets(&self) -> anyhow::Result<Vec<DigimonAsset>> {
         load_digimon_asset_catalog()
     }
 }
 
+#[async_trait::async_trait]
 impl DigiCombineRepository for JsonRepository {
-    fn digi_combine_catalog(&self) -> anyhow::Result<DigiCombineCatalog> {
+    async fn digi_combine_catalog(&self) -> anyhow::Result<DigiCombineCatalog> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state.digi_combine_catalog.clone())
     }
 }
 
+#[async_trait::async_trait]
 impl UnionCombineRepository for JsonRepository {
-    fn union_combine_catalog(&self) -> anyhow::Result<UnionCombineCatalog> {
+    async fn union_combine_catalog(&self) -> anyhow::Result<UnionCombineCatalog> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state.union_combine_catalog.clone())
     }
 }
 
+#[async_trait::async_trait]
 impl RandomBoxRepository for JsonRepository {
-    fn random_box_rewards(&self) -> anyhow::Result<Vec<RandomBoxReward>> {
+    async fn random_box_rewards(&self) -> anyhow::Result<Vec<RandomBoxReward>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state.random_box_rewards.clone())
     }

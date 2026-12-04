@@ -10,27 +10,27 @@ struct PortalRow {
     destination_y: i32,
 }
 
+#[async_trait::async_trait]
 impl PortalRepository for PgRepository {
-    fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
+    async fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
         let pool = self.pool().clone();
-        self.block_on(async move {
-            let row = sqlx::query_as!(
-                PortalRow,
-                "SELECT id, is_local, destination_map_id, destination_x, destination_y \
-                 FROM portals WHERE id = $1",
-                portal_id,
-            )
-            .fetch_optional(&pool)
-            .await
-            .map_err(|e| anyhow::anyhow!("portal_by_id: {e}"))?;
+        let row = sqlx::query_as!(
+            PortalRow,
+            "SELECT id, is_local, destination_map_id, destination_x, destination_y \
+             FROM portals WHERE id = $1",
+            portal_id,
+        )
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| anyhow::anyhow!("portal_by_id: {e}"))?;
 
-            Ok(row.map(|r| PortalDefinition {
-                id: r.id,
-                is_local: r.is_local,
-                destination_map_id: r.destination_map_id,
-                destination_x: r.destination_x,
-                destination_y: r.destination_y,
-            }))
-        })
+        Ok(row.map(|r| PortalDefinition {
+            id: r.id,
+            is_local: r.is_local,
+            destination_map_id: r.destination_map_id,
+            destination_x: r.destination_x,
+            destination_y: r.destination_y,
+        }))
+    
     }
 }
