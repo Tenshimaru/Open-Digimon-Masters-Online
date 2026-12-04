@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, account_id, slot, name, model, level, current_experience, general_handler, partner_handler, current_map_id, current_x, current_y, current_z, partner_current_x, partner_current_y, partner_current_z, hp, ds, current_hp, current_ds, state, channel, current_condition, xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, partner_hp, partner_ds, partner_current_hp, partner_current_ds, partner_exp, partner_transcendence_exp, partner_memory_skills, inventory, warehouse, extra_inventory, account_warehouse, seal_list, guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, friend_list, map_regions, equipment, digivice, daily_reward, attendance, available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass FROM characters WHERE id = $1",
+  "query": "SELECT id, account_id, slot, name, model, level, current_experience, general_handler, partner_handler, current_map_id, current_x, current_y, current_z, partner_current_x, partner_current_y, partner_current_z, hp, ds, current_hp, current_ds, state, channel, current_condition, xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, partner_hp, partner_ds, partner_current_hp, partner_current_ds, partner_exp, partner_transcendence_exp, partner_memory_skills, inventory, warehouse, extra_inventory, account_warehouse, seal_list, guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, friend_list, map_regions, equipment, digivice, daily_reward, attendance, available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap FROM characters WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -402,6 +402,16 @@
         "ordinal": 79,
         "name": "season_pass",
         "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 80,
+        "name": "map_regions_bytes",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 81,
+        "name": "completed_quests_bitmap",
+        "type_info": "Bytea"
       }
     ],
     "parameters": {
@@ -489,8 +499,10 @@
       false,
       false,
       false,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "3c55f6d3abda51785ef0fbd7253dbe5a0042239182aaa740f1a129f244274b10"
+  "hash": "ecfef1d5bbc40f633484b2b2d8dd557dc3dd882b85d14f0f7d6a23f6e7e026a1"
 }

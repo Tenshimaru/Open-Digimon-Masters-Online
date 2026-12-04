@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE characters SET partner_current_slot = $1, partner_name = $2, partner_level = $3, partner_model = $4, partner_current_type = $5, partner_hp = $6, partner_ds = $7, partner_current_hp = $8, partner_current_ds = $9, partner_slots = $10 WHERE id = $11 RETURNING id, account_id, slot, name, model, level, current_experience, general_handler, partner_handler, current_map_id, current_x, current_y, current_z, partner_current_x, partner_current_y, partner_current_z, hp, ds, current_hp, current_ds, state, channel, current_condition, xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, partner_hp, partner_ds, partner_current_hp, partner_current_ds, partner_exp, partner_transcendence_exp, partner_memory_skills, inventory, warehouse, extra_inventory, account_warehouse, seal_list, guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, friend_list, map_regions, equipment, digivice, daily_reward, attendance, available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+  "query": "SELECT id, account_id, slot, name, model, level, current_experience, general_handler, partner_handler, current_map_id, current_x, current_y, current_z, partner_current_x, partner_current_y, partner_current_z, hp, ds, current_hp, current_ds, state, channel, current_condition, xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, partner_hp, partner_ds, partner_current_hp, partner_current_ds, partner_exp, partner_transcendence_exp, partner_memory_skills, inventory, warehouse, extra_inventory, account_warehouse, seal_list, guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, friend_list, map_regions, equipment, digivice, daily_reward, attendance, available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap FROM characters WHERE name ILIKE $1 ESCAPE '\\' ORDER BY LOWER(name), id LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -402,20 +402,21 @@
         "ordinal": 79,
         "name": "season_pass",
         "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 80,
+        "name": "map_regions_bytes",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 81,
+        "name": "completed_quests_bitmap",
+        "type_info": "Bytea"
       }
     ],
     "parameters": {
       "Left": [
-        "Int2",
-        "Varchar",
-        "Int2",
-        "Int4",
-        "Int4",
-        "Int4",
-        "Int4",
-        "Int4",
-        "Int4",
-        "Jsonb",
+        "Text",
         "Int8"
       ]
     },
@@ -499,8 +500,10 @@
       false,
       false,
       false,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "9fa63bd37c26ece032268ab2af78d580bbea44d83ef25c814a372b8afe501b26"
+  "hash": "3f36e0fe0433aa6b6fadeb70725122ff399992299ede188f1cda2d20f261ef60"
 }

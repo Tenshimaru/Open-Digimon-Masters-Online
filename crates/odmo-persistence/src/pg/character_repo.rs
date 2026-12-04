@@ -101,6 +101,8 @@ pub(crate) struct CharacterDb {
     pub gift_storage: serde_json::Value,
     pub tamer_shop_listings: serde_json::Value,
     pub season_pass: serde_json::Value,
+    pub map_regions_bytes: Option<Vec<u8>>,
+    pub completed_quests_bitmap: Option<Vec<u8>>,
 }
 
 pub(crate) async fn fetch_character_by_id_conn(
@@ -123,7 +125,7 @@ pub(crate) async fn fetch_character_by_id_conn(
          friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
          available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
          npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap \
          FROM characters WHERE id = $1",
         character_id,
     )
@@ -153,7 +155,7 @@ pub(crate) async fn lock_character_conn(
          friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
          available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
          npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap \
          FROM characters WHERE id = $1 FOR UPDATE",
         character_id,
     )
@@ -192,7 +194,8 @@ async fn transition_map_conn(
          friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
          available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
          npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, \
+         map_regions_bytes, completed_quests_bitmap",
         map_id,
         x,
         y,
@@ -231,7 +234,8 @@ async fn transition_channel_conn(
          friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
          available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
          npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, \
+         map_regions_bytes, completed_quests_bitmap",
         i16::from(channel),
         character_id_i64,
     )
@@ -344,7 +348,10 @@ pub(crate) fn row_to_character(row: CharacterDb) -> anyhow::Result<CharacterSumm
     )?;
     let friend_list: Vec<FriendListEntry> =
         decode_jsonb(row.friend_list, "characters", "friend_list", id)?;
-    let mut map_region: Vec<u8> = decode_jsonb(row.map_regions, "characters", "map_regions", id)?;
+    let mut map_region: Vec<u8> = match row.map_regions_bytes {
+        Some(bytes) if bytes.len() == 319 => bytes,
+        _ => decode_jsonb(row.map_regions, "characters", "map_regions", id)?,
+    };
     if map_region.len() < 319 {
         map_region.resize(319, 0);
     }
@@ -361,8 +368,16 @@ pub(crate) fn row_to_character(row: CharacterDb) -> anyhow::Result<CharacterSumm
         decode_jsonb(row.encyclopedia, "characters", "encyclopedia", id)?;
     let union_hack_slots: Vec<UnionHackSlotRow> =
         decode_jsonb(row.union_hack_slots, "characters", "union_hack_slots", id)?;
-    let quest_progress: QuestProgressSnapshot =
+    let mut quest_progress: QuestProgressSnapshot =
         decode_jsonb(row.quest_progress, "characters", "quest_progress", id)?;
+    if let Some(bitmap) = row.completed_quests_bitmap
+        && bitmap.len() == 1152
+    {
+        quest_progress.completed_data = bitmap
+            .chunks_exact(4)
+            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+    }
     let npc_repurchase_log: Vec<ItemRecord> =
         decode_jsonb(row.npc_repurchase_log, "characters", "npc_repurchase_log", id)?;
     let hatch_state: HatchState = decode_jsonb(row.hatch_state, "characters", "hatch_state", id)?;
@@ -600,7 +615,7 @@ impl CharacterRepository for PgRepository {
                  friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
                  available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
                  npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap \
                  FROM characters WHERE account_id = $1 ORDER BY slot",
                 account_id_i64,
             )
@@ -637,7 +652,7 @@ impl CharacterRepository for PgRepository {
                  friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
                  available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
                  npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap \
                  FROM characters WHERE account_id = $1 AND slot = $2",
                 account_id_i64,
                 slot_i16,
@@ -670,7 +685,7 @@ impl CharacterRepository for PgRepository {
                  friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
                  available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
                  npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap \
                  FROM characters WHERE id = $1",
                 character_id_i64,
             )
@@ -702,7 +717,7 @@ impl CharacterRepository for PgRepository {
                  friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
                  available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
                  npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap \
                  FROM characters WHERE LOWER(name) = LOWER($1)",
                 &name,
             )
@@ -808,7 +823,8 @@ impl CharacterRepository for PgRepository {
                  friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
                  available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
                  npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, \
+                 map_regions_bytes, completed_quests_bitmap",
                 account_id_i64,
                 slot_i16,
                 &tamer_name,
@@ -928,7 +944,7 @@ impl CharacterRepository for PgRepository {
                  friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
                  available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
                  npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap \
                  FROM characters WHERE id = $1 FOR UPDATE",
                 character_id_i64,
             )
@@ -992,7 +1008,8 @@ impl CharacterRepository for PgRepository {
                  friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
                  available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
                  npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, \
+                 map_regions_bytes, completed_quests_bitmap",
                 i16::from(current_slot),
                 &next_active.name,
                 i16::from(next_active.level.max(1)),
@@ -2227,7 +2244,7 @@ impl CharacterRepository for PgRepository {
                  friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
                  available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
                  npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
-                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass \
+                 cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap \
                  FROM characters \
                  WHERE name ILIKE $1 ESCAPE '\\' \
                  ORDER BY LOWER(name), id \
