@@ -5839,7 +5839,13 @@ impl GameApplication {
         );
         writer.write_i32(max);
         writer.write_i16(character.current_xcrystals);
-        Ok(vec![writer.finalize()])
+        let x_gauge_notice = crate::cycle15_notices::encode_x_gauge_update(
+            0,
+            character.name.clone(),
+            max.max(0) as u32,
+            character.current_xcrystals.max(0) as u32,
+        );
+        Ok(vec![writer.finalize(), x_gauge_notice])
     }
 
     async fn handle_tamer_consume_xcrystal(
@@ -5860,7 +5866,13 @@ impl GameApplication {
         );
         writer.write_i32(character.current_xgauge);
         writer.write_i16(new_crystals);
-        Ok(vec![writer.finalize()])
+        let x_gauge_notice = crate::cycle15_notices::encode_x_gauge_update(
+            0,
+            character.name.clone(),
+            character.current_xgauge.max(0) as u32,
+            new_crystals.max(0) as u32,
+        );
+        Ok(vec![writer.finalize(), x_gauge_notice])
     }
 
     async fn handle_tamer_summon(
@@ -6515,6 +6527,22 @@ impl GameApplication {
         }
 
         self.broadcast_party_member_disconnected(character_id).await;
+
+        if let Some(broadcast) = &self.broadcast {
+            let buddy_off = crate::cycle16_notices::encode_buddy_off(
+                &odmo_protocol::game::BuddyOffPacket {
+                    name: character.name.clone(),
+                },
+            );
+            for friend in &character.friends {
+                if let Ok(Some(friend_char)) = self.repository.character_by_name(&friend.name).await
+                    && friend_char.id != character_id
+                    && broadcast.is_online(friend_char.id)
+                {
+                    let _ = broadcast.send_to(friend_char.id, &buddy_off);
+                }
+            }
+        }
 
         let mut runtime = self.party_runtime.write().expect("party runtime poisoned");
         runtime.pending_invites.retain(|_, invite| {
