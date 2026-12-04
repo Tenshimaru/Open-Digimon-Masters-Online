@@ -1,5 +1,9 @@
 use odmo_application::game::GuildRepository;
-use odmo_types::GuildSnapshot;
+use odmo_types::{
+    CharacterConnectionState, GuildAuthoritySnapshot, GuildHistoricEntry, GuildMemberSnapshot,
+    GuildSnapshot,
+};
+use sqlx::Row;
 
 use super::PgRepository;
 use super::convert::{decode_jsonb, u32_to_i32, u64_to_i64};
@@ -16,23 +20,99 @@ impl GuildRepository for PgRepository {
         .await
         .map_err(|e| anyhow::anyhow!("load_guilds: {e}"))?;
 
-        rows.into_iter()
-            .map(|r| {
-                let mut guild = decode_jsonb::<GuildSnapshot>(
-                    r.snapshot,
-                    "guilds",
-                    "snapshot",
-                    i64::from(r.id),
-                )?;
-                guild.name = r.name;
-                guild.notice = r.notice;
-                guild.level = r.level.clamp(1, 255) as u8;
-                guild.current_experience = r.current_experience.max(0);
-                guild.extra_slots = r.extra_slots.max(0);
-                guild.rank_position = r.rank_position;
-                Ok(guild)
-            })
-            .collect()
+        let mut guilds = Vec::with_capacity(rows.len());
+        for r in rows {
+            let mut guild = decode_jsonb::<GuildSnapshot>(
+                r.snapshot,
+                "guilds",
+                "snapshot",
+                i64::from(r.id),
+            )?;
+            guild.id = u32::try_from(r.id.max(0)).unwrap_or(0);
+            guild.name = r.name;
+            guild.notice = r.notice;
+            guild.level = r.level.clamp(1, 255) as u8;
+            guild.current_experience = r.current_experience.max(0);
+            guild.extra_slots = r.extra_slots.max(0);
+            guild.rank_position = r.rank_position;
+
+            let auth_rows = sqlx::query(
+                "SELECT class_id, title, duty FROM guild_authorities \
+                 WHERE guild_id = $1 ORDER BY class_id ASC",
+            )
+            .bind(r.id)
+            .fetch_all(&pool)
+            .await?;
+            if !auth_rows.is_empty() {
+                guild.authorities = auth_rows
+                    .into_iter()
+                    .map(|ar| GuildAuthoritySnapshot {
+                        class: ar.get::<i16, _>("class_id").clamp(1, 5) as u8,
+                        title: ar.get("title"),
+                        duty: ar.get("duty"),
+                    })
+                    .collect();
+            }
+
+            let member_rows = sqlx::query(
+                "SELECT gm.character_id, gm.authority, gm.contribution, \
+                        c.name, c.model, c.level, c.current_map_id, c.channel \
+                 FROM guild_members gm \
+                 JOIN characters c ON c.id = gm.character_id \
+                 WHERE gm.guild_id = $1 \
+                 ORDER BY gm.authority ASC, gm.character_id ASC",
+            )
+            .bind(r.id)
+            .fetch_all(&pool)
+            .await?;
+            if !member_rows.is_empty() {
+                guild.members = member_rows
+                    .into_iter()
+                    .map(|mr| GuildMemberSnapshot {
+                        character_id: u64::try_from(mr.get::<i64, _>("character_id").max(0))
+                            .unwrap_or(0),
+                        character_name: mr.get("name"),
+                        character_model: mr.get("model"),
+                        character_level: mr.get::<i16, _>("level").clamp(1, 255) as u8,
+                        authority: mr.get::<i16, _>("authority").clamp(1, 5) as u8,
+                        contribution: mr.get::<i32, _>("contribution").max(0),
+                        state: CharacterConnectionState::Disconnected,
+                        map_id: mr.get("current_map_id"),
+                        channel: mr.get::<i16, _>("channel").clamp(0, 255) as u8,
+                    })
+                    .collect();
+            }
+
+            let hist_rows = sqlx::query(
+                "SELECT historic_type, date_utc_seconds, master_class, master_name, member_class, member_name \
+                 FROM guild_history \
+                 WHERE guild_id = $1 \
+                 ORDER BY date_utc_seconds DESC, id DESC \
+                 LIMIT 50",
+            )
+            .bind(r.id)
+            .fetch_all(&pool)
+            .await?;
+            if !hist_rows.is_empty() {
+                guild.historic = hist_rows
+                    .into_iter()
+                    .map(|hr| GuildHistoricEntry {
+                        historic_type: hr.get::<i16, _>("historic_type").clamp(0, 255) as u8,
+                        date_utc_seconds: u32::try_from(
+                            hr.get::<i64, _>("date_utc_seconds").max(0),
+                        )
+                        .unwrap_or(0),
+                        master_class: hr.get::<i16, _>("master_class").clamp(0, 255) as u8,
+                        master_name: hr.get("master_name"),
+                        member_class: hr.get::<i16, _>("member_class").clamp(0, 255) as u8,
+                        member_name: hr.get("member_name"),
+                    })
+                    .collect();
+            }
+
+            guilds.push(guild);
+        }
+        Ok(guilds)
     }
 
     async fn save_guild(&self, guild: &GuildSnapshot) -> anyhow::Result<()> {
