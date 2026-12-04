@@ -708,7 +708,15 @@ impl CharacterRepository for PgRepository {
                 None => return Ok(None),
             };
             let mut conn = pool.acquire().await?;
+            let t0 = std::time::Instant::now();
             hydrate_character_normalized(&mut conn, &mut summary).await?;
+            self.telemetry
+                .hydrate_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.telemetry.hydrate_total_us.fetch_add(
+                t0.elapsed().as_micros() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             Ok(Some(summary))
         }.await
     }
