@@ -1,0 +1,166 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT slot, is_active, digimon_type, model, name, level, size, hatch_grade, hp, ds, current_hp, current_ds, at, de, fs, ev, cc, ms, as_value, ht, ar, bl, clone_level, evolutions, active_buffs FROM character_partners WHERE character_id = $1 ORDER BY slot ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "slot",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "digimon_type",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "model",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 5,
+        "name": "level",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "size",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "hatch_grade",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "hp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "ds",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "current_hp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "current_ds",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "at",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 13,
+        "name": "de",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 14,
+        "name": "fs",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 15,
+        "name": "ev",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 16,
+        "name": "cc",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 17,
+        "name": "ms",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 18,
+        "name": "as_value",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 19,
+        "name": "ht",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 20,
+        "name": "ar",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 21,
+        "name": "bl",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 22,
+        "name": "clone_level",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 23,
+        "name": "evolutions",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 24,
+        "name": "active_buffs",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "bf357d7b99c82abfa203bc239e9d04711e5663fea9fcb48219a6ff719679dad4"
+}

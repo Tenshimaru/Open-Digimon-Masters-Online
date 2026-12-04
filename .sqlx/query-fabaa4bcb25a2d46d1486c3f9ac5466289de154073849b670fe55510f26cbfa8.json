@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT slot_idx, item_id, amount, record_bytes FROM account_warehouse_items WHERE account_id = $1 ORDER BY slot_idx ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "slot_idx",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "item_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "amount",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "record_bytes",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "fabaa4bcb25a2d46d1486c3f9ac5466289de154073849b670fe55510f26cbfa8"
+}

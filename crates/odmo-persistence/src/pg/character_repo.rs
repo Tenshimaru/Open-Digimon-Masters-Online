@@ -129,10 +129,12 @@ pub(crate) async fn fetch_character_by_id_conn(
          FROM characters WHERE id = $1",
         character_id,
     )
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await?;
 
-    row_to_character(row)
+    let mut summary = row_to_character(row)?;
+    hydrate_character_normalized(conn, &mut summary).await?;
+    Ok(summary)
 }
 
 pub(crate) async fn lock_character_conn(
@@ -159,12 +161,14 @@ pub(crate) async fn lock_character_conn(
          FROM characters WHERE id = $1 FOR UPDATE",
         character_id,
     )
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?;
     let Some(row) = row else {
         bail!("character {character_id} not found");
     };
-    row_to_character(row)
+    let mut summary = row_to_character(row)?;
+    hydrate_character_normalized(conn, &mut summary).await?;
+    Ok(summary)
 }
 
 async fn transition_map_conn(
@@ -661,7 +665,13 @@ impl CharacterRepository for PgRepository {
             .await
             .map_err(|e| anyhow::anyhow!("character_by_slot: {e}"))?;
 
-            row.map(row_to_character).transpose()
+            let mut summary = match row.map(row_to_character).transpose()? {
+                Some(s) => s,
+                None => return Ok(None),
+            };
+            let mut conn = pool.acquire().await?;
+            hydrate_character_normalized(&mut conn, &mut summary).await?;
+            Ok(Some(summary))
         }.await
     }
 
@@ -693,7 +703,13 @@ impl CharacterRepository for PgRepository {
             .await
             .map_err(|e| anyhow::anyhow!("character_by_id: {e}"))?;
 
-            row.map(row_to_character).transpose()
+            let mut summary = match row.map(row_to_character).transpose()? {
+                Some(s) => s,
+                None => return Ok(None),
+            };
+            let mut conn = pool.acquire().await?;
+            hydrate_character_normalized(&mut conn, &mut summary).await?;
+            Ok(Some(summary))
         }.await
     }
 
@@ -725,7 +741,13 @@ impl CharacterRepository for PgRepository {
             .await
             .map_err(|e| anyhow::anyhow!("character_by_name: {e}"))?;
 
-            row.map(row_to_character).transpose()
+            let mut summary = match row.map(row_to_character).transpose()? {
+                Some(s) => s,
+                None => return Ok(None),
+            };
+            let mut conn = pool.acquire().await?;
+            hydrate_character_normalized(&mut conn, &mut summary).await?;
+            Ok(Some(summary))
         }.await
     }
 
@@ -2386,6 +2408,236 @@ async fn sync_account_warehouse(
         )
         .execute(&mut **tx)
         .await?;
+    }
+
+    Ok(())
+}
+
+async fn hydrate_character_normalized(
+    conn: &mut sqlx::PgConnection,
+    summary: &mut CharacterSummary,
+) -> anyhow::Result<()> {
+    let character_id = u64_to_i64(summary.id, "characters.id")?;
+    let account_id = u64_to_i64(summary.account_id, "characters.account_id")?;
+
+    // 1. Normalized partner roster (falls back to JSONB when empty).
+    let partner_rows = sqlx::query!(
+        "SELECT slot, is_active, digimon_type, model, name, level, size, hatch_grade, \
+                hp, ds, current_hp, current_ds, at, de, fs, ev, cc, ms, as_value, ht, ar, bl, \
+                clone_level, evolutions, active_buffs \
+         FROM character_partners \
+         WHERE character_id = $1 \
+         ORDER BY slot ASC",
+        character_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    if !partner_rows.is_empty() {
+        let mut active_slot = summary.partner_current_slot;
+        let mut slots = Vec::with_capacity(partner_rows.len());
+        for row in partner_rows {
+            let slot = u8::try_from(row.slot.max(1)).unwrap_or(1);
+            if row.is_active {
+                active_slot = slot;
+            }
+            let evolutions = decode_jsonb(row.evolutions, "character_partners", "evolutions", character_id)?;
+            let active_buffs = decode_jsonb(row.active_buffs, "character_partners", "active_buffs", character_id)?;
+            slots.push(PartnerSlotSnapshot {
+                slot,
+                digimon_type: row.digimon_type,
+                model: row.model,
+                name: row.name,
+                level: u8::try_from(row.level.max(1)).unwrap_or(1),
+                size: row.size,
+                hatch_grade: u8::try_from(row.hatch_grade.clamp(1, 6)).unwrap_or(3),
+                hp: row.hp,
+                ds: row.ds,
+                current_hp: row.current_hp,
+                current_ds: row.current_ds,
+                at: row.at,
+                de: row.de,
+                fs: row.fs,
+                ev: row.ev,
+                cc: row.cc,
+                ms: row.ms,
+                as_value: row.as_value,
+                ht: row.ht,
+                ar: row.ar,
+                bl: row.bl,
+                clone_level: u16::try_from(row.clone_level.max(1)).unwrap_or(1),
+                evolutions,
+                active_buffs,
+                ..PartnerSlotSnapshot::default()
+            });
+        }
+        if let Some(active) = slots.iter().find(|p| p.slot == active_slot).or_else(|| slots.first()).cloned() {
+            summary.partner_current_slot = active.slot;
+            summary.partner_current_type = active.digimon_type;
+            summary.partner_model = active.model;
+            summary.partner_level = active.level.max(1);
+            summary.partner_name = active.name;
+            summary.partner_size = active.size;
+            summary.partner_hatch_grade = active.hatch_grade;
+            summary.partner_hp = active.hp;
+            summary.partner_ds = active.ds;
+            summary.partner_current_hp = active.current_hp;
+            summary.partner_current_ds = active.current_ds;
+            summary.partner_at = active.at;
+            summary.partner_de = active.de;
+            summary.partner_fs = active.fs;
+            summary.partner_ev = active.ev;
+            summary.partner_cc = active.cc;
+            summary.partner_ms = active.ms;
+            summary.partner_as = active.as_value;
+            summary.partner_ht = active.ht;
+            summary.partner_ar = active.ar;
+            summary.partner_bl = active.bl;
+            summary.partner_clone_level = active.clone_level;
+            summary.partner_active_buffs = active.active_buffs;
+        }
+        summary.partner_slots = slots;
+    }
+
+    // 2. Normalized character containers (0=inventory, 1=warehouse, 2=extra_inventory).
+    let container_rows = sqlx::query!(
+        "SELECT container_kind, size_slots \
+         FROM character_containers \
+         WHERE character_id = $1 AND container_kind IN (0, 1, 2)",
+        character_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    if !container_rows.is_empty() {
+        let item_rows = sqlx::query!(
+            "SELECT container_kind, slot_idx, item_id, amount, record_bytes \
+             FROM character_items \
+             WHERE character_id = $1 AND container_kind IN (0, 1, 2) \
+             ORDER BY container_kind ASC, slot_idx ASC",
+            character_id,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+
+        for crow in container_rows {
+            let size = u16::try_from(crow.size_slots.clamp(0, i32::from(u16::MAX))).unwrap_or(0);
+            let mut items = vec![ItemRecord::default(); usize::from(size)];
+            for irow in item_rows.iter().filter(|r| r.container_kind == crow.container_kind) {
+                let idx = usize::try_from(irow.slot_idx.max(0)).unwrap_or(0);
+                if idx >= items.len() {
+                    items.resize(idx + 1, ItemRecord::default());
+                }
+                items[idx] = ItemRecord {
+                    item_id: irow.item_id,
+                    amount: irow.amount,
+                    record: normalize_item_record_69(&irow.record_bytes),
+                };
+            }
+            match crow.container_kind {
+                0 => {
+                    summary.inventory.size = size;
+                    summary.inventory.items = items;
+                }
+                1 => {
+                    summary.warehouse.size = size;
+                    summary.warehouse.items = items;
+                }
+                2 => {
+                    summary.extra_inventory.size = size;
+                    summary.extra_inventory.items = items;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 3. Normalized account-wide shared warehouse.
+    if let Some(awh) = sqlx::query!(
+        "SELECT size_slots, bits FROM account_warehouses WHERE account_id = $1",
+        account_id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        let size = u16::try_from(awh.size_slots.clamp(0, i32::from(u16::MAX))).unwrap_or(14);
+        let awh_items = sqlx::query!(
+            "SELECT slot_idx, item_id, amount, record_bytes \
+             FROM account_warehouse_items \
+             WHERE account_id = $1 \
+             ORDER BY slot_idx ASC",
+            account_id,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+
+        let mut items = vec![ItemRecord::default(); usize::from(size)];
+        for irow in awh_items {
+            let idx = usize::try_from(irow.slot_idx.max(0)).unwrap_or(0);
+            if idx >= items.len() {
+                items.resize(idx + 1, ItemRecord::default());
+            }
+            items[idx] = ItemRecord {
+                item_id: irow.item_id,
+                amount: irow.amount,
+                record: normalize_item_record_69(&irow.record_bytes),
+            };
+        }
+        summary.account_warehouse = Some(InventorySnapshot {
+            size,
+            bits: awh.bits.max(0),
+            items,
+        });
+    }
+
+    // 4. Normalized seals.
+    let seal_rows = sqlx::query!(
+        "SELECT seal_id, sequential_id, amount, favorite, is_leader \
+         FROM character_seals \
+         WHERE character_id = $1 \
+         ORDER BY sequential_id ASC, seal_id ASC",
+        character_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    if !seal_rows.is_empty() {
+        let mut leader_id = 0i16;
+        let mut seals = Vec::with_capacity(seal_rows.len());
+        for row in seal_rows {
+            if row.is_leader {
+                leader_id = row.sequential_id;
+            }
+            seals.push(odmo_types::SealRecord {
+                seal_id: row.seal_id,
+                sequential_id: row.sequential_id,
+                amount: row.amount,
+                favorite: row.favorite,
+            });
+        }
+        summary.seal_list.seal_leader_id = leader_id;
+        summary.seal_list.seals = seals;
+    }
+
+    // 5. Normalized active quests.
+    let quest_rows = sqlx::query!(
+        "SELECT quest_id, goal_0, goal_1, goal_2, goal_3, goal_4 \
+         FROM character_active_quests \
+         WHERE character_id = $1 \
+         ORDER BY quest_id ASC",
+        character_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    if !quest_rows.is_empty() {
+        summary.quest_progress.in_progress = quest_rows
+            .into_iter()
+            .map(|row| odmo_types::InProgressQuest {
+                quest_id: row.quest_id,
+                goals: [row.goal_0, row.goal_1, row.goal_2, row.goal_3, row.goal_4],
+            })
+            .collect();
     }
 
     Ok(())

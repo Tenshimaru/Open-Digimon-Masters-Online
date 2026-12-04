@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT seal_id, sequential_id, amount, favorite, is_leader FROM character_seals WHERE character_id = $1 ORDER BY sequential_id ASC, seal_id ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seal_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "sequential_id",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "amount",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "favorite",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "is_leader",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d4faea3c25d8d8b6cb23755351165aa3c16de8d071dd8faa32e7cc5854fd1bb1"
+}
