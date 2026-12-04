@@ -150,6 +150,14 @@ impl PgRepository {
         }
     }
 
+    pub async fn health_check(&self) -> anyhow::Result<()> {
+        sqlx::query("SELECT 1")
+            .execute(&self.pool)
+            .await
+            .context("PostgreSQL startup health-check failed")?;
+        Ok(())
+    }
+
     pub fn telemetry_snapshot(&self) -> PgTelemetrySnapshot {
         let calls = self
             .telemetry
