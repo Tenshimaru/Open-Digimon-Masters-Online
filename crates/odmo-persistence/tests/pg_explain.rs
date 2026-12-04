@@ -89,10 +89,113 @@ async fn hot_queries_use_indexes_with_zero_seq_scans() -> anyhow::Result<()> {
     .execute(pool)
     .await?;
 
+    // Seed DB-Cycle 4 normalized child tables with bulk volume for planner verification.
+    sqlx::query(
+        "INSERT INTO guild_members (guild_id, character_id, authority, contribution) \
+         SELECT ((c.id % 1000) + 1)::int, c.id, 5, 100 \
+         FROM (SELECT id FROM characters WHERE name LIKE 'BenchTamer%' LIMIT 1000) c \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO guild_authorities (guild_id, class_id, title, duty) \
+         SELECT g, cls::smallint, 'Rank ' || cls, 'Duty' \
+         FROM generate_series(1, 500) AS g \
+         CROSS JOIN generate_series(1, 5) AS cls \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO guild_history (guild_id, historic_type, date_utc_seconds, master_class, master_name, member_class, member_name) \
+         SELECT g, 1, 1700000000 + s, 1, 'Leader', 5, 'Member' \
+         FROM generate_series(1, 500) AS g \
+         CROSS JOIN generate_series(1, 4) AS s",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO character_partners (character_id, slot, is_active, digimon_type, model, name, level) \
+         SELECT c.id, s::smallint, (s = 1), 31001, 31001, 'Partner' || s, 10 \
+         FROM (SELECT id FROM characters WHERE name LIKE 'BenchTamer%' LIMIT 1000) c \
+         CROSS JOIN generate_series(1, 3) AS s \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO character_containers (character_id, container_kind, size_slots) \
+         SELECT c.id, k::smallint, 35 \
+         FROM (SELECT id FROM characters WHERE name LIKE 'BenchTamer%' LIMIT 1000) c \
+         CROSS JOIN generate_series(0, 2) AS k \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO character_items (character_id, container_kind, slot_idx, item_id, amount, record_bytes) \
+         SELECT c.id, 0, s::smallint, 5101 + s, 1, repeat(E'\\\\x00'::text, 0)::bytea || decode(repeat('00', 69), 'hex') \
+         FROM (SELECT id FROM characters WHERE name LIKE 'BenchTamer%' LIMIT 1000) c \
+         CROSS JOIN generate_series(0, 4) AS s \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO account_warehouses (account_id, size_slots, bits) \
+         SELECT a.id, 14, 500 \
+         FROM (SELECT id FROM accounts WHERE username LIKE 'bench_acc_%' LIMIT 1000) a \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO account_warehouse_items (account_id, slot_idx, item_id, amount, record_bytes) \
+         SELECT a.id, s::smallint, 5201 + s, 1, decode(repeat('00', 69), 'hex') \
+         FROM (SELECT id FROM accounts WHERE username LIKE 'bench_acc_%' LIMIT 1000) a \
+         CROSS JOIN generate_series(0, 3) AS s \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO character_seals (character_id, seal_id, sequential_id, amount, favorite, is_leader) \
+         SELECT c.id, 1000 + s, s::smallint, 10, FALSE, (s = 1) \
+         FROM (SELECT id FROM characters WHERE name LIKE 'BenchTamer%' LIMIT 1000) c \
+         CROSS JOIN generate_series(1, 4) AS s \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO character_active_quests (character_id, quest_id, goal_0) \
+         SELECT c.id, s::smallint, 1 \
+         FROM (SELECT id FROM characters WHERE name LIKE 'BenchTamer%' LIMIT 1000) c \
+         CROSS JOIN generate_series(1, 3) AS s \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+
     sqlx::query("VACUUM ANALYZE").execute(pool).await?;
 
     let sample_char_id: i64 =
         sqlx::query_scalar("SELECT id FROM characters WHERE name LIKE 'BenchTamer%' ORDER BY id LIMIT 1 OFFSET 499")
+            .fetch_one(pool)
+            .await?;
+    let sample_account_id: i64 =
+        sqlx::query_scalar("SELECT account_id FROM characters WHERE id = $1")
+            .bind(sample_char_id)
             .fetch_one(pool)
             .await?;
     let sample_char_name: String =
@@ -161,9 +264,57 @@ async fn hot_queries_use_indexes_with_zero_seq_scans() -> anyhow::Result<()> {
             "guild_by_lower_name",
             "EXPLAIN (ANALYZE, BUFFERS) SELECT id, name FROM guilds WHERE LOWER(name) = LOWER('benchguild_42')".to_string(),
         ),
+        (
+            "guild_members_by_guild_id",
+            "EXPLAIN (ANALYZE, BUFFERS) SELECT character_id, authority FROM guild_members WHERE guild_id = 42".to_string(),
+        ),
+        (
+            "guild_authorities_by_guild_id",
+            "EXPLAIN (ANALYZE, BUFFERS) SELECT class_id, title FROM guild_authorities WHERE guild_id = 42 ORDER BY class_id".to_string(),
+        ),
+        (
+            "guild_history_recent_by_guild_id",
+            "EXPLAIN (ANALYZE, BUFFERS) SELECT id, historic_type FROM guild_history WHERE guild_id = 42 ORDER BY date_utc_seconds DESC, id DESC LIMIT 20".to_string(),
+        ),
+        (
+            "character_partners_by_character_id",
+            format!(
+                "EXPLAIN (ANALYZE, BUFFERS) SELECT slot, digimon_type FROM character_partners WHERE character_id = {sample_char_id} ORDER BY slot ASC"
+            ),
+        ),
+        (
+            "character_containers_by_character_id",
+            format!(
+                "EXPLAIN (ANALYZE, BUFFERS) SELECT container_kind, size_slots FROM character_containers WHERE character_id = {sample_char_id} AND container_kind IN (0, 1, 2)"
+            ),
+        ),
+        (
+            "character_items_by_character_id",
+            format!(
+                "EXPLAIN (ANALYZE, BUFFERS) SELECT container_kind, slot_idx, item_id FROM character_items WHERE character_id = {sample_char_id} AND container_kind IN (0, 1, 2) ORDER BY container_kind ASC, slot_idx ASC"
+            ),
+        ),
+        (
+            "account_warehouse_items_by_account_id",
+            format!(
+                "EXPLAIN (ANALYZE, BUFFERS) SELECT slot_idx, item_id FROM account_warehouse_items WHERE account_id = {sample_account_id} ORDER BY slot_idx ASC"
+            ),
+        ),
+        (
+            "character_seals_by_character_id",
+            format!(
+                "EXPLAIN (ANALYZE, BUFFERS) SELECT seal_id, sequential_id FROM character_seals WHERE character_id = {sample_char_id}"
+            ),
+        ),
+        (
+            "character_active_quests_by_character_id",
+            format!(
+                "EXPLAIN (ANALYZE, BUFFERS) SELECT quest_id, goal_0 FROM character_active_quests WHERE character_id = {sample_char_id} ORDER BY quest_id ASC"
+            ),
+        ),
     ];
 
-    assert_eq!(queries.len(), 11);
+    assert_eq!(queries.len(), 20);
 
     for (label, sql) in queries {
         let rows = sqlx::query(&sql).fetch_all(pool).await?;
