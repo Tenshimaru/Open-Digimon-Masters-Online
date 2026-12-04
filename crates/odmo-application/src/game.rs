@@ -5897,10 +5897,8 @@ impl GameApplication {
         writer.write_i32(max);
         writer.write_i16(character.current_xcrystals);
         let x_gauge_notice = crate::cycle15_notices::encode_x_gauge_update(
-            0,
-            character.name.clone(),
             max.max(0) as u32,
-            character.current_xcrystals.max(0) as u32,
+            character.current_xcrystals.max(0) as u16,
         );
         Ok(vec![writer.finalize(), x_gauge_notice])
     }
@@ -5924,10 +5922,8 @@ impl GameApplication {
         writer.write_i32(character.current_xgauge);
         writer.write_i16(new_crystals);
         let x_gauge_notice = crate::cycle15_notices::encode_x_gauge_update(
-            0,
-            character.name.clone(),
             character.current_xgauge.max(0) as u32,
-            new_crystals.max(0) as u32,
+            new_crystals.max(0) as u16,
         );
         Ok(vec![writer.finalize(), x_gauge_notice])
     }

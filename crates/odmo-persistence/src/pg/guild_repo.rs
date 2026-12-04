@@ -38,22 +38,105 @@ impl GuildRepository for PgRepository {
             .collect::<anyhow::Result<Vec<_>>>()?;
         let guild_name = guild.name.clone();
         let guild_notice = guild.notice.clone();
+        let guild_level = i16::from(guild.level.max(1));
+        let guild_exp = guild.current_experience.max(0);
+        let guild_extra_slots = guild.extra_slots.max(0);
+        let guild_rank = guild.rank_position;
 
         let mut tx = pool.begin().await?;
         sqlx::query!(
-            "INSERT INTO guilds (id, name, notice, leader_id, snapshot) \
-             VALUES ($1, $2, $3, $4, $5) \
+            "INSERT INTO guilds (id, name, notice, leader_id, level, current_experience, extra_slots, rank_position, snapshot) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (id) DO UPDATE \
              SET name = EXCLUDED.name, notice = EXCLUDED.notice, \
-                 leader_id = EXCLUDED.leader_id, snapshot = EXCLUDED.snapshot",
+                 leader_id = EXCLUDED.leader_id, level = EXCLUDED.level, \
+                 current_experience = EXCLUDED.current_experience, \
+                 extra_slots = EXCLUDED.extra_slots, \
+                 rank_position = EXCLUDED.rank_position, \
+                 snapshot = EXCLUDED.snapshot",
             guild_id_i32,
             &guild_name,
             &guild_notice,
             leader_id,
+            guild_level,
+            guild_exp,
+            guild_extra_slots,
+            guild_rank,
             &snapshot_json
         )
         .execute(&mut *tx)
         .await?;
+
+        sqlx::query!(
+            "DELETE FROM guild_members WHERE guild_id = $1 AND NOT (character_id = ANY($2))",
+            guild_id_i32,
+            &member_ids
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        for member in &guild.members {
+            if member.character_id == 0 {
+                continue;
+            }
+            let char_id_i64 = u64_to_i64(member.character_id, "guild_members.character_id")?;
+            let authority = i16::from(member.authority.clamp(1, 5));
+            let contribution = member.contribution.max(0);
+            sqlx::query!(
+                "INSERT INTO guild_members (guild_id, character_id, authority, contribution) \
+                 VALUES ($1, $2, $3, $4) \
+                 ON CONFLICT (guild_id, character_id) DO UPDATE \
+                 SET authority = EXCLUDED.authority, contribution = EXCLUDED.contribution",
+                guild_id_i32,
+                char_id_i64,
+                authority,
+                contribution
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query!("DELETE FROM guild_authorities WHERE guild_id = $1", guild_id_i32)
+            .execute(&mut *tx)
+            .await?;
+        for auth in &guild.authorities {
+            let class_id = i16::from(auth.class.clamp(1, 5));
+            sqlx::query!(
+                "INSERT INTO guild_authorities (guild_id, class_id, title, duty) \
+                 VALUES ($1, $2, $3, $4) \
+                 ON CONFLICT (guild_id, class_id) DO UPDATE \
+                 SET title = EXCLUDED.title, duty = EXCLUDED.duty",
+                guild_id_i32,
+                class_id,
+                &auth.title,
+                &auth.duty
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query!("DELETE FROM guild_history WHERE guild_id = $1", guild_id_i32)
+            .execute(&mut *tx)
+            .await?;
+        for entry in &guild.historic {
+            let historic_type = i16::from(entry.historic_type);
+            let date_utc = i64::from(entry.date_utc_seconds);
+            let master_class = i16::from(entry.master_class);
+            let member_class = i16::from(entry.member_class);
+            sqlx::query!(
+                "INSERT INTO guild_history (guild_id, historic_type, date_utc_seconds, master_class, master_name, member_class, member_name) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                guild_id_i32,
+                historic_type,
+                date_utc,
+                master_class,
+                &entry.master_name,
+                member_class,
+                &entry.member_name
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
 
         sqlx::query!(
             "UPDATE characters SET guild_id = NULL, guild_snapshot = NULL \

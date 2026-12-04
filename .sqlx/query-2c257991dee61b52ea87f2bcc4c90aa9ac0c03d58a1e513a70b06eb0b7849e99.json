@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM guild_members WHERE guild_id = $1 AND NOT (character_id = ANY($2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2c257991dee61b52ea87f2bcc4c90aa9ac0c03d58a1e513a70b06eb0b7849e99"
+}
