@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, notice, level, current_experience, extra_slots, rank_position, snapshot FROM guilds ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "notice",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "level",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "current_experience",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "extra_slots",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "rank_position",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "snapshot",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "29a66caec1e1d4e645cd5f0161987d7ab477b8798cd2ee324bae96daa9aa44fb"
+}
