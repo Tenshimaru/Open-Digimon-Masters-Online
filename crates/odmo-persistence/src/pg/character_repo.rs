@@ -1281,9 +1281,11 @@ impl CharacterRepository for PgRepository {
                 regions[idx] &= !(1 << region_idx);
             }
             let updated_json = serde_json::to_value(&regions)?;
+            let map_regions_bytes = &regions[..319];
             sqlx::query!(
-                "UPDATE characters SET map_regions = $1 WHERE id = $2",
+                "UPDATE characters SET map_regions = $1, map_regions_bytes = $2 WHERE id = $3",
                 &updated_json,
+                map_regions_bytes,
                 character_id_i64,
             )
             .execute(&mut *tx)
@@ -1483,14 +1485,55 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let progress_json = serde_json::to_value(&progress)?;
+        let mut completed_bitmap = vec![0u8; 1152];
+        for (idx, word) in progress.completed_data.iter().take(1152 / 4).enumerate() {
+            let bytes = word.to_le_bytes();
+            let offset = idx * 4;
+            completed_bitmap[offset..offset + 4].copy_from_slice(&bytes);
+        }
         async move {
+            let mut tx = pool.begin().await?;
             sqlx::query!(
-                "UPDATE characters SET quest_progress = $1 WHERE id = $2",
+                "UPDATE characters SET quest_progress = $1, completed_quests_bitmap = $2 WHERE id = $3",
                 &progress_json,
+                &completed_bitmap,
                 character_id_i64,
             )
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+
+            sqlx::query!(
+                "DELETE FROM character_active_quests WHERE character_id = $1",
+                character_id_i64,
+            )
+            .execute(&mut *tx)
+            .await?;
+
+            for quest in &progress.in_progress {
+                if quest.quest_id <= 0 {
+                    continue;
+                }
+                sqlx::query!(
+                    "INSERT INTO character_active_quests \
+                         (character_id, quest_id, goal_0, goal_1, goal_2, goal_3, goal_4) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                     ON CONFLICT (character_id, quest_id) DO UPDATE \
+                     SET goal_0 = EXCLUDED.goal_0, goal_1 = EXCLUDED.goal_1, \
+                         goal_2 = EXCLUDED.goal_2, goal_3 = EXCLUDED.goal_3, \
+                         goal_4 = EXCLUDED.goal_4, updated_at = NOW()",
+                    character_id_i64,
+                    quest.quest_id,
+                    quest.goals[0].max(0),
+                    quest.goals[1].max(0),
+                    quest.goals[2].max(0),
+                    quest.goals[3].max(0),
+                    quest.goals[4].max(0),
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+
+            tx.commit().await?;
             Ok(())
         }.await
     }
@@ -1738,14 +1781,54 @@ impl CharacterRepository for PgRepository {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let seal_json = serde_json::to_value(&seal_list)?;
+        let leader_seq = seal_list.seal_leader_id;
         async move {
+            let mut tx = pool.begin().await?;
             sqlx::query!(
                 "UPDATE characters SET seal_list = $1 WHERE id = $2",
                 &seal_json,
                 character_id_i64,
             )
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+
+            sqlx::query!(
+                "DELETE FROM character_seals WHERE character_id = $1",
+                character_id_i64,
+            )
+            .execute(&mut *tx)
+            .await?;
+
+            let mut leader_assigned = false;
+            for seal in &seal_list.seals {
+                if seal.seal_id <= 0 {
+                    continue;
+                }
+                let is_leader = !leader_assigned
+                    && leader_seq > 0
+                    && seal.sequential_id == leader_seq;
+                if is_leader {
+                    leader_assigned = true;
+                }
+                sqlx::query!(
+                    "INSERT INTO character_seals \
+                         (character_id, seal_id, sequential_id, amount, favorite, is_leader) \
+                     VALUES ($1, $2, $3, $4, $5, $6) \
+                     ON CONFLICT (character_id, seal_id) DO UPDATE \
+                     SET sequential_id = EXCLUDED.sequential_id, amount = EXCLUDED.amount, \
+                         favorite = EXCLUDED.favorite, is_leader = EXCLUDED.is_leader",
+                    character_id_i64,
+                    seal.seal_id,
+                    seal.sequential_id.max(0),
+                    seal.amount.max(0),
+                    seal.favorite,
+                    is_leader,
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+
+            tx.commit().await?;
             Ok(())
         }.await
     }
