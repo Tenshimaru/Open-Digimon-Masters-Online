@@ -302,7 +302,7 @@ fn parse_create_character(reader: &mut PacketReader) -> Result<CharacterRequest,
 fn read_fixed_utf16(reader: &mut PacketReader, code_units: usize) -> Result<String, ProtocolError> {
     let bytes = reader.read_bytes(code_units * 2)?;
     let mut units = Vec::with_capacity(code_units);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let unit = u16::from_le_bytes([pair[0], pair[1]]);
         if unit == 0 {
             break;

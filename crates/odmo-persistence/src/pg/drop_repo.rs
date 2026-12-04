@@ -152,7 +152,7 @@ impl MapDropRepository for PgRepository {
                 .execute(&mut *tx)
                 .await?;
 
-            let character = fetch_character_by_id_conn(&mut *tx, character_id_i64).await?;
+            let character = fetch_character_by_id_conn(&mut tx, character_id_i64).await?;
             tx.commit().await?;
             return Ok(DropCollectionResult::BitsCollected {
                 drop,
@@ -186,7 +186,7 @@ impl MapDropRepository for PgRepository {
             .execute(&mut *tx)
             .await?;
 
-        let character = fetch_character_by_id_conn(&mut *tx, character_id_i64).await?;
+        let character = fetch_character_by_id_conn(&mut tx, character_id_i64).await?;
         tx.commit().await?;
         Ok(DropCollectionResult::ItemCollected {
             drop,

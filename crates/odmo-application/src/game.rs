@@ -594,6 +594,7 @@ pub trait GuildRepository: Send + Sync {
     async fn delete_guild(&self, guild_id: u32, member_ids: &[u64]) -> anyhow::Result<()>;
 }
 
+#[allow(clippy::too_many_arguments)]
 #[async_trait::async_trait]
 pub trait Feature14Repository: Send + Sync {
     async fn upsert_damage_skin(
@@ -1517,18 +1518,17 @@ impl GameApplication {
                     }
                 }
 
-                if matches!(src_tab, TAB_TSKILL) || matches!(dst_tab, TAB_TSKILL) {
-                    if src_idx >= current_digivice_capacity.1
-                        || dst_idx >= current_digivice_capacity.1
-                    {
-                        return Ok(vec![
-                            ItemMoveFailPacket {
-                                origin_slot,
-                                destination_slot,
-                            }
-                            .encode(),
-                        ]);
-                    }
+                if (matches!(src_tab, TAB_TSKILL) || matches!(dst_tab, TAB_TSKILL))
+                    && (src_idx >= current_digivice_capacity.1
+                        || dst_idx >= current_digivice_capacity.1)
+                {
+                    return Ok(vec![
+                        ItemMoveFailPacket {
+                            origin_slot,
+                            destination_slot,
+                        }
+                        .encode(),
+                    ]);
                 }
 
                 let mut equip_updates: Vec<(usize, Option<ItemRecord>)> = Vec::new();
@@ -9978,14 +9978,14 @@ impl GameApplication {
             target_handler: character.general_handler,
             item_bytes: item_record.clone(),
             trade_slot,
-            inventory_slot: inven_pos as u16,
+            inventory_slot: inven_pos,
         }
         .encode();
         let mine_packet = TradeAddItemPacket {
             target_handler: other_character.general_handler,
             item_bytes: item_record,
             trade_slot,
-            inventory_slot: inven_pos as u16,
+            inventory_slot: inven_pos,
         }
         .encode();
 
@@ -13168,9 +13168,7 @@ fn resolve_jogress_partner_level(
             }
         }
 
-        let Some(index) = match_index else {
-            return None;
-        };
+        let index = match_index?;
         used_indices.push(index);
         lowest_level = Some(lowest_level.map_or(match_level, |current| current.min(match_level)));
     }
@@ -13412,7 +13410,7 @@ fn place_item_delta(
 
     let original = inventory.clone();
     let cap = max_overlap.max(1);
-    let max_slots = usize::from(inventory.size.max(0) as u16);
+    let max_slots = usize::from(inventory.size);
     if inventory.items.len() < max_slots {
         inventory.items.resize(max_slots, ItemRecord::default());
     }
@@ -13463,7 +13461,7 @@ fn place_exact_item_record(
     inventory: &mut odmo_types::InventorySnapshot,
     record: ItemRecord,
 ) -> Option<usize> {
-    let max_slots = usize::from(inventory.size.max(0) as u16);
+    let max_slots = usize::from(inventory.size);
     if inventory.items.len() < max_slots {
         inventory.items.resize(max_slots, ItemRecord::default());
     }
@@ -13560,17 +13558,16 @@ fn consume_item_across_inventory_tracked(
     Some(changed)
 }
 
-fn resolve_shop_item<'a>(
-    shop: &'a NpcShopDefinition,
+fn resolve_shop_item(
+    shop: &NpcShopDefinition,
     shop_slot: i32,
     item_index: Option<u16>,
-) -> Option<&'a NpcShopItem> {
-    if shop.shop_type == 14 {
-        if let Some(index) = item_index {
-            if let Some(item) = shop.items.iter().find(|entry| entry.item_index == index) {
-                return Some(item);
-            }
-        }
+) -> Option<&NpcShopItem> {
+    if shop.shop_type == 14
+        && let Some(index) = item_index
+        && let Some(item) = shop.items.iter().find(|entry| entry.item_index == index)
+    {
+        return Some(item);
     }
     usize::try_from(shop_slot)
         .ok()
@@ -13583,12 +13580,11 @@ fn resolve_sell_unit_price(
     item_id: i32,
     for_return: bool,
 ) -> i64 {
-    if !for_return {
-        if let Some(shop) = shop {
-            if let Some(entry) = shop.items.iter().find(|entry| entry.item_id == item_id) {
-                return i64::from(entry.sell_price.max(0));
-            }
-        }
+    if !for_return
+        && let Some(shop) = shop
+        && let Some(entry) = shop.items.iter().find(|entry| entry.item_id == item_id)
+    {
+        return i64::from(entry.sell_price.max(0));
     }
     if let Some(asset) = item_assets.iter().find(|asset| asset.item_id == item_id) {
         if for_return && asset.scan_price > 0 {
@@ -14021,6 +14017,7 @@ mod tests {
         packets: RwLock<HashMap<u64, Vec<Vec<u8>>>>,
         /// Scoped visible deliveries, recorded per call so tests can check the
         /// map, channel and exclusion without asserting on per-session queues.
+        #[allow(clippy::type_complexity)]
         visible: RwLock<Vec<(i16, u8, u64, Vec<u8>)>>,
     }
 
@@ -18555,20 +18552,21 @@ mod tests {
         repo.evolution_assets[0].lines[1].unlock_item_section = 6100;
         repo.evolution_assets[0].lines[1].unlock_item_section_amount = 1;
         repo.evolution_assets[0].lines[1].jogress_quest_check = 777;
-        repo.characters
+        if let Some(character) = repo
+            .characters
             .write()
             .expect("repo poisoned")
             .get_mut(&100)
-            .map(|character| {
-                character.partner_slots[0].evolutions[1].unlocked = 0;
-                character
-                    .quest_progress
-                    .in_progress
-                    .push(odmo_types::InProgressQuest {
-                        quest_id: 777,
-                        goals: [0; 5],
-                    });
-            });
+        {
+            character.partner_slots[0].evolutions[1].unlocked = 0;
+            character
+                .quest_progress
+                .in_progress
+                .push(odmo_types::InProgressQuest {
+                    quest_id: 777,
+                    goals: [0; 5],
+                });
+        }
         let repo = Arc::new(repo);
 
         let app = GameApplication::new(
@@ -21218,16 +21216,17 @@ mod tests {
         .expect("accept invite");
 
         // Visible peers on map received 2108 authority==0 overhead tag push.
-        let visible = broadcast.visible.read().expect("visible");
-        assert!(visible.iter().any(|(_, _, _, frame)| {
-            PacketReader::from_frame(frame)
-                .map(|r| {
-                    r.packet_type == odmo_protocol::opcode::game::GUILD_INVITE_RESPONSE_ACCEPT
-                        && r.payload.first() == Some(&0u8)
-                })
-                .unwrap_or(false)
-        }));
-        drop(visible);
+        {
+            let visible = broadcast.visible.read().expect("visible");
+            assert!(visible.iter().any(|(_, _, _, frame)| {
+                PacketReader::from_frame(frame)
+                    .map(|r| {
+                        r.packet_type == odmo_protocol::opcode::game::GUILD_INVITE_RESPONSE_ACCEPT
+                            && r.payload.first() == Some(&0u8)
+                    })
+                    .unwrap_or(false)
+            }));
+        }
 
         // Transfer master rank (1) to Matt -> demotes AdminTamer to 2, writes historic 100, 101, 1.
         app.handle_request(
