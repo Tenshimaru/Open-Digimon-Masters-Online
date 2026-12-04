@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "WITH alloc AS ( SELECT nextval('character_general_handler_seq')::int AS gh ) INSERT INTO characters ( account_id, slot, name, model, level, current_x, current_y, current_z, current_map_id, partner_current_x, partner_current_y, partner_current_z, partner_current_slot, channel, current_condition, general_handler, partner_handler, partner_name, partner_level, partner_model, partner_current_type, bits, xgauge, xcrystals, inventory, warehouse, extra_inventory, account_warehouse, seal_list, available_channels, partner_slots, map_regions, equipment, digivice, quest_progress ) SELECT $1, $2, $3, $4, 1, $5, $6, 0.0, $7, $5, $6, 0.0, 1, 0, 0, alloc.gh, alloc.gh + 10000, $8, 1, $9, $9, 0, 0, 0, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20 FROM alloc RETURNING id, account_id, slot, name, model, level, current_experience, general_handler, partner_handler, current_map_id, current_x, current_y, current_z, partner_current_x, partner_current_y, partner_current_z, hp, ds, current_hp, current_ds, state, channel, current_condition, xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, partner_hp, partner_ds, partner_current_hp, partner_current_ds, partner_exp, partner_transcendence_exp, partner_memory_skills, inventory, warehouse, extra_inventory, account_warehouse, seal_list, guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, friend_list, map_regions, equipment, digivice, daily_reward, attendance, available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass",
+  "query": "UPDATE characters SET channel = $1, partner_current_x = current_x, partner_current_y = current_y, partner_current_z = 0.0 WHERE id = $2 RETURNING id, account_id, slot, name, model, level, current_experience, general_handler, partner_handler, current_map_id, current_x, current_y, current_z, partner_current_x, partner_current_y, partner_current_z, hp, ds, current_hp, current_ds, state, channel, current_condition, xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, partner_hp, partner_ds, partner_current_hp, partner_current_ds, partner_exp, partner_transcendence_exp, partner_memory_skills, inventory, warehouse, extra_inventory, account_warehouse, seal_list, guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, friend_list, map_regions, equipment, digivice, daily_reward, attendance, available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, map_regions_bytes, completed_quests_bitmap",
   "describe": {
     "columns": [
       {
@@ -402,30 +402,22 @@
         "ordinal": 79,
         "name": "season_pass",
         "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 80,
+        "name": "map_regions_bytes",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 81,
+        "name": "completed_quests_bitmap",
+        "type_info": "Bytea"
       }
     ],
     "parameters": {
       "Left": [
-        "Int8",
         "Int2",
-        "Varchar",
-        "Int4",
-        "Int4",
-        "Int4",
-        "Int2",
-        "Varchar",
-        "Int4",
-        "Jsonb",
-        "Jsonb",
-        "Jsonb",
-        "Jsonb",
-        "Jsonb",
-        "Jsonb",
-        "Jsonb",
-        "Jsonb",
-        "Jsonb",
-        "Jsonb",
-        "Jsonb"
+        "Int8"
       ]
     },
     "nullable": [
@@ -508,8 +500,10 @@
       false,
       false,
       false,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "3067b6be614c0997c4dbf989bd4a7fcad656edded13ebe913ae0cbb057e6d5f8"
+  "hash": "6efd1b98ca93642dc01e6d25a726f291271378388c8d97bdc53654dfd9bb5e9d"
 }
