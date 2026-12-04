@@ -115,10 +115,26 @@ pub(crate) struct AssetCatalogCache {
     pub(crate) digimon_assets: tokio::sync::OnceCell<Vec<odmo_types::DigimonAsset>>,
 }
 
+/// Lock-free hot-path latency and cache hit-rate counters for PostgreSQL operations.
+#[derive(Debug, Default)]
+pub(crate) struct PgTelemetry {
+    pub(crate) hydrate_calls: std::sync::atomic::AtomicU64,
+    pub(crate) hydrate_total_us: std::sync::atomic::AtomicU64,
+}
+
+/// Point-in-time snapshot of `PgRepository` hot-path telemetry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PgTelemetrySnapshot {
+    pub hydrate_calls: u64,
+    pub hydrate_total_us: u64,
+    pub hydrate_avg_us: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct PgRepository {
     pool: PgPool,
     pub(crate) asset_cache: std::sync::Arc<AssetCatalogCache>,
+    pub(crate) telemetry: std::sync::Arc<PgTelemetry>,
 }
 
 impl PgRepository {
@@ -126,6 +142,23 @@ impl PgRepository {
         Self {
             pool,
             asset_cache: std::sync::Arc::new(AssetCatalogCache::default()),
+            telemetry: std::sync::Arc::new(PgTelemetry::default()),
+        }
+    }
+
+    pub fn telemetry_snapshot(&self) -> PgTelemetrySnapshot {
+        let calls = self
+            .telemetry
+            .hydrate_calls
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let total_us = self
+            .telemetry
+            .hydrate_total_us
+            .load(std::sync::atomic::Ordering::Relaxed);
+        PgTelemetrySnapshot {
+            hydrate_calls: calls,
+            hydrate_total_us: total_us,
+            hydrate_avg_us: total_us.checked_div(calls).unwrap_or(0),
         }
     }
 
