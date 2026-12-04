@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO character_partners ( character_id, slot, is_active, digimon_type, model, name, level, size, hatch_grade, hp, ds, current_hp, current_ds, at, de, fs, ev, cc, ms, as_value, ht, ar, bl, clone_level, ride_unlocked, ride_speed, evolutions, active_buffs ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28 )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Bool",
+        "Int4",
+        "Int4",
+        "Varchar",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Bool",
+        "Int4",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "60815ebc52aa13c7973a5bfc0431915cdea9c6fdc954b5f79c2e57b3ef8f5832"
+}
