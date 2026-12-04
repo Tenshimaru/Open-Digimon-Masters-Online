@@ -108,14 +108,25 @@ impl RetentionSweepReport {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct AssetCatalogCache {
+    pub(crate) evolution_assets: tokio::sync::OnceCell<Vec<odmo_types::EvolutionAsset>>,
+    pub(crate) item_assets: tokio::sync::OnceCell<Vec<odmo_types::ItemAsset>>,
+    pub(crate) digimon_assets: tokio::sync::OnceCell<Vec<odmo_types::DigimonAsset>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PgRepository {
     pool: PgPool,
+    pub(crate) asset_cache: std::sync::Arc<AssetCatalogCache>,
 }
 
 impl PgRepository {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            asset_cache: std::sync::Arc::new(AssetCatalogCache::default()),
+        }
     }
 
     pub async fn open(database_url: &str) -> anyhow::Result<Self> {
@@ -187,7 +198,7 @@ impl PgRepository {
             .await
             .context("failed to establish PostgreSQL pool")?;
 
-        Ok(Self { pool })
+        Ok(Self::new(pool))
     }
 
     pub fn portal_store(&self) -> PgPortalStore {

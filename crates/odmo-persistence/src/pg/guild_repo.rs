@@ -8,15 +8,31 @@ use super::convert::{decode_jsonb, u32_to_i32, u64_to_i64};
 impl GuildRepository for PgRepository {
     async fn load_guilds(&self) -> anyhow::Result<Vec<GuildSnapshot>> {
         let pool = self.pool().clone();
-        let rows = sqlx::query!("SELECT id, snapshot FROM guilds ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .map_err(|e| anyhow::anyhow!("load_guilds: {e}"))?;
+        let rows = sqlx::query!(
+            "SELECT id, name, notice, level, current_experience, extra_slots, rank_position, snapshot \
+             FROM guilds ORDER BY id"
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| anyhow::anyhow!("load_guilds: {e}"))?;
 
         rows.into_iter()
-            .map(|r| decode_jsonb::<GuildSnapshot>(r.snapshot, "guilds", "snapshot", i64::from(r.id)))
+            .map(|r| {
+                let mut guild = decode_jsonb::<GuildSnapshot>(
+                    r.snapshot,
+                    "guilds",
+                    "snapshot",
+                    i64::from(r.id),
+                )?;
+                guild.name = r.name;
+                guild.notice = r.notice;
+                guild.level = r.level.clamp(1, 255) as u8;
+                guild.current_experience = r.current_experience.max(0);
+                guild.extra_slots = r.extra_slots.max(0);
+                guild.rank_position = r.rank_position;
+                Ok(guild)
+            })
             .collect()
-    
     }
 
     async fn save_guild(&self, guild: &GuildSnapshot) -> anyhow::Result<()> {
