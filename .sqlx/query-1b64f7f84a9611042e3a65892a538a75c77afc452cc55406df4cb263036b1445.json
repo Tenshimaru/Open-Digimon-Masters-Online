@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT quest_id, goal_0, goal_1, goal_2, goal_3, goal_4 FROM character_active_quests WHERE character_id = $1 ORDER BY quest_id ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "quest_id",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "goal_0",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "goal_1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "goal_2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "goal_3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "goal_4",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1b64f7f84a9611042e3a65892a538a75c77afc452cc55406df4cb263036b1445"
+}

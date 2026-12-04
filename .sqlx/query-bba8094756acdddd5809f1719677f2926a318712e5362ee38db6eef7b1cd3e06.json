@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT size_slots, bits FROM account_warehouses WHERE account_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "size_slots",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "bits",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "bba8094756acdddd5809f1719677f2926a318712e5362ee38db6eef7b1cd3e06"
+}

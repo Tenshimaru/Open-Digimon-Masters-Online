@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT container_kind, slot_idx, item_id, amount, record_bytes FROM character_items WHERE character_id = $1 AND container_kind IN (0, 1, 2) ORDER BY container_kind ASC, slot_idx ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "container_kind",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "slot_idx",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "item_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "amount",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "record_bytes",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3fdd27cae054477e01b2cbe489920fce09a7efa91b55ab14f5faec2c4f416e45"
+}

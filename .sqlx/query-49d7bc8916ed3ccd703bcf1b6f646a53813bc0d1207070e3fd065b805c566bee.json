@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT container_kind, size_slots FROM character_containers WHERE character_id = $1 AND container_kind IN (0, 1, 2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "container_kind",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "size_slots",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "49d7bc8916ed3ccd703bcf1b6f646a53813bc0d1207070e3fd065b805c566bee"
+}
