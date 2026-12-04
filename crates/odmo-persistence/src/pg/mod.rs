@@ -196,8 +196,11 @@ impl PgRepository {
             128,
         )?;
         let min_connections = role.default_min_connections().min(max_connections);
-        let acquire_timeout_ms =
-            parse_env_u64("ODMO_PG_ACQUIRE_TIMEOUT_MS", 5_000, 500, 60_000)?;
+        let acquire_timeout_ms = if std::env::var("ODMO_PG_ACQUIRE_TIMEOUT_SECS").is_ok() {
+            parse_env_u64("ODMO_PG_ACQUIRE_TIMEOUT_SECS", 5, 1, 60)?.saturating_mul(1_000)
+        } else {
+            parse_env_u64("ODMO_PG_ACQUIRE_TIMEOUT_MS", 5_000, 500, 60_000)?
+        };
         let slow_query_ms = parse_env_u64("ODMO_PG_SLOW_QUERY_MS", 100, 1, 60_000)?;
 
         let mut connect_opts = PgConnectOptions::from_str(database_url)
