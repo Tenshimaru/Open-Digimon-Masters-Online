@@ -273,8 +273,16 @@ pub fn encode_global_announcement(body: GameTwoAllMsgBody) -> Vec<u8> {
     GameTwoAllMsgPacket { body }.encode()
 }
 
-/// Build an X-Gauge / community update notice (`16034`).
-pub fn encode_x_gauge_update(a: u16, name: String, b: u32, c: u32) -> Vec<u8> {
+/// Build an X-Gauge update notice (`16032`: `u32` gauge + `u16` crystals).
+pub fn encode_x_gauge_update(x_gauge: u32, x_crystals: u16) -> Vec<u8> {
+    let mut writer = odmo_protocol::PacketWriter::new(16032);
+    writer.write_u32(x_gauge);
+    writer.write_u16(x_crystals);
+    writer.finalize()
+}
+
+/// Build a neon-display community notice (`16034`).
+pub fn encode_neon_display(a: u16, name: String, b: u32, c: u32) -> Vec<u8> {
     GameTwoXGuageUpdatePacket { a, name, b, c }.encode()
 }
 
@@ -387,8 +395,9 @@ mod tests {
             }),
             game_opcode::GAMETWO_ALL_MSG,
         );
+        assert_opcode(&encode_x_gauge_update(500, 10), 16032);
         assert_opcode(
-            &encode_x_gauge_update(1, "Tamer".to_string(), 500, 1000),
+            &encode_neon_display(1, "Tamer".to_string(), 500, 1000),
             game_opcode::GAMETWO_X_GUAGE_UPDATE,
         );
     }

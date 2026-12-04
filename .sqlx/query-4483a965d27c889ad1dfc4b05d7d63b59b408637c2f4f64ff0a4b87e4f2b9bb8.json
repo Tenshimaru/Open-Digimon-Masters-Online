@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO guild_authorities (guild_id, class_id, title, duty) VALUES ($1, $2, $3, $4) ON CONFLICT (guild_id, class_id) DO UPDATE SET title = EXCLUDED.title, duty = EXCLUDED.duty",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int2",
+        "Varchar",
+        "Varchar"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4483a965d27c889ad1dfc4b05d7d63b59b408637c2f4f64ff0a4b87e4f2b9bb8"
+}
