@@ -37,6 +37,10 @@ async fn main() -> anyhow::Result<()> {
     let backend = std::sync::Arc::new(
         odmo_persistence::initialize_backend_for(ServiceRole::Character).await?,
     );
+    if let Some(pg) = backend.pg_repository() {
+        pg.health_check().await?;
+        info!("character service PostgreSQL pool health-check OK");
+    }
     let repository = backend.character_repository();
     let account_repository = backend.character_account_repository();
     let portal_bridge = backend.portal_bridge(portal_state_dir.clone())?;
@@ -84,6 +88,14 @@ async fn main() -> anyhow::Result<()> {
     }
 
     if let Some(pg) = backend.pg_repository() {
+        let telemetry = pg.telemetry_snapshot();
+        info!(
+            hydrate_calls = telemetry.hydrate_calls,
+            hydrate_avg_us = telemetry.hydrate_avg_us,
+            asset_cache_hits = telemetry.asset_cache_hits,
+            asset_cache_misses = telemetry.asset_cache_misses,
+            "character service shutdown drain complete"
+        );
         pg.pool().close().await;
     }
     Ok(())
