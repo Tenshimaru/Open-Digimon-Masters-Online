@@ -215,14 +215,16 @@ impl CatalogRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl DigiSummonRepository for CatalogRepository {
-    fn digi_summon_products(&self) -> anyhow::Result<Vec<DigiSummonProduct>> {
+    async fn digi_summon_products(&self) -> anyhow::Result<Vec<DigiSummonProduct>> {
         Ok(self.products.read().expect("catalog poisoned").clone())
     }
 }
 
+#[async_trait::async_trait]
 impl ExtraEvolutionRepository for CatalogRepository {
-    fn extra_evolution_npcs(&self) -> anyhow::Result<Vec<odmo_types::ExtraEvolutionNpc>> {
+    async fn extra_evolution_npcs(&self) -> anyhow::Result<Vec<odmo_types::ExtraEvolutionNpc>> {
         Ok(self
             .evolution_npcs
             .read()
@@ -231,20 +233,23 @@ impl ExtraEvolutionRepository for CatalogRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl EvolutionAssetRepository for CatalogRepository {
-    fn evolution_assets(&self) -> anyhow::Result<Vec<odmo_types::EvolutionAsset>> {
+    async fn evolution_assets(&self) -> anyhow::Result<Vec<odmo_types::EvolutionAsset>> {
         Ok(Vec::new())
     }
 }
 
+#[async_trait::async_trait]
 impl ItemAssetRepository for CatalogRepository {
-    fn item_assets(&self) -> anyhow::Result<Vec<odmo_types::ItemAsset>> {
+    async fn item_assets(&self) -> anyhow::Result<Vec<odmo_types::ItemAsset>> {
         Ok(Vec::new())
     }
 }
 
+#[async_trait::async_trait]
 impl DigimonAssetRepository for CatalogRepository {
-    fn digimon_assets(&self) -> anyhow::Result<Vec<odmo_types::DigimonAsset>> {
+    async fn digimon_assets(&self) -> anyhow::Result<Vec<odmo_types::DigimonAsset>> {
         Ok(Vec::new())
     }
 }
@@ -253,8 +258,9 @@ impl DigimonAssetRepository for CatalogRepository {
 // controllable catalog so the combine property tests can seed ranks and
 // ceilings. Digi and Union share the same catalog type, so both ports return
 // the same seeded value.
+#[async_trait::async_trait]
 impl DigiCombineRepository for CatalogRepository {
-    fn digi_combine_catalog(&self) -> anyhow::Result<odmo_types::DigiCombineCatalog> {
+    async fn digi_combine_catalog(&self) -> anyhow::Result<odmo_types::DigiCombineCatalog> {
         Ok(self
             .combine_catalog
             .read()
@@ -263,8 +269,9 @@ impl DigiCombineRepository for CatalogRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl UnionCombineRepository for CatalogRepository {
-    fn union_combine_catalog(&self) -> anyhow::Result<odmo_types::UnionCombineCatalog> {
+    async fn union_combine_catalog(&self) -> anyhow::Result<odmo_types::UnionCombineCatalog> {
         Ok(self
             .combine_catalog
             .read()
@@ -273,8 +280,9 @@ impl UnionCombineRepository for CatalogRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl RandomBoxRepository for CatalogRepository {
-    fn random_box_rewards(&self) -> anyhow::Result<Vec<RandomBoxReward>> {
+    async fn random_box_rewards(&self) -> anyhow::Result<Vec<RandomBoxReward>> {
         Ok(self
             .random_box_rewards
             .read()
@@ -283,18 +291,20 @@ impl RandomBoxRepository for CatalogRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl MapMobRepository for CatalogRepository {
-    fn mobs_by_map(&self, _map_id: i16, _channel: u8) -> anyhow::Result<Vec<MobSummary>> {
+    async fn mobs_by_map(&self, _map_id: i16, _channel: u8) -> anyhow::Result<Vec<MobSummary>> {
         Ok(Vec::new())
     }
 }
 
+#[async_trait::async_trait]
 impl MapDropRepository for CatalogRepository {
-    fn drops_by_map(&self, _map_id: i16, _channel: u8) -> anyhow::Result<Vec<DropSummary>> {
+    async fn drops_by_map(&self, _map_id: i16, _channel: u8) -> anyhow::Result<Vec<DropSummary>> {
         Ok(Vec::new())
     }
 
-    fn collect_drop(
+    async fn collect_drop(
         &self,
         _character_id: u64,
         _map_id: i16,
@@ -305,21 +315,23 @@ impl MapDropRepository for CatalogRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl PortalRepository for CatalogRepository {
-    fn portal_by_id(&self, _portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
+    async fn portal_by_id(&self, _portal_id: i32) -> anyhow::Result<Option<PortalDefinition>> {
         Ok(None)
     }
 }
 
+#[async_trait::async_trait]
 impl MailRepository for CatalogRepository {
-    fn list_mails_by_character(
+    async fn list_mails_by_character(
         &self,
         _character_id: u64,
     ) -> anyhow::Result<Vec<odmo_types::MailRecord>> {
         Ok(Vec::new())
     }
 
-    fn mail_by_id(
+    async fn mail_by_id(
         &self,
         _character_id: u64,
         _mail_id: u64,
@@ -327,11 +339,11 @@ impl MailRepository for CatalogRepository {
         Ok(None)
     }
 
-    fn create_mail(&self, mail: odmo_types::MailRecord) -> anyhow::Result<odmo_types::MailRecord> {
+    async fn create_mail(&self, mail: odmo_types::MailRecord) -> anyhow::Result<odmo_types::MailRecord> {
         Ok(mail)
     }
 
-    fn mark_mail_read(
+    async fn mark_mail_read(
         &self,
         _character_id: u64,
         _mail_id: u64,
@@ -339,7 +351,7 @@ impl MailRepository for CatalogRepository {
         Ok(None)
     }
 
-    fn withdraw_mail_attachments(
+    async fn withdraw_mail_attachments(
         &self,
         _character_id: u64,
         _mail_id: u64,
@@ -347,7 +359,7 @@ impl MailRepository for CatalogRepository {
         Ok(None)
     }
 
-    fn delete_mails(
+    async fn delete_mails(
         &self,
         _character_id: u64,
         _mail_ids: &[u64],
@@ -355,13 +367,14 @@ impl MailRepository for CatalogRepository {
         Ok((Vec::new(), Vec::new()))
     }
 
-    fn purge_expired_mails(&self, _character_id: u64, _now_unix: u32) -> anyhow::Result<Vec<u64>> {
+    async fn purge_expired_mails(&self, _character_id: u64, _now_unix: u32) -> anyhow::Result<Vec<u64>> {
         Ok(Vec::new())
     }
 }
 
+#[async_trait::async_trait]
 impl odmo_application::Feature14Repository for CatalogRepository {
-    fn upsert_damage_skin(
+    async fn upsert_damage_skin(
         &self,
         _character_id: u64,
         _skin_type: i16,
@@ -371,15 +384,15 @@ impl odmo_application::Feature14Repository for CatalogRepository {
         Ok(())
     }
 
-    fn claim_recompense(&self, _character_id: u64, _reward_id: i32) -> anyhow::Result<bool> {
+    async fn claim_recompense(&self, _character_id: u64, _reward_id: i32) -> anyhow::Result<bool> {
         Ok(true)
     }
 
-    fn list_presets(&self, _character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
+    async fn list_presets(&self, _character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
         Ok(Vec::new())
     }
 
-    fn upsert_circuit_module(
+    async fn upsert_circuit_module(
         &self,
         _character_id: u64,
         _module_index: i32,
@@ -390,7 +403,7 @@ impl odmo_application::Feature14Repository for CatalogRepository {
         Ok(())
     }
 
-    fn upsert_explore_slot(
+    async fn upsert_explore_slot(
         &self,
         _character_id: u64,
         _slot_key: i32,
@@ -403,7 +416,7 @@ impl odmo_application::Feature14Repository for CatalogRepository {
         Ok(())
     }
 
-    fn upsert_breakthrough(
+    async fn upsert_breakthrough(
         &self,
         _character_id: u64,
         _partner_slot: i16,
@@ -413,7 +426,7 @@ impl odmo_application::Feature14Repository for CatalogRepository {
         Ok(())
     }
 
-    fn increment_make_limit(
+    async fn increment_make_limit(
         &self,
         _character_id: u64,
         _limit_key: i32,
@@ -423,22 +436,24 @@ impl odmo_application::Feature14Repository for CatalogRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl GuildRepository for CatalogRepository {
-    fn load_guilds(&self) -> anyhow::Result<Vec<odmo_types::GuildSnapshot>> {
+    async fn load_guilds(&self) -> anyhow::Result<Vec<odmo_types::GuildSnapshot>> {
         Ok(Vec::new())
     }
 
-    fn save_guild(&self, _guild: &odmo_types::GuildSnapshot) -> anyhow::Result<()> {
+    async fn save_guild(&self, _guild: &odmo_types::GuildSnapshot) -> anyhow::Result<()> {
         Ok(())
     }
 
-    fn delete_guild(&self, _guild_id: u32, _member_ids: &[u64]) -> anyhow::Result<()> {
+    async fn delete_guild(&self, _guild_id: u32, _member_ids: &[u64]) -> anyhow::Result<()> {
         Ok(())
     }
 }
 
+#[async_trait::async_trait]
 impl NpcShopRepository for CatalogRepository {
-    fn shop_by_npc(&self, _npc_id: i32, _map_id: i16) -> anyhow::Result<Option<NpcShopDefinition>> {
+    async fn shop_by_npc(&self, _npc_id: i32, _map_id: i16) -> anyhow::Result<Option<NpcShopDefinition>> {
         Ok(None)
     }
 }
@@ -658,12 +673,12 @@ fn unique_test_dir(name: &str) -> std::path::PathBuf {
 /// Build a `GameApplication` backed by a catalog double seeded with `products`.
 fn app_with_catalog(name: &str, products: Vec<DigiSummonProduct>) -> GameApplication {
     let repo = Arc::new(CatalogRepository::with_products(products));
-    GameApplication::new(
+    block_on(GameApplication::new(
         GameServiceConfig {
             portal_state_dir: unique_test_dir(name),
         },
         repo,
-    )
+    ))
 }
 
 /// Generate a single DATA Summon product. Only the wire-relevant numeric fields
@@ -793,12 +808,12 @@ fn app_and_repo_with_character(
     let repo = Arc::new(CatalogRepository::with_catalog_and_character(
         products, character,
     ));
-    let app = GameApplication::new(
+    let app = block_on(GameApplication::new(
         GameServiceConfig {
             portal_state_dir: unique_test_dir(name),
         },
         repo.clone(),
-    );
+    ));
     (app, repo)
 }
 
@@ -814,12 +829,12 @@ fn app_and_repo_with_combine_catalog(
         character,
         combine_catalog,
     ));
-    let app = GameApplication::new(
+    let app = block_on(GameApplication::new(
         GameServiceConfig {
             portal_state_dir: unique_test_dir(name),
         },
         repo.clone(),
-    );
+    ));
     (app, repo)
 }
 
@@ -834,12 +849,12 @@ fn app_and_repo_with_evolution(
     let repo = Arc::new(CatalogRepository::with_character_and_evolution_npc(
         character, npc,
     ));
-    let app = GameApplication::new(
+    let app = block_on(GameApplication::new(
         GameServiceConfig {
             portal_state_dir: unique_test_dir(name),
         },
         repo.clone(),
-    );
+    ));
     (app, repo)
 }
 
@@ -856,12 +871,12 @@ fn app_and_repo_with_evolution_and_account(
     let repo = Arc::new(CatalogRepository::with_character_evolution_npc_and_account(
         character, npc, account,
     ));
-    let app = GameApplication::new(
+    let app = block_on(GameApplication::new(
         GameServiceConfig {
             portal_state_dir: unique_test_dir(name),
         },
         repo.clone(),
-    );
+    ));
     (app, repo)
 }
 
@@ -1915,12 +1930,12 @@ fn app_and_repo_with_random_box(
     let repo = Arc::new(CatalogRepository::with_character_and_random_box_rewards(
         character, rewards,
     ));
-    let app = GameApplication::new(
+    let app = block_on(GameApplication::new(
         GameServiceConfig {
             portal_state_dir: unique_test_dir(name),
         },
         repo.clone(),
-    );
+    ));
     (app, repo)
 }
 
@@ -3640,12 +3655,12 @@ proptest! {
             account: RwLock::new(Some(account)),
             ..CatalogRepository::default()
         });
-        let app = GameApplication::new(
+        let app = block_on(GameApplication::new(
             GameServiceConfig {
                 portal_state_dir: unique_test_dir("routing-prop17"),
             },
             repo,
-        );
+        ));
 
         let mut session = GameSession::new(1);
         session.account_id = Some(ROUTING_ACCOUNT_ID);

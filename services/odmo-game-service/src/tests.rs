@@ -49,7 +49,7 @@ impl GameFixture {
             },
             repo,
             bridge.clone(),
-        )?;
+        ).await?;
         let mut session = GameSession::new(300);
         session.character_id = Some(character.id);
         session.account_id = Some(character.account_id);

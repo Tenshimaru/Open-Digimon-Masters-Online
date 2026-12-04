@@ -7,47 +7,47 @@ use super::convert::{
     current_unix_secs, decode_jsonb, i16_to_u8, i32_to_u32, i64_to_u64, u32_to_i32, u64_to_i64,
 };
 
+#[async_trait::async_trait]
 impl MapDropRepository for PgRepository {
-    fn drops_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<DropSummary>> {
+    async fn drops_by_map(&self, map_id: i16, channel: u8) -> anyhow::Result<Vec<DropSummary>> {
         let pool = self.pool().clone();
         let ch = i16::from(channel);
-        self.block_on(async move {
-            let rows = sqlx::query_as!(
-                DropDb,
-                "SELECT id, map_id, channel, handler, owner_character_id, owner_handler, \
-                 item_id, amount, x, y, owner_expires_at_unix, expires_at_unix, \
-                 bits_drop, no_owner, collected \
-                 FROM map_drops \
-                 WHERE map_id = $1 AND channel = $2 AND NOT collected \
-                 ORDER BY handler",
-                map_id,
-                ch
-            )
-            .fetch_all(&pool)
-            .await?;
+        let rows = sqlx::query_as!(
+            DropDb,
+            "SELECT id, map_id, channel, handler, owner_character_id, owner_handler, \
+             item_id, amount, x, y, owner_expires_at_unix, expires_at_unix, \
+             bits_drop, no_owner, collected \
+             FROM map_drops \
+             WHERE map_id = $1 AND channel = $2 AND NOT collected \
+             ORDER BY handler",
+            map_id,
+            ch
+        )
+        .fetch_all(&pool)
+        .await?;
 
-            let now = current_unix_secs()?;
-            let mut active = Vec::with_capacity(rows.len());
-            for row in rows {
-                let mut drop = map_drop(row)?;
-                if drop.expires_at_unix > 0 && now >= drop.expires_at_unix {
-                    drop.collected = true;
-                }
-                if !drop.collected
-                    && drop.owner_expires_at_unix > 0
-                    && now >= drop.owner_expires_at_unix
-                {
-                    drop.no_owner = true;
-                }
-                if !drop.collected {
-                    active.push(drop);
-                }
+        let now = current_unix_secs()?;
+        let mut active = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut drop = map_drop(row)?;
+            if drop.expires_at_unix > 0 && now >= drop.expires_at_unix {
+                drop.collected = true;
             }
-            Ok(active)
-        })
+            if !drop.collected
+                && drop.owner_expires_at_unix > 0
+                && now >= drop.owner_expires_at_unix
+            {
+                drop.no_owner = true;
+            }
+            if !drop.collected {
+                active.push(drop);
+            }
+        }
+        Ok(active)
+    
     }
 
-    fn collect_drop(
+    async fn collect_drop(
         &self,
         character_id: u64,
         map_id: i16,
@@ -65,118 +65,83 @@ impl MapDropRepository for PgRepository {
         };
         let ch = i16::from(channel);
 
-        self.block_on(async move {
-            let mut tx = pool.begin().await?;
-            let drop_row = sqlx::query_as!(
-                DropDb,
-                "SELECT id, map_id, channel, handler, owner_character_id, owner_handler, \
-                 item_id, amount, x, y, owner_expires_at_unix, expires_at_unix, \
-                 bits_drop, no_owner, collected \
-                 FROM map_drops \
-                 WHERE map_id = $1 AND channel = $2 AND (handler = $3 OR handler = $4) \
-                 ORDER BY (handler = $3) DESC \
-                 LIMIT 1 \
-                 FOR UPDATE",
-                map_id,
-                ch,
-                raw_handler,
-                low_handler
-            )
-            .fetch_optional(&mut *tx)
-            .await?;
+        let mut tx = pool.begin().await?;
+        let drop_row = sqlx::query_as!(
+            DropDb,
+            "SELECT id, map_id, channel, handler, owner_character_id, owner_handler, \
+             item_id, amount, x, y, owner_expires_at_unix, expires_at_unix, \
+             bits_drop, no_owner, collected \
+             FROM map_drops \
+             WHERE map_id = $1 AND channel = $2 AND (handler = $3 OR handler = $4) \
+             ORDER BY (handler = $3) DESC \
+             LIMIT 1 \
+             FOR UPDATE",
+            map_id,
+            ch,
+            raw_handler,
+            low_handler
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
 
-            let Some(drop_raw) = drop_row else {
-                return Ok(DropCollectionResult::Missing);
-            };
+        let Some(drop_raw) = drop_row else {
+            return Ok(DropCollectionResult::Missing);
+        };
 
-            let drop_id = drop_raw.id;
-            let mut drop = map_drop(drop_raw)?;
+        let drop_id = drop_raw.id;
+        let mut drop = map_drop(drop_raw)?;
 
-            let now = current_unix_secs()?;
-            if drop.expires_at_unix > 0 && now >= drop.expires_at_unix {
-                drop.collected = true;
-            }
-            if !drop.collected && drop.owner_expires_at_unix > 0 && now >= drop.owner_expires_at_unix
-            {
-                drop.no_owner = true;
-            }
+        let now = current_unix_secs()?;
+        if drop.expires_at_unix > 0 && now >= drop.expires_at_unix {
+            drop.collected = true;
+        }
+        if !drop.collected && drop.owner_expires_at_unix > 0 && now >= drop.owner_expires_at_unix
+        {
+            drop.no_owner = true;
+        }
 
-            if drop.collected {
-                sqlx::query!("DELETE FROM map_drops WHERE id = $1", drop_id)
-                    .execute(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                return Ok(DropCollectionResult::Missing);
-            }
-
-            let char_row = sqlx::query!(
-                "SELECT current_x, current_y, inventory FROM characters WHERE id = $1 FOR UPDATE",
-                character_id_i64
-            )
-            .fetch_optional(&mut *tx)
-            .await?;
-
-            let Some(cr) = char_row else {
-                return Ok(DropCollectionResult::Missing);
-            };
-            let (char_x, char_y, inv_json) = (cr.current_x, cr.current_y, cr.inventory);
-
-            let dx = (i64::from(drop.x) - i64::from(char_x)).pow(2);
-            let dy = (i64::from(drop.y) - i64::from(char_y)).pow(2);
-            let distance = ((dx + dy) as f64).sqrt() as i64;
-            if distance >= 18_001 {
-                return Ok(DropCollectionResult::TooFarAway);
-            }
-
-            if drop.owner_id != 0 && drop.owner_id != character_id && !drop.no_owner {
-                return Ok(DropCollectionResult::NotTheOwner);
-            }
-
-            if drop.bits_drop {
-                let amount = drop.amount;
-                let mut inventory: InventorySnapshot =
-                    decode_jsonb(inv_json, "characters", "inventory", character_id_i64)?;
-                let delta = i64::from(amount.max(0));
-                inventory.bits = inventory.bits.saturating_add(delta);
-                let inv_ser = serde_json::to_value(&inventory)?;
-
-                sqlx::query!(
-                    "UPDATE characters SET bits = bits + $1, inventory = $2 WHERE id = $3",
-                    delta,
-                    &inv_ser,
-                    character_id_i64
-                )
+        if drop.collected {
+            sqlx::query!("DELETE FROM map_drops WHERE id = $1", drop_id)
                 .execute(&mut *tx)
                 .await?;
+            tx.commit().await?;
+            return Ok(DropCollectionResult::Missing);
+        }
 
-                sqlx::query!("DELETE FROM map_drops WHERE id = $1", drop_id)
-                    .execute(&mut *tx)
-                    .await?;
+        let char_row = sqlx::query!(
+            "SELECT current_x, current_y, inventory FROM characters WHERE id = $1 FOR UPDATE",
+            character_id_i64
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
 
-                let character = fetch_character_by_id_conn(&mut *tx, character_id_i64).await?;
-                tx.commit().await?;
-                return Ok(DropCollectionResult::BitsCollected {
-                    drop,
-                    amount,
-                    character,
-                });
-            }
+        let Some(cr) = char_row else {
+            return Ok(DropCollectionResult::Missing);
+        };
+        let (char_x, char_y, inv_json) = (cr.current_x, cr.current_y, cr.inventory);
 
+        let dx = (i64::from(drop.x) - i64::from(char_x)).pow(2);
+        let dy = (i64::from(drop.y) - i64::from(char_y)).pow(2);
+        let distance = ((dx + dy) as f64).sqrt() as i64;
+        if distance >= 18_001 {
+            return Ok(DropCollectionResult::TooFarAway);
+        }
+
+        if drop.owner_id != 0 && drop.owner_id != character_id && !drop.no_owner {
+            return Ok(DropCollectionResult::NotTheOwner);
+        }
+
+        if drop.bits_drop {
+            let amount = drop.amount;
             let mut inventory: InventorySnapshot =
                 decode_jsonb(inv_json, "characters", "inventory", character_id_i64)?;
-
-            if !add_inventory_item(&mut inventory.items, inventory.size, drop.item_id, drop.amount)
-            {
-                return Ok(DropCollectionResult::InventoryFull);
-            }
-
-            let item_id = drop.item_id;
-            let amount = i16::try_from(drop.amount.clamp(i32::from(i16::MIN), i32::from(i16::MAX)))
-                .unwrap_or(i16::MAX);
-
+            let delta = i64::from(amount.max(0));
+            inventory.bits = inventory.bits.saturating_add(delta);
             let inv_ser = serde_json::to_value(&inventory)?;
+
             sqlx::query!(
-                "UPDATE characters SET inventory = $1 WHERE id = $2",
+                "UPDATE characters SET bits = bits + $1, inventory = $2 WHERE id = $3",
+                delta,
                 &inv_ser,
                 character_id_i64
             )
@@ -189,16 +154,50 @@ impl MapDropRepository for PgRepository {
 
             let character = fetch_character_by_id_conn(&mut *tx, character_id_i64).await?;
             tx.commit().await?;
-            Ok(DropCollectionResult::ItemCollected {
+            return Ok(DropCollectionResult::BitsCollected {
                 drop,
-                item_id,
                 amount,
                 character,
-            })
+            });
+        }
+
+        let mut inventory: InventorySnapshot =
+            decode_jsonb(inv_json, "characters", "inventory", character_id_i64)?;
+
+        if !add_inventory_item(&mut inventory.items, inventory.size, drop.item_id, drop.amount)
+        {
+            return Ok(DropCollectionResult::InventoryFull);
+        }
+
+        let item_id = drop.item_id;
+        let amount = i16::try_from(drop.amount.clamp(i32::from(i16::MIN), i32::from(i16::MAX)))
+            .unwrap_or(i16::MAX);
+
+        let inv_ser = serde_json::to_value(&inventory)?;
+        sqlx::query!(
+            "UPDATE characters SET inventory = $1 WHERE id = $2",
+            &inv_ser,
+            character_id_i64
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query!("DELETE FROM map_drops WHERE id = $1", drop_id)
+            .execute(&mut *tx)
+            .await?;
+
+        let character = fetch_character_by_id_conn(&mut *tx, character_id_i64).await?;
+        tx.commit().await?;
+        Ok(DropCollectionResult::ItemCollected {
+            drop,
+            item_id,
+            amount,
+            character,
         })
+    
     }
 
-    fn spawn_drop(&self, mut drop: DropSummary) -> anyhow::Result<DropSummary> {
+    async fn spawn_drop(&self, mut drop: DropSummary) -> anyhow::Result<DropSummary> {
         let pool = self.pool().clone();
         let owner_character_id = if drop.owner_id == 0 {
             None
@@ -212,55 +211,54 @@ impl MapDropRepository for PgRepository {
         let lock_key: i64 =
             ((i64::from(drop.map_id) & 0xFFFF) << 16) | (i64::from(drop.channel) & 0xFFFF);
 
-        self.block_on(async move {
-            let mut tx = pool.begin().await?;
-            sqlx::query!("SELECT pg_advisory_xact_lock($1)", lock_key)
-                .execute(&mut *tx)
-                .await?;
-
-            let max_handler = sqlx::query!(
-                "SELECT MAX(handler) AS max_handler FROM map_drops WHERE map_id = $1 AND channel = $2",
-                drop.map_id,
-                ch
-            )
-            .fetch_one(&mut *tx)
+        let mut tx = pool.begin().await?;
+        sqlx::query!("SELECT pg_advisory_xact_lock($1)", lock_key)
+            .execute(&mut *tx)
             .await?;
 
-            let mut next_handler = max_handler
-                .max_handler
-                .map_or(49_200, |h| h.saturating_add(1).max(49_200));
-            if next_handler > 65_000 {
-                next_handler = 49_200;
-            }
-            drop.handler = i32_to_u32(next_handler, "map_drops.handler")?;
+        let max_handler = sqlx::query!(
+            "SELECT MAX(handler) AS max_handler FROM map_drops WHERE map_id = $1 AND channel = $2",
+            drop.map_id,
+            ch
+        )
+        .fetch_one(&mut *tx)
+        .await?;
 
-            let row = sqlx::query!(
-                "INSERT INTO map_drops \
-                 (map_id, channel, handler, owner_character_id, owner_handler, item_id, amount, \
-                  x, y, owner_expires_at_unix, expires_at_unix, bits_drop, no_owner, collected) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id",
-                drop.map_id,
-                ch,
-                next_handler,
-                owner_character_id,
-                owner_handler_i32,
-                drop.item_id,
-                drop.amount,
-                drop.x,
-                drop.y,
-                owner_exp_i64,
-                exp_i64,
-                drop.bits_drop,
-                drop.no_owner,
-                drop.collected
-            )
-            .fetch_one(&mut *tx)
-            .await?;
+        let mut next_handler = max_handler
+            .max_handler
+            .map_or(49_200, |h| h.saturating_add(1).max(49_200));
+        if next_handler > 65_000 {
+            next_handler = 49_200;
+        }
+        drop.handler = i32_to_u32(next_handler, "map_drops.handler")?;
 
-            tx.commit().await?;
-            drop.id = i64_to_u64(row.id, "map_drops.id")?;
-            Ok(drop)
-        })
+        let row = sqlx::query!(
+            "INSERT INTO map_drops \
+             (map_id, channel, handler, owner_character_id, owner_handler, item_id, amount, \
+              x, y, owner_expires_at_unix, expires_at_unix, bits_drop, no_owner, collected) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id",
+            drop.map_id,
+            ch,
+            next_handler,
+            owner_character_id,
+            owner_handler_i32,
+            drop.item_id,
+            drop.amount,
+            drop.x,
+            drop.y,
+            owner_exp_i64,
+            exp_i64,
+            drop.bits_drop,
+            drop.no_owner,
+            drop.collected
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        drop.id = i64_to_u64(row.id, "map_drops.id")?;
+        Ok(drop)
+    
     }
 }
 

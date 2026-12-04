@@ -120,7 +120,7 @@ async fn main() -> anyhow::Result<()> {
     let broadcast = Arc::new(SessionBroadcast::new());
 
     let backend = Arc::new(odmo_persistence::initialize_backend_for(ServiceRole::Game).await?);
-    let app = GameApplication::try_from_persistence(backend.game_persistence(portal_state_dir)?)?
+    let app = GameApplication::try_from_persistence(backend.game_persistence(portal_state_dir)?).await?
         .with_broadcast(broadcast.clone())
         .with_game_server(game_server_address, game_server_port);
 

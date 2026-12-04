@@ -15,7 +15,6 @@ mod portal_bridge;
 mod portal_repo;
 mod random_box_repo;
 
-use std::future::Future;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -797,15 +796,6 @@ impl PgRepository {
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
-    }
-
-    /// Bridge sync trait methods to async sqlx calls.
-    /// Uses `tokio::task::block_in_place` to safely block inside a multi-threaded tokio runtime.
-    pub(crate) fn block_on<F: Future>(&self, f: F) -> F::Output {
-        tokio::task::block_in_place(move || {
-            let handle = tokio::runtime::Handle::current();
-            handle.block_on(f)
-        })
     }
 
     async fn upsert_resource_hash(&self, hash_hex: Option<String>) -> anyhow::Result<()> {

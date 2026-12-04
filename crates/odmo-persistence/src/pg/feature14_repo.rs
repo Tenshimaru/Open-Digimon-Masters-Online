@@ -2,16 +2,16 @@ use odmo_application::Feature14Repository;
 
 use super::PgRepository;
 
+#[async_trait::async_trait]
 impl Feature14Repository for PgRepository {
-    fn upsert_damage_skin(
+    async fn upsert_damage_skin(
         &self,
         character_id: u64,
         skin_type: i16,
         skin_id: i32,
         equipped_slot: Option<i16>,
     ) -> anyhow::Result<()> {
-        self.block_on(async {
-            sqlx::query!(
+                    sqlx::query!(
                 "INSERT INTO character_damage_skins (character_id, skin_type, skin_id, equipped_slot)
                  VALUES ($1, $2, $3, $4)
                  ON CONFLICT (character_id, skin_id)
@@ -24,12 +24,11 @@ impl Feature14Repository for PgRepository {
             .execute(&self.pool)
             .await?;
             Ok(())
-        })
+        
     }
 
-    fn claim_recompense(&self, character_id: u64, reward_id: i32) -> anyhow::Result<bool> {
-        self.block_on(async {
-            let result = sqlx::query!(
+    async fn claim_recompense(&self, character_id: u64, reward_id: i32) -> anyhow::Result<bool> {
+                    let result = sqlx::query!(
                 "INSERT INTO character_recompenses (character_id, reward_id, status)
                  VALUES ($1, $2, 1)
                  ON CONFLICT (character_id, reward_id)
@@ -41,12 +40,11 @@ impl Feature14Repository for PgRepository {
             .execute(&self.pool)
             .await?;
             Ok(result.rows_affected() > 0)
-        })
+        
     }
 
-    fn list_presets(&self, character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
-        self.block_on(async {
-            let rows = sqlx::query!(
+    async fn list_presets(&self, character_id: u64) -> anyhow::Result<Vec<(i16, bool, String, i32)>> {
+                    let rows = sqlx::query!(
                 "SELECT preset_slot, unlocked, name, value
                  FROM character_presets
                  WHERE character_id = $1
@@ -59,10 +57,10 @@ impl Feature14Repository for PgRepository {
                 .into_iter()
                 .map(|r| (r.preset_slot, r.unlocked, r.name, r.value))
                 .collect())
-        })
+        
     }
 
-    fn upsert_circuit_module(
+    async fn upsert_circuit_module(
         &self,
         character_id: u64,
         module_index: i32,
@@ -70,8 +68,7 @@ impl Feature14Repository for PgRepository {
         item_record: &[u8],
         equipped_slot: Option<i16>,
     ) -> anyhow::Result<()> {
-        self.block_on(async {
-            sqlx::query!(
+                    sqlx::query!(
                 "INSERT INTO character_circuit_modules (character_id, module_index, flag, item_record, equipped_slot)
                  VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (character_id, module_index)
@@ -85,10 +82,10 @@ impl Feature14Repository for PgRepository {
             .execute(&self.pool)
             .await?;
             Ok(())
-        })
+        
     }
 
-    fn upsert_explore_slot(
+    async fn upsert_explore_slot(
         &self,
         character_id: u64,
         slot_key: i32,
@@ -98,8 +95,7 @@ impl Feature14Repository for PgRepository {
         started_at_unix: i64,
         duration_secs: i32,
     ) -> anyhow::Result<()> {
-        self.block_on(async {
-            sqlx::query!(
+                    sqlx::query!(
                 "INSERT INTO character_explore_slots (character_id, slot_key, unlocked, digimon_type, flag, started_at_unix, duration_secs)
                  VALUES ($1, $2, $3, $4, $5, $6, $7)
                  ON CONFLICT (character_id, slot_key)
@@ -115,18 +111,17 @@ impl Feature14Repository for PgRepository {
             .execute(&self.pool)
             .await?;
             Ok(())
-        })
+        
     }
 
-    fn upsert_breakthrough(
+    async fn upsert_breakthrough(
         &self,
         character_id: u64,
         partner_slot: i16,
         level: i32,
         exp: i32,
     ) -> anyhow::Result<()> {
-        self.block_on(async {
-            sqlx::query!(
+                    sqlx::query!(
                 "INSERT INTO character_breakthroughs (character_id, partner_slot, level, exp)
                  VALUES ($1, $2, $3, $4)
                  ON CONFLICT (character_id, partner_slot)
@@ -139,17 +134,16 @@ impl Feature14Repository for PgRepository {
             .execute(&self.pool)
             .await?;
             Ok(())
-        })
+        
     }
 
-    fn increment_make_limit(
+    async fn increment_make_limit(
         &self,
         character_id: u64,
         limit_key: i32,
         reset_key: &str,
     ) -> anyhow::Result<i32> {
-        self.block_on(async {
-            let row = sqlx::query!(
+                    let row = sqlx::query!(
                 "INSERT INTO character_make_limits (character_id, limit_key, used_count, reset_key)
                  VALUES ($1, $2, 1, $3)
                  ON CONFLICT (character_id, limit_key, reset_key)
@@ -162,6 +156,6 @@ impl Feature14Repository for PgRepository {
             .fetch_one(&self.pool)
             .await?;
             Ok(row.used_count)
-        })
+        
     }
 }

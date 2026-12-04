@@ -319,7 +319,7 @@ async fn pg_rejected_channel_change_preserves_presence_and_session() -> anyhow::
         .channel;
     let store = db.portal_store();
     store.upsert_map_presence(&before).await?;
-    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone()))?;
+    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone())).await?;
     sqlx::query("CREATE FUNCTION reject_channel_change() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'channel change rejected'; END; $$ LANGUAGE plpgsql")
         .execute(db.pool()).await?;
     sqlx::query("CREATE TRIGGER reject_channel_change BEFORE UPDATE OF channel ON characters FOR EACH ROW EXECUTE FUNCTION reject_channel_change()")
@@ -492,7 +492,7 @@ async fn json_channel_replacement_failure_preserves_memory_file_and_presence() -
         },
         repo.clone(),
         bridge.clone(),
-    )?;
+    ).await?;
     let original = fs::read(repo.path())?;
     let held = fs::OpenOptions::new()
         .read(true)
@@ -639,7 +639,7 @@ async fn replacing_unified_bridge_departure_uses_the_supplied_store() -> anyhow:
     let before = repo.character_by_id(100).await?.unwrap();
     db.portal_store().upsert_map_presence(&before).await?;
     replacement.upsert_map_presence(&before).await?;
-    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone()))?
+    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone())).await?
         .with_portal_bridge(replacement.clone());
     let mut session = GameSession::new(300);
     session.account_id = Some(before.account_id);
@@ -695,7 +695,7 @@ async fn sequential_json_departure_propagates_cleanup_failure_after_location_com
         },
         repo.clone(),
         bridge.clone(),
-    )?;
+    ).await?;
     let mut session = GameSession::new(300);
     session.account_id = Some(before.account_id);
     session.character_id = Some(before.id);
@@ -725,7 +725,7 @@ async fn pg_warp_rolls_back_location_when_presence_delete_fails() -> anyhow::Res
     let before = repo.character_by_id(100).await?.expect("seeded character");
     store.upsert_map_presence(&before).await?;
     let backend = odmo_persistence::PersistenceBackend::Pg(repo.clone());
-    let app = GameApplication::try_from_persistence(backend.game_persistence(PathBuf::new())?)?;
+    let app = GameApplication::try_from_persistence(backend.game_persistence(PathBuf::new())?).await?;
     sqlx::query("CREATE FUNCTION reject_presence_delete() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'presence deletion rejected'; END; $$ LANGUAGE plpgsql")
         .execute(db.pool()).await?;
     sqlx::query("CREATE TRIGGER reject_presence_delete BEFORE DELETE ON map_presence FOR EACH ROW EXECUTE FUNCTION reject_presence_delete()")
@@ -859,7 +859,7 @@ async fn rejected_warp_preserves_presence_location_and_session_views() -> anyhow
         odmo_types::DEFAULT_PARTNER_MODEL_ID,
     ).await?;
     store.upsert_map_presence(&neighbor).await?;
-    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone()))?;
+    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone())).await?;
     sqlx::query(
         "CREATE FUNCTION reject_map_transition() RETURNS trigger AS $$ \
          BEGIN RAISE EXCEPTION 'map transition rejected'; END; $$ LANGUAGE plpgsql",

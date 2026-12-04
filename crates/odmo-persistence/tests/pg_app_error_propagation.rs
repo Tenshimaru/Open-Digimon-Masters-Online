@@ -288,7 +288,7 @@ async fn game_app_try_new_fails_on_closed_pool_or_corrupt_guilds() -> anyhow::Re
         },
         repo.clone(),
         PortalBridge::from_store(db.portal_store()),
-    )
+    ).await
     .err()
     .expect("try_new must fail on corrupt guild JSONB");
     assert!(
@@ -307,7 +307,7 @@ async fn game_app_try_new_fails_on_closed_pool_or_corrupt_guilds() -> anyhow::Re
             },
             repo.clone(),
             PortalBridge::from_store(db.portal_store()),
-        )
+        ).await
         .is_ok()
     );
 
@@ -319,7 +319,7 @@ async fn game_app_try_new_fails_on_closed_pool_or_corrupt_guilds() -> anyhow::Re
             },
             repo,
             PortalBridge::from_store(db.portal_store()),
-        )
+        ).await
         .is_err()
     );
 
@@ -351,7 +351,7 @@ async fn game_app_economy_never_pays_or_sells_for_zero_on_catalog_error() -> any
         },
         repo.clone(),
         PortalBridge::from_store(db.portal_store()),
-    )?;
+    ).await?;
 
     let mut session = GameSession::new(300);
     session.account_id = Some(1);
@@ -535,7 +535,7 @@ async fn game_app_tamer_shop_buy_never_charges_buyer_if_seller_lookup_fails() ->
         },
         repo.clone(),
         PortalBridge::from_store(db.portal_store()),
-    )?;
+    ).await?;
     let mut session = GameSession::new(301);
     session.account_id = Some(1);
     session.character_id = Some(100);
@@ -585,7 +585,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
             },
             repo,
             PortalBridge::from_store(store),
-        )?;
+        ).await?;
         let mut session = GameSession::new(400);
         let err = app
             .handle_request(
@@ -610,7 +610,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
             },
             repo.clone(),
             PortalBridge::from_store(db.portal_store()),
-        )?;
+        ).await?;
 
         // With account_id = None, ComplementarInformation skips update_welcome_flag cleanly.
         let mut no_acc_session = GameSession::new(401);
@@ -641,7 +641,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
             },
             repo.clone(),
             PortalBridge::from_store(db.portal_store()),
-        )?;
+        ).await?;
 
         let mut session = GameSession::new(403);
         session.account_id = Some(1);
@@ -731,7 +731,7 @@ async fn game_app_entry_revive_inspect_and_map_transition_propagate_storage_erro
             },
             repo.clone(),
             PortalBridge::from_store(db.portal_store()),
-        )?
+        ).await?
         .with_broadcast(broadcast);
 
         let mut leader_session = GameSession::new(404);

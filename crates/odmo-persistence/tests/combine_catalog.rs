@@ -42,7 +42,7 @@ async fn json_digi_combine_catalog_returns_seeded_catalog() {
     // Binding to the explicit `odmo_types` type proves the return value never
     // carries a protocol type across the persistence boundary.
     let catalog: DigiCombineCatalog = repo
-        .digi_combine_catalog()
+        .digi_combine_catalog().await
         .expect("digi combine catalog available");
 
     assert_eq!(catalog.rank_rows.len(), 2, "two seeded rank rows");
@@ -78,7 +78,7 @@ async fn json_union_combine_catalog_returns_seeded_catalog() {
     // `UnionCombineCatalog` aliases `DigiCombineCatalog`; bind it explicitly to
     // keep the boundary type visible at the call site.
     let catalog: UnionCombineCatalog = repo
-        .union_combine_catalog()
+        .union_combine_catalog().await
         .expect("union combine catalog available");
 
     assert_eq!(catalog.rank_rows.len(), 2, "two seeded rank rows");
@@ -93,7 +93,7 @@ async fn json_random_box_rewards_returns_seeded_pool() {
     let repo = fresh_json_repository();
 
     let rewards: Vec<RandomBoxReward> = repo
-        .random_box_rewards()
+        .random_box_rewards().await
         .expect("random box pool available");
 
     assert_eq!(rewards.len(), 3, "three seeded weighted rewards");
@@ -115,22 +115,22 @@ async fn json_random_box_rewards_returns_seeded_pool() {
 async fn json_map_105_shops_and_smoke_tamer_quest_seed_are_consistent() {
     let repo = fresh_json_repository();
 
-    let s90921 = repo.shop_by_npc(90921, 105).unwrap().expect("90921 shop");
+    let s90921 = repo.shop_by_npc(90921, 105).await.unwrap().expect("90921 shop");
     assert_eq!(s90921.items.len(), 1);
     assert_eq!(s90921.items[0].item_id, 40001);
 
-    let s90924 = repo.shop_by_npc(90924, 105).unwrap().expect("90924 shop");
+    let s90924 = repo.shop_by_npc(90924, 105).await.unwrap().expect("90924 shop");
     assert_eq!(s90924.items.len(), 27);
     assert_eq!(s90924.items[0].item_id, 12001);
     assert_eq!(s90924.items[26].item_id, 508);
 
-    let s90927 = repo.shop_by_npc(90927, 105).unwrap().expect("90927 shop");
+    let s90927 = repo.shop_by_npc(90927, 105).await.unwrap().expect("90927 shop");
     assert_eq!(s90927.items.len(), 5);
     assert_eq!(s90927.items[0].item_id, 9000);
     assert_eq!(s90927.items[0].buy_price, 2000);
     assert_eq!(s90927.items[0].sell_price, 100);
 
-    let s91208 = repo.shop_by_npc(91208, 105).unwrap().expect("91208 shop");
+    let s91208 = repo.shop_by_npc(91208, 105).await.unwrap().expect("91208 shop");
     assert_eq!(s91208.shop_type, 14);
     assert_eq!(s91208.items[0].item_index, 87);
     assert_eq!(s91208.items[0].item_id, 80901);
@@ -270,16 +270,16 @@ async fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
         assert_eq!(smoke.inventory.items[3].amount, 5);
 
         // Verify Map 105 & canonical portals from snapshot.
-        let p3004 = repo.portal_by_id(3004).unwrap().expect("3004");
+        let p3004 = repo.portal_by_id(3004).await.unwrap().expect("3004");
         assert_eq!((p3004.destination_map_id, p3004.destination_x, p3004.destination_y), (105, 46_521, 3_374));
-        let p4001 = repo.portal_by_id(4001).unwrap().expect("4001");
+        let p4001 = repo.portal_by_id(4001).await.unwrap().expect("4001");
         assert_eq!((p4001.destination_map_id, p4001.destination_x, p4001.destination_y), (105, 39_375, 30_935));
-        let p20001 = repo.portal_by_id(20001).unwrap().expect("20001");
+        let p20001 = repo.portal_by_id(20001).await.unwrap().expect("20001");
         assert_eq!((p20001.destination_map_id, p20001.destination_x, p20001.destination_y), (1303, 68_321, 39_426));
-        assert_eq!(repo.portal_by_id(105001).unwrap().unwrap().destination_map_id, 3);
-        assert_eq!(repo.portal_by_id(105002).unwrap().unwrap().destination_map_id, 110);
-        assert_eq!(repo.portal_by_id(110001).unwrap().unwrap().destination_map_id, 105);
-        assert_eq!(repo.portal_by_id(200002).unwrap().unwrap().destination_map_id, 105);
+        assert_eq!(repo.portal_by_id(105001).await.unwrap().unwrap().destination_map_id, 3);
+        assert_eq!(repo.portal_by_id(105002).await.unwrap().unwrap().destination_map_id, 110);
+        assert_eq!(repo.portal_by_id(110001).await.unwrap().unwrap().destination_map_id, 105);
+        assert_eq!(repo.portal_by_id(200002).await.unwrap().unwrap().destination_map_id, 105);
 
         repo.update_user_settings(
             300,
@@ -306,7 +306,7 @@ async fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
                 items: vec![ItemRecord::new(5101, 3)],
                 created_at_unix: 100,
                 expires_at_unix: 9_999_999_999_u64.min(u32::MAX as u64) as u32,
-            })
+            }).await
             .unwrap();
         assert_ne!(mail.id, 0);
 
@@ -321,7 +321,7 @@ async fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
                 ..GuildMemberSnapshot::default()
             }],
             ..GuildSnapshot::default()
-        })
+        }).await
         .unwrap();
 
         mail.id
@@ -339,26 +339,26 @@ async fn json_mail_settings_guild_portals_and_defaults_persist_across_reopen() {
         reloaded_smoke.guild.as_ref().map(|g| g.name.as_str()),
         Some("Vanguard")
     );
-    assert_eq!(reopened.load_guilds().unwrap().len(), 1);
+    assert_eq!(reopened.load_guilds().await.unwrap().len(), 1);
 
-    let mails = reopened.list_mails_by_character(300).unwrap();
+    let mails = reopened.list_mails_by_character(300).await.unwrap();
     assert_eq!(mails.len(), 1);
     assert_eq!(mails[0].id, smoke);
     let pre_withdraw = reopened
-        .withdraw_mail_attachments(300, smoke)
+        .withdraw_mail_attachments(300, smoke).await
         .unwrap()
         .expect("attachments");
     assert_eq!(pre_withdraw.bits, 2_500);
     assert_eq!(pre_withdraw.items.len(), 1);
-    let (removed, failed) = reopened.delete_mails(300, &[smoke]).unwrap();
+    let (removed, failed) = reopened.delete_mails(300, &[smoke]).await.unwrap();
     assert_eq!(removed, vec![smoke]);
     assert!(failed.is_empty());
 
-    reopened.delete_guild(55, &[300]).unwrap();
+    reopened.delete_guild(55, &[300]).await.unwrap();
     let reopened2 = JsonRepository::open_or_create(path).expect("reopen after delete");
-    assert!(reopened2.load_guilds().unwrap().is_empty());
+    assert!(reopened2.load_guilds().await.unwrap().is_empty());
     assert!(reopened2.character_by_id(300).await.unwrap().unwrap().guild.is_none());
-    assert!(reopened2.list_mails_by_character(300).unwrap().is_empty());
+    assert!(reopened2.list_mails_by_character(300).await.unwrap().is_empty());
 }
 
 #[tokio::test]
