@@ -1367,6 +1367,7 @@ impl CharacterRepository for PgRepository {
         let slots_json = serde_json::to_value(&partner_slots)?;
 
         async move {
+            let mut tx = pool.begin().await?;
             if let Some(active) = active {
                 sqlx::query!(
                     "UPDATE characters SET \
@@ -1387,7 +1388,7 @@ impl CharacterRepository for PgRepository {
                     &slots_json,
                     character_id_i64,
                 )
-                .execute(&pool)
+                .execute(&mut *tx)
                 .await?;
             } else {
                 sqlx::query!(
@@ -1396,9 +1397,68 @@ impl CharacterRepository for PgRepository {
                     &slots_json,
                     character_id_i64,
                 )
-                .execute(&pool)
+                .execute(&mut *tx)
                 .await?;
             }
+
+            sqlx::query!(
+                "DELETE FROM character_partners WHERE character_id = $1",
+                character_id_i64,
+            )
+            .execute(&mut *tx)
+            .await?;
+
+            for partner in &partner_slots {
+                let slot_i16 = i16::from(partner.slot.max(1));
+                let is_active = partner.slot == partner_current_slot;
+                let evolutions_json = serde_json::to_value(&partner.evolutions)?;
+                let buffs_json = serde_json::to_value(&partner.active_buffs)?;
+                sqlx::query!(
+                    "INSERT INTO character_partners ( \
+                         character_id, slot, is_active, digimon_type, model, name, level, size, \
+                         hatch_grade, hp, ds, current_hp, current_ds, at, de, fs, ev, cc, ms, \
+                         as_value, ht, ar, bl, clone_level, ride_unlocked, ride_speed, \
+                         evolutions, active_buffs \
+                     ) VALUES ( \
+                         $1, $2, $3, $4, $5, $6, $7, $8, \
+                         $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, \
+                         $20, $21, $22, $23, $24, $25, $26, \
+                         $27, $28 \
+                     )",
+                    character_id_i64,
+                    slot_i16,
+                    is_active,
+                    partner.digimon_type.max(1),
+                    partner.model.max(1),
+                    &partner.name,
+                    i16::from(partner.level.max(1)),
+                    partner.size.max(0),
+                    i16::from(partner.hatch_grade.clamp(1, 6)),
+                    partner.hp.max(1),
+                    partner.ds.max(1),
+                    partner.current_hp.max(0),
+                    partner.current_ds.max(0),
+                    partner.at.max(0),
+                    partner.de.max(0),
+                    partner.fs.max(0),
+                    partner.ev.max(0),
+                    partner.cc.max(0),
+                    partner.ms.max(0),
+                    partner.as_value.max(0),
+                    partner.ht.max(0),
+                    partner.ar.max(0),
+                    partner.bl.max(0),
+                    i32::from(partner.clone_level.max(1)),
+                    false,
+                    0i32,
+                    &evolutions_json,
+                    &buffs_json,
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+
+            tx.commit().await?;
             Ok(())
         }.await
     }
