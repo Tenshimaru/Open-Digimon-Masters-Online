@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM character_items WHERE character_id = $1 AND container_kind = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cbb80aed0815ef50bdb5915306c182ac2d18d4e29ef93996332e56453f7e3079"
+}
