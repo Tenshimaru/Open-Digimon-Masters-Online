@@ -370,11 +370,11 @@ impl EphemeralPostgres {
         let deadline = Instant::now() + timeout;
         let port_str = self.port.to_string();
         while Instant::now() < deadline {
-            if let Some(child) = self.child.as_mut() {
-                if let Some(exit) = child.try_wait().context("failed to poll postgres process")? {
-                    let log_tail = std::fs::read_to_string(&self.log_file).unwrap_or_default();
-                    bail!("postgres exited early ({exit})\nlog:\n{log_tail}");
-                }
+            if let Some(child) = self.child.as_mut()
+                && let Some(exit) = child.try_wait().context("failed to poll postgres process")?
+            {
+                let log_tail = std::fs::read_to_string(&self.log_file).unwrap_or_default();
+                bail!("postgres exited early ({exit})\nlog:\n{log_tail}");
             }
             let status = Command::new(self.bin("pg_isready"))
                 .args(["-h", "127.0.0.1", "-p", &port_str, "-U", "postgres", "-q"])
@@ -440,10 +440,10 @@ impl Drop for EphemeralPostgres {
 fn resolve_pg_bin_dir() -> anyhow::Result<PathBuf> {
     let mut candidates = Vec::new();
     for env_key in ["ODMO_PG_BIN_DIR", "ODMO_PG_BIN", "PG_BIN_DIR"] {
-        if let Ok(val) = std::env::var(env_key) {
-            if !val.trim().is_empty() {
-                candidates.push(PathBuf::from(val));
-            }
+        if let Ok(val) = std::env::var(env_key)
+            && !val.trim().is_empty()
+        {
+            candidates.push(PathBuf::from(val));
         }
     }
     if let Ok(path_var) = std::env::var("PATH") {

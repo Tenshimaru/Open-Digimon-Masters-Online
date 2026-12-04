@@ -1041,6 +1041,7 @@ fn write_partner_stats_144(writer: &mut PacketWriter, partner: &odmo_types::Part
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_partner_enchant_arrays(
     writer: &mut PacketWriter,
     at_val: u16,
@@ -2578,25 +2579,13 @@ pub struct SkillRangeTarget {
     pub blob: [u8; 40],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkillRangeSkillDmgPacket {
     pub caster: u32,
     pub flag: u8,
     pub primary_target: u32,
     pub attackers: Vec<SkillRangeAttacker>,
     pub targets: Vec<SkillRangeTarget>,
-}
-
-impl Default for SkillRangeSkillDmgPacket {
-    fn default() -> Self {
-        Self {
-            caster: 0,
-            flag: 0,
-            primary_target: 0,
-            attackers: Vec::new(),
-            targets: Vec::new(),
-        }
-    }
 }
 
 impl SkillRangeSkillDmgPacket {
@@ -16250,7 +16239,7 @@ mod tests {
         assert_eq!(&raw.payload[31..33], &[1, 0]); // tamer count
         assert_eq!(&raw.payload[33..43], &[8, 9, 0, 0, 0, 10, 0, 2, 0, b'a']);
         assert_eq!(&raw.payload[43..52], &[b'b', 11, 0, 0, 0, 12, 0, 1, 0]);
-        assert_eq!(&raw.payload[52..53], &[b'c']);
+        assert_eq!(&raw.payload[52..53], b"c");
         assert_eq!(&raw.payload[53..54], &[13]);
         assert_eq!(&raw.payload[54..56], &[1, 0]); // cur-clear count
         assert_eq!(&raw.payload[56..61], &[14, 15, 0, 0, 0]);
@@ -18672,8 +18661,8 @@ mod tests {
         assert_eq!(raw.packet_type, game::DIGIMON_DECREASE_INCHANT);
         assert_eq!(raw.payload.len(), 30);
         assert_eq!(&raw.payload[..2], &[4, 0]);
-        assert_eq!(&raw.payload[2..16], &(0u16..7).map(|v| v.to_le_bytes()).flatten().collect::<Vec<u8>>()[..]);
-        assert_eq!(&raw.payload[16..30], &(10u16..17).map(|v| v.to_le_bytes()).flatten().collect::<Vec<u8>>()[..]);
+        assert_eq!(&raw.payload[2..16], &(0u16..7).flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()[..]);
+        assert_eq!(&raw.payload[16..30], &(10u16..17).flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()[..]);
     }
 
     #[test]
@@ -18691,8 +18680,8 @@ mod tests {
         assert_eq!(raw.payload.len(), 34);
         assert_eq!(&raw.payload[..2], &[0xBB, 0xAA]);
         assert_eq!(&raw.payload[4..6], &[2, 0]);
-        assert_eq!(&raw.payload[6..20], &(0u16..7).map(|v| v.to_le_bytes()).flatten().collect::<Vec<u8>>()[..]);
-        assert_eq!(&raw.payload[20..34], &(10u16..17).map(|v| v.to_le_bytes()).flatten().collect::<Vec<u8>>()[..]);
+        assert_eq!(&raw.payload[6..20], &(0u16..7).flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()[..]);
+        assert_eq!(&raw.payload[20..34], &(10u16..17).flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()[..]);
     }
 
     #[test]
@@ -21863,7 +21852,9 @@ mod tests {
     fn read_fixed_wide(reader: &mut PacketReader, units: usize) -> String {
         let bytes = reader.read_bytes(units * 2).expect("fixed wide block");
         let codes: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&u| u != 0)
             .collect();

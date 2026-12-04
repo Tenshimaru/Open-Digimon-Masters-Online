@@ -378,7 +378,9 @@ pub(crate) fn row_to_character(row: CharacterDb) -> anyhow::Result<CharacterSumm
         && bitmap.len() == 1152
     {
         quest_progress.completed_data = bitmap
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
     }

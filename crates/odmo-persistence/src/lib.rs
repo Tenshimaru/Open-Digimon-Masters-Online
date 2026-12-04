@@ -277,9 +277,10 @@ pub async fn initialize_backend() -> anyhow::Result<PersistenceBackend> {
 /// 2. `ODMO_DEV_MODE=1` -> JSON file (development)
 /// 3. Neither set -> explicit startup error
 pub async fn initialize_backend_for(role: ServiceRole) -> anyhow::Result<PersistenceBackend> {
-    if let Ok(database_url) = std::env::var("ODMO_DATABASE_URL") {
-        if !database_url.trim().is_empty() {
-            tracing::info!(service = role.application_name(), "using PostgreSQL persistence");
+    if let Ok(database_url) = std::env::var("ODMO_DATABASE_URL")
+        && !database_url.trim().is_empty()
+    {
+        tracing::info!(service = role.application_name(), "using PostgreSQL persistence");
             let pg = pg::PgRepository::open_for(&database_url, role)
                 .await
                 .context("failed to connect to PostgreSQL")?;
@@ -293,7 +294,6 @@ pub async fn initialize_backend_for(role: ServiceRole) -> anyhow::Result<Persist
                     .context("failed to seed PostgreSQL demo data")?;
             }
             return Ok(PersistenceBackend::Pg(Arc::new(pg)));
-        }
     }
 
     if std::env::var("ODMO_DEV_MODE").is_ok() {
