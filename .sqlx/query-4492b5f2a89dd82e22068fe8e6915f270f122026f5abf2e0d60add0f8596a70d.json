@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO character_items (character_id, container_kind, slot_idx, item_id, amount, record_bytes) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (character_id, container_kind, slot_idx) DO UPDATE SET item_id = EXCLUDED.item_id, amount = EXCLUDED.amount, record_bytes = EXCLUDED.record_bytes",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Int2",
+        "Int4",
+        "Int4",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4492b5f2a89dd82e22068fe8e6915f270f122026f5abf2e0d60add0f8596a70d"
+}

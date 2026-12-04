@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO character_containers (character_id, container_kind, size_slots) VALUES ($1, $2, $3) ON CONFLICT (character_id, container_kind) DO UPDATE SET size_slots = EXCLUDED.size_slots",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c1e71161209431c6e0b108d7e42be1abdeee4a367a74d755fb3df0507cf5ba8d"
+}

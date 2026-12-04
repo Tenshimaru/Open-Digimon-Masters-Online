@@ -1115,14 +1115,17 @@ impl CharacterRepository for PgRepository {
         let bits = inventory.bits.max(0);
         let inv_json = serde_json::to_value(&inventory)?;
         async move {
+            let mut tx = pool.begin().await?;
             sqlx::query!(
                 "UPDATE characters SET inventory = $1, bits = $2 WHERE id = $3",
                 &inv_json,
                 bits,
                 character_id_i64,
             )
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+            sync_character_container(&mut tx, character_id_i64, 0, &inventory).await?;
+            tx.commit().await?;
             Ok(())
         }.await
     }
@@ -1173,13 +1176,16 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let inv_json = serde_json::to_value(&extra_inventory)?;
         async move {
+            let mut tx = pool.begin().await?;
             sqlx::query!(
                 "UPDATE characters SET extra_inventory = $1 WHERE id = $2",
                 &inv_json,
                 character_id_i64,
             )
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+            sync_character_container(&mut tx, character_id_i64, 2, &extra_inventory).await?;
+            tx.commit().await?;
             Ok(())
         }.await
     }
@@ -1193,13 +1199,16 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let wh_json = serde_json::to_value(&warehouse)?;
         async move {
+            let mut tx = pool.begin().await?;
             sqlx::query!(
                 "UPDATE characters SET warehouse = $1 WHERE id = $2",
                 &wh_json,
                 character_id_i64,
             )
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+            sync_character_container(&mut tx, character_id_i64, 1, &warehouse).await?;
+            tx.commit().await?;
             Ok(())
         }.await
     }
@@ -1213,14 +1222,17 @@ impl CharacterRepository for PgRepository {
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
         let awh_json = serde_json::to_value(&account_warehouse)?;
         async move {
+            let mut tx = pool.begin().await?;
             sqlx::query!(
                 "UPDATE characters SET account_warehouse = $1 \
                  WHERE account_id = (SELECT account_id FROM characters WHERE id = $2)",
                 &awh_json,
                 character_id_i64,
             )
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+            sync_account_warehouse(&mut tx, character_id_i64, &account_warehouse).await?;
+            tx.commit().await?;
             Ok(())
         }.await
     }
@@ -2154,4 +2166,127 @@ impl CharacterAccountRepository for PgRepository {
     async fn account_by_id(&self, account_id: AccountId) -> anyhow::Result<Option<Account>> {
         odmo_application::account::AccountRepository::account_by_id(self, account_id).await
     }
+}
+
+fn normalize_item_record_69(raw: &[u8]) -> Vec<u8> {
+    let mut out = raw.to_vec();
+    if out.len() > 69 {
+        out.truncate(69);
+    } else if out.len() < 69 {
+        out.resize(69, 0);
+    }
+    out
+}
+
+async fn sync_character_container(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    character_id: i64,
+    container_kind: i16,
+    snapshot: &InventorySnapshot,
+) -> anyhow::Result<()> {
+    let size_slots = i32::from(snapshot.size);
+    sqlx::query!(
+        "INSERT INTO character_containers (character_id, container_kind, size_slots) \
+         VALUES ($1, $2, $3) \
+         ON CONFLICT (character_id, container_kind) DO UPDATE \
+         SET size_slots = EXCLUDED.size_slots",
+        character_id,
+        container_kind,
+        size_slots,
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query!(
+        "DELETE FROM character_items WHERE character_id = $1 AND container_kind = $2",
+        character_id,
+        container_kind,
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    for (idx, item) in snapshot.items.iter().enumerate() {
+        if item.item_id <= 0 || item.amount <= 0 {
+            continue;
+        }
+        let slot_idx = i16::try_from(idx).unwrap_or(0).max(0);
+        let record_bytes = normalize_item_record_69(&item.record);
+        sqlx::query!(
+            "INSERT INTO character_items (character_id, container_kind, slot_idx, item_id, amount, record_bytes) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (character_id, container_kind, slot_idx) DO UPDATE \
+             SET item_id = EXCLUDED.item_id, amount = EXCLUDED.amount, record_bytes = EXCLUDED.record_bytes",
+            character_id,
+            container_kind,
+            slot_idx,
+            item.item_id,
+            item.amount,
+            &record_bytes,
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
+}
+
+async fn sync_account_warehouse(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    character_id: i64,
+    snapshot: &InventorySnapshot,
+) -> anyhow::Result<()> {
+    let row = sqlx::query!(
+        "SELECT account_id FROM characters WHERE id = $1",
+        character_id,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let account_id = row.account_id;
+    let size_slots = i32::from(snapshot.size);
+    let bits = snapshot.bits.max(0);
+
+    sqlx::query!(
+        "INSERT INTO account_warehouses (account_id, size_slots, bits) \
+         VALUES ($1, $2, $3) \
+         ON CONFLICT (account_id) DO UPDATE \
+         SET size_slots = EXCLUDED.size_slots, bits = EXCLUDED.bits",
+        account_id,
+        size_slots,
+        bits,
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query!(
+        "DELETE FROM account_warehouse_items WHERE account_id = $1",
+        account_id,
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    for (idx, item) in snapshot.items.iter().enumerate() {
+        if item.item_id <= 0 || item.amount <= 0 {
+            continue;
+        }
+        let slot_idx = i16::try_from(idx).unwrap_or(0).max(0);
+        let record_bytes = normalize_item_record_69(&item.record);
+        sqlx::query!(
+            "INSERT INTO account_warehouse_items (account_id, slot_idx, item_id, amount, record_bytes) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (account_id, slot_idx) DO UPDATE \
+             SET item_id = EXCLUDED.item_id, amount = EXCLUDED.amount, record_bytes = EXCLUDED.record_bytes",
+            account_id,
+            slot_idx,
+            item.item_id,
+            item.amount,
+            &record_bytes,
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
 }
