@@ -146,16 +146,31 @@ async fn main() -> anyhow::Result<()> {
                 let idle = u32::try_from(pool.num_idle()).unwrap_or(u32::MAX);
                 let active = size.saturating_sub(idle);
                 let max_connections = pool.options().get_max_connections();
+                let telemetry = pg.telemetry_snapshot();
                 if max_connections > 0 && active.saturating_mul(100) >= max_connections.saturating_mul(80) {
                     warn!(
                         active,
                         idle,
                         size,
                         max_connections,
+                        hydrate_calls = telemetry.hydrate_calls,
+                        hydrate_avg_us = telemetry.hydrate_avg_us,
+                        asset_cache_hits = telemetry.asset_cache_hits,
+                        asset_cache_misses = telemetry.asset_cache_misses,
                         "PostgreSQL connection pool utilization >= 80%"
                     );
                 } else {
-                    debug!(active, idle, size, max_connections, "PostgreSQL pool telemetry");
+                    debug!(
+                        active,
+                        idle,
+                        size,
+                        max_connections,
+                        hydrate_calls = telemetry.hydrate_calls,
+                        hydrate_avg_us = telemetry.hydrate_avg_us,
+                        asset_cache_hits = telemetry.asset_cache_hits,
+                        asset_cache_misses = telemetry.asset_cache_misses,
+                        "PostgreSQL pool & hot-path telemetry"
+                    );
                 }
 
                 let now_unix = SystemTime::now()
@@ -212,7 +227,19 @@ async fn main() -> anyhow::Result<()> {
     if let Some(handle) = maintenance_task {
         handle.abort();
     }
+    let drained_sessions = broadcast.senders.len();
+    broadcast.senders.clear();
+    broadcast.locations.clear();
     if let Some(pg) = backend.pg_repository() {
+        let telemetry = pg.telemetry_snapshot();
+        info!(
+            drained_sessions,
+            hydrate_calls = telemetry.hydrate_calls,
+            hydrate_avg_us = telemetry.hydrate_avg_us,
+            asset_cache_hits = telemetry.asset_cache_hits,
+            asset_cache_misses = telemetry.asset_cache_misses,
+            "game service shutdown drain complete"
+        );
         pg.pool().close().await;
     }
     Ok(())

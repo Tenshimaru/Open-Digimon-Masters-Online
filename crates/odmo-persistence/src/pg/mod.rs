@@ -120,6 +120,8 @@ pub(crate) struct AssetCatalogCache {
 pub(crate) struct PgTelemetry {
     pub(crate) hydrate_calls: std::sync::atomic::AtomicU64,
     pub(crate) hydrate_total_us: std::sync::atomic::AtomicU64,
+    pub(crate) asset_cache_hits: std::sync::atomic::AtomicU64,
+    pub(crate) asset_cache_misses: std::sync::atomic::AtomicU64,
 }
 
 /// Point-in-time snapshot of `PgRepository` hot-path telemetry.
@@ -128,6 +130,8 @@ pub struct PgTelemetrySnapshot {
     pub hydrate_calls: u64,
     pub hydrate_total_us: u64,
     pub hydrate_avg_us: u64,
+    pub asset_cache_hits: u64,
+    pub asset_cache_misses: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -155,10 +159,20 @@ impl PgRepository {
             .telemetry
             .hydrate_total_us
             .load(std::sync::atomic::Ordering::Relaxed);
+        let asset_cache_hits = self
+            .telemetry
+            .asset_cache_hits
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let asset_cache_misses = self
+            .telemetry
+            .asset_cache_misses
+            .load(std::sync::atomic::Ordering::Relaxed);
         PgTelemetrySnapshot {
             hydrate_calls: calls,
             hydrate_total_us: total_us,
             hydrate_avg_us: total_us.checked_div(calls).unwrap_or(0),
+            asset_cache_hits,
+            asset_cache_misses,
         }
     }
 
