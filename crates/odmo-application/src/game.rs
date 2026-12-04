@@ -775,6 +775,63 @@ impl GameApplication {
         self
     }
 
+    /// Broadcast world-boss defeat (`1061`) and global announcement (`16006`) to connected players.
+    pub fn broadcast_world_boss_defeat(
+        &self,
+        map_id: u32,
+        monster_id: u32,
+        killer_character_id: u64,
+    ) {
+        let Some(broadcast) = &self.broadcast else {
+            return;
+        };
+        let die_frame = crate::cycle15_notices::encode_boss_die(map_id, monster_id);
+        let global_frame = crate::cycle15_notices::encode_global_announcement(
+            odmo_protocol::game::GameTwoAllMsgBody::RandomMonsterEnd {
+                monster_id,
+                map_id,
+            },
+        );
+        let _ = broadcast.send_to_all_except(killer_character_id, &die_frame);
+        let _ = broadcast.send_to_all_except(killer_character_id, &global_frame);
+    }
+
+    /// Broadcast a combat heal-up notice (`1023`) to visible sessions on the same map/channel.
+    pub fn broadcast_combat_heal_up(
+        &self,
+        map_id: i16,
+        channel: u8,
+        exclude_character_id: u64,
+        handler_id: u32,
+        hp_delta: u32,
+        ds_delta: u32,
+    ) {
+        let Some(broadcast) = &self.broadcast else {
+            return;
+        };
+        let frame = crate::cycle15_notices::encode_heal_up(handler_id, hp_delta, ds_delta, 0);
+        let _ = broadcast.send_to_visible(map_id, channel, exclude_character_id, &frame);
+    }
+
+    /// Build a target-already-dead combat notice (`1052`).
+    pub fn encode_target_already_dead_notice(&self) -> Vec<u8> {
+        crate::cycle15_notices::encode_died_already(0)
+    }
+
+    /// Build an insufficient-range diagnostic notice (`3002`).
+    pub fn encode_insufficient_range_notice(
+        &self,
+        attacker_handler: u32,
+        target_handler: u32,
+    ) -> Vec<u8> {
+        crate::cycle15_notices::encode_insufficient_range(attacker_handler, target_handler)
+    }
+
+    /// Build a world-entry welcome message batch (`1047`).
+    pub fn encode_welcome_messages(&self, messages: Vec<String>) -> Vec<u8> {
+        crate::cycle15_notices::encode_game_start_messages(messages)
+    }
+
     pub async fn handle_request(
         &self,
         session: &mut GameSession,
