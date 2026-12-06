@@ -7087,6 +7087,27 @@ impl GameApplication {
         memory_skill_code: Option<u32>,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let attacker_handler = character.partner_handler;
+        if character.partner_current_hp <= 0 {
+            if let Some(slot) = skill_slot {
+                return Ok(vec![
+                    PartnerSkillErrorPacket {
+                        attacker_handler,
+                        parameter: 2,
+                        value: slot,
+                        value2: 0,
+                        context: target_handler as i32,
+                    }
+                    .encode(),
+                ]);
+            }
+            return Ok(vec![
+                MissHitPacket {
+                    attacker_handler,
+                    target_handler,
+                }
+                .encode(),
+            ]);
+        }
         let Some(mob) = self.resolve_target_mob(session, character, target_handler).await else {
             // Target left visibility window or never existed; respond with miss/skill error
             // to keep the client consistent without crashing the runtime.
@@ -8215,6 +8236,9 @@ impl GameApplication {
         }
 
         let defeated = character.current_hp <= 0 || character.partner_current_hp <= 0;
+        if !defeated {
+            return Ok(Vec::new());
+        }
         let restored_hp = (character.hp / 2).max(1);
         let restored_ds = character.ds.max(1);
         self.repository
@@ -8280,7 +8304,12 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let buff_id_u16 = buff_id.clamp(0, u16::MAX as i32) as u16;
+        let Ok(buff_id_u16) = u16::try_from(buff_id) else {
+            return Ok(Vec::new());
+        };
+        if buff_id_u16 == 0 {
+            return Ok(Vec::new());
+        }
         let mut buffs = character.active_buffs.clone();
         let original_len = buffs.len();
         buffs.retain(|b| b.buff_id != buff_id_u16);
@@ -24051,5 +24080,93 @@ mod tests {
         assert_eq!(leader_frames.len(), 1);
         let after_ok = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after_ok.seal_list.seal_leader_id, 42);
+    }
+
+    #[tokio::test]
+    async fn die_confirm_remove_buff_and_dead_partner_combat_enforce_state_guards() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.current_hp = 10;
+            ch.current_ds = 5;
+            ch.partner_current_hp = 10;
+            ch.partner_current_ds = 5;
+            ch.active_buffs.push(odmo_types::ActiveBuffSnapshot {
+                buff_id: u16::MAX,
+                buff_class: 0,
+                skill_id: 0,
+                remaining_seconds: 60,
+            });
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("combat-state-guards"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(10);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // DieConfirm while alive must NOT grant free HP/DS restoration.
+        let alive_die = app
+            .handle_request(
+                &mut session,
+                GameRequest::DieConfirm {
+                    masked_token: 0,
+                    account_idx: 1,
+                    access_code: 0,
+                    net_version: 1,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(alive_die.is_empty());
+        let after_alive = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_alive.current_hp, 10);
+        assert_eq!(after_alive.current_ds, 5);
+        assert_eq!(after_alive.partner_current_hp, 10);
+        assert_eq!(after_alive.partner_current_ds, 5);
+
+        // RemoveBuff with out-of-range i32 must NOT clamp to u16::MAX and remove an unrelated buff.
+        let bad_buff = app
+            .handle_request(&mut session, GameRequest::RemoveBuff { buff_id: i32::MAX })
+            .await
+            .unwrap();
+        assert!(bad_buff.is_empty());
+        let neg_buff = app
+            .handle_request(&mut session, GameRequest::RemoveBuff { buff_id: -5 })
+            .await
+            .unwrap();
+        assert!(neg_buff.is_empty());
+        assert!(
+            repo.character_by_id(100)
+                .await
+                .unwrap()
+                .unwrap()
+                .active_buffs
+                .iter()
+                .any(|b| b.buff_id == u16::MAX)
+        );
+
+        // Dead partner must not be able to attack or cast skills.
+        {
+            let mut guard = repo.characters.write().unwrap();
+            guard.get_mut(&100).unwrap().partner_current_hp = 0;
+        }
+        let dead_atk = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartnerAttack {
+                    attacker_handler: 0,
+                    target_handler: 12345,
+                },
+            )
+            .await
+            .unwrap();
+        let raw_atk = PacketReader::from_frame(&dead_atk[0]).unwrap();
+        assert_eq!(raw_atk.packet_type, odmo_protocol::opcode::game::ATTACK_MISS);
     }
 }
