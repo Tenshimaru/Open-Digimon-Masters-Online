@@ -1219,3 +1219,39 @@ async fn pg_feature14_006_tables_round_trip() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_feature14_damage_skin_recompense_and_union_hack_round_trip() -> anyhow::Result<()> {
+    use odmo_application::game::Feature14Repository;
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // character_damage_skins upsert + conflict update
+    repo.upsert_damage_skin(100, 1, 7001, Some(0)).await?;
+    repo.upsert_damage_skin(100, 2, 7001, Some(1)).await?;
+    let (skin_type, equipped): (i16, Option<i16>) = sqlx::query_as(
+        "SELECT skin_type, equipped_slot FROM character_damage_skins \
+         WHERE character_id = 100 AND skin_id = 7001",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!((skin_type, equipped), (2, Some(1)));
+
+    // character_recompenses idempotent claim
+    assert!(repo.claim_recompense(100, 9001).await?);
+    assert!(!repo.claim_recompense(100, 9001).await?);
+
+    // character_presets read
+    let presets = repo.list_presets(100).await?;
+    assert!(presets.is_empty());
+
+    // characters.union_hack_slots update + read
+    assert!(repo.update_union_hack_slot(100, 0, 5001, 2).await?);
+    let slots = repo.union_hack_slots(100).await?;
+    assert_eq!(slots[0].part_id, 5001);
+    assert_eq!(slots[0].grade, 2);
+
+    Ok(())
+}
