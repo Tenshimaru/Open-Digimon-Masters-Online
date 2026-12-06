@@ -1400,7 +1400,7 @@ impl GameApplication {
                         && dest_item.item_id == origin_item.item_id
                     {
                         let mut merged = dest_item;
-                        merged.amount += origin_item.amount;
+                        merged.amount = merged.amount.saturating_add(origin_item.amount);
                         merged.sync_record();
                         dst_items[dst_idx] = merged;
                         src_items[src_idx] = ItemRecord::default();
@@ -1420,7 +1420,7 @@ impl GameApplication {
                     let dest = items[b].clone();
                     if dest.item_id > 0 && origin.item_id > 0 && dest.item_id == origin.item_id {
                         let mut merged = dest;
-                        merged.amount += origin.amount;
+                        merged.amount = merged.amount.saturating_add(origin.amount);
                         merged.sync_record();
                         items[b] = merged;
                         items[a] = ItemRecord::default();
@@ -14571,7 +14571,7 @@ fn place_item_delta(
                 && !record_has_custom_attrs(slot)
             {
                 let add = remaining.min(cap - slot.amount);
-                slot.amount += add;
+                slot.amount = slot.amount.saturating_add(add);
                 slot.sync_record();
                 remaining -= add;
                 changed.push((idx, slot.clone()));
