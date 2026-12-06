@@ -2804,9 +2804,9 @@ fn apply_runtime_drop_state(mut drop: DropSummary) -> DropSummary {
 }
 
 fn map_distance(xa: i32, ya: i32, xb: i32, yb: i32) -> i64 {
-    let distance_x = (xb as i64 - xa as i64).pow(2);
-    let distance_y = (yb as i64 - ya as i64).pow(2);
-    ((distance_x + distance_y) as f64).sqrt() as i64
+    let dx = (xb as i64 - xa as i64) as f64;
+    let dy = (yb as i64 - ya as i64) as f64;
+    dx.hypot(dy) as i64
 }
 
 fn add_inventory_item(items: &mut Vec<ItemRecord>, size: u16, drop: &DropSummary) -> bool {
