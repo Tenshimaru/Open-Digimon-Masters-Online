@@ -1315,18 +1315,20 @@ async fn pg_guild_extra_inventory_and_user_settings_round_trip() -> anyhow::Resu
     repo.seed_demo_world().await?;
 
     // 1. GuildRepository save_guild + load_guilds round-trip (normalized guild tables)
-    let mut guild = odmo_types::GuildSnapshot::default();
-    guild.id = 700;
-    guild.name = "OdmoKnights".to_string();
-    guild.level = 3;
-    guild.notice = "Welcome".to_string();
-    guild.members.push(odmo_types::GuildMemberSnapshot {
-        character_id: 100,
-        character_name: "AdminTamer".to_string(),
-        character_level: 10,
-        authority: 1,
+    let guild = odmo_types::GuildSnapshot {
+        id: 700,
+        name: "OdmoKnights".to_string(),
+        level: 3,
+        notice: "Welcome".to_string(),
+        members: vec![odmo_types::GuildMemberSnapshot {
+            character_id: 100,
+            character_name: "AdminTamer".to_string(),
+            character_level: 10,
+            authority: 1,
+            ..Default::default()
+        }],
         ..Default::default()
-    });
+    };
     repo.save_guild(&guild).await?;
     let guilds = repo.load_guilds().await?;
     assert!(guilds.iter().any(|g| g.id == 700 && g.name == "OdmoKnights" && g.level == 3));
@@ -1548,10 +1550,12 @@ async fn pg_friends_cash_shop_encyclopedia_and_storage_round_trip() -> anyhow::R
     assert_eq!(history[0].product_id, 70001);
 
     // 3. Encyclopedia round-trip
-    let mut enc_entry = odmo_types::EncyclopediaEntry::default();
-    enc_entry.digimon_evolution_id = 31001;
-    enc_entry.level = 120;
-    enc_entry.reward_allowed = true;
+    let enc_entry = odmo_types::EncyclopediaEntry {
+        digimon_evolution_id: 31001,
+        level: 120,
+        reward_allowed: true,
+        ..Default::default()
+    };
     repo.update_encyclopedia(
         100,
         odmo_types::EncyclopediaSnapshot {
@@ -1640,6 +1644,82 @@ async fn pg_map_regions_currencies_tamer_profile_and_storage_round_trip() -> any
         .fetch_one(repo.pool())
         .await?;
     assert!(welcome_sent);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_remaining_mutators_complete_coverage_round_trip() -> anyhow::Result<()> {
+    use odmo_application::game::{GuildRepository, MailRepository, MapMobRepository};
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. Account warehouse, character state, experience, and damage skin
+    let mut acct_wh = odmo_types::InventorySnapshot::default();
+    acct_wh.items.push(odmo_types::ItemRecord::new(68001, 7));
+    repo.update_account_warehouse(100, acct_wh).await?;
+    repo.update_character_state(100, 2).await?;
+    repo.update_character_experience(100, 45, 123_456, 60, 654_321)
+        .await?;
+    repo.update_damage_skin(100, 77).await?;
+    let reloaded = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(reloaded.account_warehouse.as_ref().unwrap().items[0].item_id, 68001);
+    assert_eq!(reloaded.level, 45);
+    assert_eq!(reloaded.partner_level, 60);
+    assert_eq!(reloaded.damage_skin_id, 77);
+
+    // 2. Partner type, resources, memory skills, and full roster
+    repo.update_partner_type(100, 31002).await?;
+    repo.update_partner_resources(100, 444, 222).await?;
+    repo.update_partner_memory_skills(100, [101, 102, 103, 104])
+        .await?;
+    let mut slots = repo.character_by_id(100).await?.unwrap().partner_slots;
+    if let Some(first) = slots.first_mut() {
+        first.name = "RosterMon".to_string();
+    }
+    repo.update_partner_roster(100, 0, slots).await?;
+    let p_char = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(p_char.partner_current_hp, 444);
+    assert_eq!(p_char.partner_current_ds, 222);
+    assert_eq!(p_char.partner_memory_skills, [101, 102, 103, 104]);
+    assert_eq!(p_char.partner_slots[0].name, "RosterMon");
+
+    // 3. Mob HP round-trip
+    let mobs = repo.mobs_by_map(105, 0).await?;
+    if let Some(mob) = mobs.first() {
+        repo.update_mob_hp(105, 0, mob.handler, 123).await?;
+        let updated_mobs = repo.mobs_by_map(105, 0).await?;
+        let updated = updated_mobs.iter().find(|m| m.handler == mob.handler).unwrap();
+        assert_eq!(updated.current_hp, 123);
+    }
+
+    // 4. Guild delete round-trip
+    let guild = odmo_types::GuildSnapshot {
+        id: 701,
+        name: "TempGuild".to_string(),
+        ..Default::default()
+    };
+    repo.save_guild(&guild).await?;
+    repo.delete_guild(701, &[100]).await?;
+    assert!(!repo.load_guilds().await?.iter().any(|g| g.id == 701));
+
+    // 5. Mail delete round-trip
+    let mail = repo
+        .create_mail(odmo_types::MailRecord {
+            recipient_character_id: 100,
+            sender_name: "DemoTamer".to_string(),
+            title: "TempMail".to_string(),
+            message: "Delete me".to_string(),
+            bits: 0,
+            created_at_unix: 1_750_000_300,
+            expires_at_unix: 1_750_086_700,
+            ..Default::default()
+        })
+        .await?;
+    let (deleted_ids, _) = repo.delete_mails(100, &[mail.id]).await?;
+    assert_eq!(deleted_ids, vec![mail.id]);
 
     Ok(())
 }
