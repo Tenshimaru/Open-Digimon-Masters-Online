@@ -9953,7 +9953,7 @@ impl GameApplication {
             return Ok(vec![encode_hatch_fail(character.general_handler, 0)]);
         }
         let egg = character.inventory.items[idx].clone();
-        if egg.item_id <= 0 {
+        if egg.item_id <= 0 || egg.amount <= 0 {
             return Ok(vec![encode_hatch_fail(character.general_handler, 0)]);
         }
 
@@ -9962,8 +9962,10 @@ impl GameApplication {
             return Ok(vec![encode_hatch_fail(character.general_handler, 1)]);
         }
 
-        // Remove the egg from inventory and store it in the incubator.
-        character.inventory.items[idx] = odmo_types::ItemRecord::new(0, 0);
+        // Consume one egg from inventory and store it in the incubator.
+        if consume_inventory_item_at(&mut character.inventory, idx, 1).is_none() {
+            return Ok(vec![encode_hatch_fail(character.general_handler, 0)]);
+        }
         let inventory = character.inventory.clone();
         let mut hatch = character.hatch_state.clone();
         hatch.egg_inserted = true;
@@ -10009,7 +10011,7 @@ impl GameApplication {
         }
 
         let mut hatch = character.hatch_state.clone();
-        hatch.increase_level = (hatch.increase_level + data_level.max(1)).min(5);
+        hatch.increase_level = hatch.increase_level.saturating_add(data_level.max(1)).min(5);
 
         self.repository
             .update_hatch_state(character_id, hatch.clone()).await
@@ -10207,6 +10209,9 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
+        if !character.hatch_state.egg_inserted {
+            return Ok(Vec::new());
+        }
         let mut hatch = character.hatch_state.clone();
         hatch.backup_active = true;
         self.repository
@@ -13578,8 +13583,8 @@ impl GameApplication {
                 let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
                     return Ok(vec![]);
                 };
-                // Only the leader can promote/demote.
-                if guild.leader_id != character_id {
+                // Only the leader can promote/demote, and cannot demote themselves.
+                if guild.leader_id != character_id || target_id == character_id {
                     return Ok(vec![]);
                 }
                 if !guild.members.iter().any(|m| m.character_id == target_id) {
@@ -24168,5 +24173,98 @@ mod tests {
             .unwrap();
         let raw_atk = PacketReader::from_frame(&dead_atk[0]).unwrap();
         assert_eq!(raw_atk.packet_type, odmo_protocol::opcode::game::ATTACK_MISS);
+    }
+
+    #[tokio::test]
+    async fn guild_authority_and_hatch_state_enforce_invariants() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("guild-hatch-invariants"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(10);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // 1. Guild leader cannot demote themselves via handle_guild_authority.
+        let leader_name = repo.character_by_id(100).await.unwrap().unwrap().name;
+        {
+            let mut runtime = app.guild_runtime.write().unwrap();
+            runtime.guild_by_member.insert(100, 88);
+            runtime.guilds.insert(
+                88,
+                GuildRoom {
+                    id: 88,
+                    name: "GuardGuild".to_string(),
+                    level: 1,
+                    current_experience: 0,
+                    notice: String::new(),
+                    extra_slots: 0,
+                    rank_position: 1,
+                    leader_id: 100,
+                    authorities: Vec::new(),
+                    members: vec![GuildRoomMember {
+                        character_id: 100,
+                        authority: 1,
+                        contribution: 0,
+                        name: leader_name.clone(),
+                    }],
+                    historic: Vec::new(),
+                },
+            );
+        }
+        let demote_frames = app
+            .handle_guild_authority(&session, leader_name, 5)
+            .await
+            .unwrap();
+        assert!(demote_frames.is_empty());
+        {
+            let runtime = app.guild_runtime.read().unwrap();
+            let guild = runtime.guilds.get(&88).unwrap();
+            assert_eq!(guild.leader_id, 100);
+            assert_eq!(guild.members[0].authority, 1);
+        }
+
+        // 2. Hatch backup insert without an inserted egg is a no-op.
+        let backup_frames = app.handle_hatch_backup_insert(&session).await.unwrap();
+        assert!(backup_frames.is_empty());
+        assert!(
+            !repo
+                .character_by_id(100)
+                .await
+                .unwrap()
+                .unwrap()
+                .hatch_state
+                .backup_active
+        );
+
+        // 3. Hatch insert consumes only 1 egg from a stack, and increase saturates without overflow.
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.inventory.items[0] = odmo_types::ItemRecord::new(7001, 3);
+        }
+        let insert_frames = app.handle_hatch_insert_egg(&session, 0).await.unwrap();
+        assert_eq!(insert_frames.len(), 1);
+        let after_insert = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_insert.inventory.items[0].amount, 2);
+        assert!(after_insert.hatch_state.egg_inserted);
+
+        let inc1 = app.handle_hatch_increase(&session, 1).await.unwrap();
+        assert_eq!(inc1.len(), 1);
+        let inc_max = app.handle_hatch_increase(&session, i8::MAX).await.unwrap();
+        assert_eq!(inc_max.len(), 1);
+        assert_eq!(
+            repo.character_by_id(100)
+                .await
+                .unwrap()
+                .unwrap()
+                .hatch_state
+                .increase_level,
+            5
+        );
     }
 }
