@@ -13377,6 +13377,9 @@ const COMBINE_REWARD_NODE_LEN: usize = 71;
 /// Read a `u2 count` followed by `count` material nodes `{u4 item_uid, u2 item_type, u2 count}`.
 fn read_combine_materials(reader: &mut PacketReader) -> Result<Vec<CombineItemRef>, ProtocolError> {
     let count = reader.read_u16()? as usize;
+    if count.saturating_mul(8) > reader.remaining_len() {
+        return Err(ProtocolError::UnexpectedEof);
+    }
     let mut materials = Vec::with_capacity(count);
     for _ in 0..count {
         let item_uid = reader.read_u32()?;
@@ -14525,7 +14528,11 @@ impl TryFrom<RawPacket> for GameRequest {
                 } else {
                     u64::from(reader.read_u16()?)
                 };
-                let mut product_ids = Vec::with_capacity(amount as usize);
+                let amount_usize = amount as usize;
+                if amount_usize.saturating_mul(4) > reader.remaining_len() {
+                    return Err(ProtocolError::UnexpectedEof);
+                }
+                let mut product_ids = Vec::with_capacity(amount_usize);
                 for _ in 0..amount {
                     product_ids.push(reader.read_i32()?);
                 }
@@ -14608,6 +14615,9 @@ impl TryFrom<RawPacket> for GameRequest {
                 let option_type = reader.read_u8()?;
                 let mode = reader.read_u8()?;
                 let count = usize::from(reader.read_u16()?);
+                if count.saturating_mul(8) > reader.remaining_len() {
+                    return Err(ProtocolError::UnexpectedEof);
+                }
                 let mut catalysts = Vec::with_capacity(count);
                 for _ in 0..count {
                     catalysts.push(OverclockCatalyst {

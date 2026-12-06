@@ -1392,4 +1392,33 @@ fn malformed_frames_and_oversized_reads_reject_without_panicking() {
         payload: Vec::new(),
     };
     assert!(GameRequest::try_from(empty_game).is_err());
+
+    // 7. Wire count prefixes exceeding remaining_len reject cleanly before Vec allocation.
+    let mut overclock_over = Vec::new();
+    overclock_over.push(0u8); // slot
+    overclock_over.push(1u8); // option_type
+    overclock_over.push(0u8); // mode
+    overclock_over.extend_from_slice(&u16::MAX.to_le_bytes()); // count = 65535 with 0 remaining bytes
+    let overclock_pkt = RawPacket {
+        length: (overclock_over.len() + 10) as u16,
+        packet_type: game::DIGIMON_OVERCLOCK,
+        payload: overclock_over,
+    };
+    assert!(matches!(
+        GameRequest::try_from(overclock_pkt),
+        Err(ProtocolError::UnexpectedEof)
+    ));
+
+    let mut combine_over = Vec::new();
+    combine_over.push(1u8); // ceiling_type
+    combine_over.extend_from_slice(&u16::MAX.to_le_bytes()); // count = 65535 with 0 remaining bytes
+    let combine_pkt = RawPacket {
+        length: (combine_over.len() + 10) as u16,
+        packet_type: game::DIGI_COMBINE,
+        payload: combine_over,
+    };
+    assert!(matches!(
+        GameRequest::try_from(combine_pkt),
+        Err(ProtocolError::UnexpectedEof)
+    ));
 }
