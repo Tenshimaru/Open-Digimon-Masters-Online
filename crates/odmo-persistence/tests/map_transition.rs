@@ -1463,3 +1463,46 @@ async fn pg_account_warehouse_archive_and_partner_slots_round_trip() -> anyhow::
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_equipment_digivice_buffs_and_friends_round_trip() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. Equipment round-trip (16 * 69 bytes)
+    let mut equip = vec![0u8; 16 * 69];
+    equip[0..4].copy_from_slice(&88001u32.to_le_bytes());
+    equip[4..6].copy_from_slice(&1u16.to_le_bytes());
+    repo.update_equipment(100, equip.clone()).await?;
+    let reloaded = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(&reloaded.equipment[0..4], &88001u32.to_le_bytes());
+
+    // 2. Digivice round-trip
+    let mut digivice = reloaded.digivice.clone();
+    digivice.equipped_item = odmo_types::DigiviceItemSnapshot::from_record(vec![0x11u8; 60]);
+    repo.update_digivice(100, digivice).await?;
+    let reloaded_dv = repo.character_by_id(100).await?.unwrap().digivice;
+    assert_eq!(reloaded_dv.equipped_item.record[0], 0x11);
+
+    // 3. Active buffs round-trip
+    repo.update_active_buffs(
+        100,
+        vec![odmo_types::ActiveBuffSnapshot {
+            buff_id: 50001,
+            remaining_seconds: 300,
+            skill_id: 1001,
+            buff_class: 1,
+        }],
+    )
+    .await?;
+    let buffs = repo.character_by_id(100).await?.unwrap().active_buffs;
+    assert!(buffs.iter().any(|b| b.buff_id == 50001 && b.remaining_seconds == 300));
+
+    // 4. Owned titles round-trip
+    repo.update_owned_titles(100, vec![10, 20, 30]).await?;
+    let titles = repo.character_by_id(100).await?.unwrap().owned_titles;
+    assert_eq!(titles, vec![10, 20, 30]);
+
+    Ok(())
+}
