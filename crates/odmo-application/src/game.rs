@@ -3758,8 +3758,9 @@ impl GameApplication {
 
         let effective_premium = character.premium;
 
-        // Reject if the character has insufficient premium currency.
-        if effective_premium < total_price {
+        // Reject negative prices, empty orders, or insufficient premium currency.
+        if total_price < 0 || amount == 0 || product_ids.is_empty() || effective_premium < total_price
+        {
             return Ok(vec![CashShopBuyResponsePacket {
                 result: 31010, // generic cash shop failure
                 real_cash: effective_premium,
@@ -7876,17 +7877,22 @@ impl GameApplication {
         };
 
         let qty = i32::from(count);
-        let total_cost = recipe.cost.saturating_mul(i64::from(qty));
+        let Some(total_cost) = recipe.cost.checked_mul(i64::from(qty)) else {
+            return fail(1);
+        };
         let current_bits = effective_inventory_bits(&character);
         if total_cost > 0 && current_bits < total_cost {
             return fail(3);
         }
 
+        let Some(total_materials) = recipe.material_amount.checked_mul(qty) else {
+            return fail(1);
+        };
         let mut next_inventory = character.inventory.clone();
         let Some(consumed_slots) = consume_item_across_inventory_tracked(
             &mut next_inventory,
             recipe.material_item_id,
-            recipe.material_amount.saturating_mul(qty),
+            total_materials,
         ) else {
             return fail(1);
         };
@@ -10443,7 +10449,7 @@ impl GameApplication {
                 if character.current_ds < required_ds {
                     return Ok(vec![DigimonEvolutionFailPacket.encode()]);
                 }
-                character.current_ds -= required_ds;
+                character.current_ds = character.current_ds.saturating_sub(required_ds);
                 resources_dirty = true;
             }
             EvolutionResourceCost::XGauge(required_xgauge) if required_xgauge > 0 => {
@@ -23164,5 +23170,40 @@ mod tests {
 
         let buyer_after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(buyer_after.inventory_bits, i64::MAX);
+    }
+
+    #[tokio::test]
+    async fn cash_shop_buy_rejects_negative_price_without_minting_premium() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        repo.update_currencies(100, 50, 0).await.unwrap();
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("cash-shop-negative-price"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(10);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::CashShopBuy {
+                    amount: 1,
+                    total_price: -1000,
+                    order_id: 1,
+                    product_ids: vec![70001],
+                },
+            )
+            .await
+            .expect("negative price buy should return failure packet");
+        let raw = PacketReader::from_frame(&frames[0]).expect("frame should parse");
+        assert_eq!(raw.packet_type, odmo_protocol::opcode::game::CASHSHOP_BUY);
+        assert_eq!(&raw.payload[0..4], &31010i32.to_le_bytes());
+
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.premium, 0);
     }
 }
