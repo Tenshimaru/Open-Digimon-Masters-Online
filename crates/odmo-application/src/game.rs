@@ -23785,4 +23785,165 @@ mod tests {
         let after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after.inventory_bits, 10_000);
     }
+
+    #[tokio::test]
+    async fn mail_handlers_reject_cross_character_read_withdraw_and_delete() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let saved = repo
+            .create_mail(MailRecord {
+                id: 0,
+                recipient_character_id: 200,
+                sender_name: "AdminTamer".to_string(),
+                mail_type: MAIL_TYPE_PLAYER,
+                is_read: false,
+                has_withdrawn: false,
+                title: "Gift".to_string(),
+                message: "For recipient only".to_string(),
+                bits: 5_000,
+                items: Vec::new(),
+                created_at_unix: 1_750_000_000,
+                expires_at_unix: 1_752_592_000,
+            })
+            .await
+            .unwrap();
+        repo.update_inventory_bits(100, 1_000).await.unwrap();
+
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("mail-cross-char-guard"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut attacker = GameSession::new(10);
+        attacker.character_id = Some(100);
+        attacker.account_id = Some(1);
+
+        let detail_frames = app
+            .handle_request(&mut attacker, GameRequest::MailDetail { mail_id: saved.id })
+            .await
+            .unwrap();
+        let detail_raw = PacketReader::from_frame(&detail_frames[0]).unwrap();
+        let mut detail_reader = PacketReader::new(detail_raw.payload);
+        assert_eq!(detail_reader.read_u32().unwrap(), 1);
+
+        let withdraw_frames = app
+            .handle_request(&mut attacker, GameRequest::MailWithdraw { mail_id: saved.id })
+            .await
+            .unwrap();
+        let withdraw_raw = PacketReader::from_frame(&withdraw_frames[0]).unwrap();
+        let mut withdraw_reader = PacketReader::new(withdraw_raw.payload);
+        assert_eq!(withdraw_reader.read_u32().unwrap(), 1);
+
+        let delete_frames = app
+            .handle_request(
+                &mut attacker,
+                GameRequest::MailDelete {
+                    mail_ids: vec![saved.id],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(delete_frames.len(), 1);
+
+        let attacker_after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(attacker_after.inventory_bits, 1_000);
+        let victim_mail = repo
+            .mail_by_id(200, saved.id)
+            .await
+            .unwrap()
+            .expect("victim mail must still exist");
+        assert!(!victim_mail.is_read);
+        assert!(!victim_mail.has_withdrawn);
+        assert_eq!(victim_mail.bits, 5_000);
+    }
+
+    #[tokio::test]
+    async fn self_trade_party_and_guild_invites_are_rejected() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("self-invite-guards"),
+            },
+            repo.clone(),
+        )
+        .await;
+
+        let mut self_char = repo.character_by_id(100).await.unwrap().unwrap();
+        self_char.general_handler = 1001;
+        let mut session = GameSession::new(10);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+        session.viewed_characters.insert(100, self_char.clone());
+
+        // Self-trade request must be rejected.
+        let trade_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::TradeRequest {
+                    target_handler: 1001,
+                },
+            )
+            .await
+            .unwrap();
+        let trade_raw = PacketReader::from_frame(&trade_frames[0]).unwrap();
+        let mut trade_reader = PacketReader::new(trade_raw.payload);
+        assert_eq!(trade_reader.read_u32().unwrap(), 1);
+        assert!(app.trade_runtime.read().unwrap().pending_requests.is_empty());
+
+        // Self-party invite must be rejected.
+        let party_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartyInvite {
+                    target_name: self_char.name.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        let party_raw = PacketReader::from_frame(&party_frames[0]).unwrap();
+        let mut party_reader = PacketReader::new(party_raw.payload);
+        assert_eq!(party_reader.read_i32().unwrap(), PARTY_INVITE_OFFLINE);
+        assert!(app.party_runtime.read().unwrap().pending_invites.is_empty());
+
+        // Self-guild invite must be rejected.
+        {
+            let mut runtime = app.guild_runtime.write().unwrap();
+            runtime.guild_by_member.insert(100, 77);
+            runtime.guilds.insert(
+                77,
+                GuildRoom {
+                    id: 77,
+                    name: "TestGuild".to_string(),
+                    level: 1,
+                    current_experience: 0,
+                    notice: String::new(),
+                    extra_slots: 0,
+                    rank_position: 1,
+                    leader_id: 100,
+                    authorities: Vec::new(),
+                    members: vec![GuildRoomMember {
+                        character_id: 100,
+                        authority: 1,
+                        contribution: 0,
+                        name: self_char.name.clone(),
+                    }],
+                    historic: Vec::new(),
+                },
+            );
+        }
+        let guild_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::GuildInvite {
+                    target_name: self_char.name.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        let guild_raw = PacketReader::from_frame(&guild_frames[0]).unwrap();
+        let mut guild_reader = PacketReader::new(guild_raw.payload);
+        assert_eq!(guild_reader.read_u32().unwrap(), 1);
+        assert!(app.guild_runtime.read().unwrap().pending_invites.is_empty());
+    }
 }
