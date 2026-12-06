@@ -1172,3 +1172,50 @@ async fn pg_world_boss_respawn_state_round_trips() -> anyhow::Result<()> {
     assert_eq!(raw.payload[2], 1); // state = 1
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_feature14_006_tables_round_trip() -> anyhow::Result<()> {
+    use odmo_application::game::Feature14Repository;
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    let item_blob = vec![0x42u8; 69];
+    repo.upsert_circuit_module(100, 0, 1, &item_blob, Some(2))
+        .await?;
+    repo.upsert_circuit_module(100, 0, 3, &item_blob, Some(4))
+        .await?;
+    let (flag, equipped, stored_blob): (i16, Option<i16>, Vec<u8>) = sqlx::query_as(
+        "SELECT flag, equipped_slot, item_record FROM character_circuit_modules \
+         WHERE character_id = 100 AND module_index = 0",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!((flag, equipped, stored_blob.len()), (3, Some(4), 69));
+
+    repo.upsert_explore_slot(100, 1, true, 31001, 2, 1_700_000_000, 3600)
+        .await?;
+    repo.upsert_explore_slot(100, 1, true, 31002, 1, 1_700_000_100, 1800)
+        .await?;
+    let (unlocked, digi_type, exp_flag, duration): (bool, i32, i16, i32) = sqlx::query_as(
+        "SELECT unlocked, digimon_type, flag, duration_secs FROM character_explore_slots \
+         WHERE character_id = 100 AND slot_key = 1",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!((unlocked, digi_type, exp_flag, duration), (true, 31002, 1, 1800));
+
+    assert!(repo.upsert_breakthrough(100, 0, 5, 1250).await.is_err());
+    repo.upsert_breakthrough(100, 1, 5, 1250).await?;
+    repo.upsert_breakthrough(100, 1, 6, 2500).await?;
+    let (bt_level, bt_exp): (i32, i32) = sqlx::query_as(
+        "SELECT level, exp FROM character_breakthroughs \
+         WHERE character_id = 100 AND partner_slot = 1",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!((bt_level, bt_exp), (6, 2500));
+
+    Ok(())
+}
