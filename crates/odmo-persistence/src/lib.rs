@@ -883,6 +883,40 @@ impl CharacterRepository for JsonRepository {
         })
     }
 
+    async fn world_boss_respawns(
+        &self,
+        map_id: i16,
+        channel: u8,
+    ) -> anyhow::Result<Vec<odmo_types::WorldBossRespawnEntry>> {
+        let state = self.state.read().expect("repository poisoned");
+        let mut rows: Vec<odmo_types::WorldBossRespawnEntry> = state
+            .world_boss_respawns
+            .iter()
+            .copied()
+            .filter(|entry| entry.map_id == map_id && entry.channel == channel)
+            .collect();
+        rows.sort_by_key(|entry| entry.source_mob_type);
+        Ok(rows)
+    }
+
+    async fn upsert_world_boss_respawn(
+        &self,
+        entry: odmo_types::WorldBossRespawnEntry,
+    ) -> anyhow::Result<()> {
+        let mut state = self.state.write().expect("repository poisoned");
+        if let Some(existing) = state.world_boss_respawns.iter_mut().find(|item| {
+            item.map_id == entry.map_id
+                && item.channel == entry.channel
+                && item.source_mob_type == entry.source_mob_type
+        }) {
+            *existing = entry;
+        } else {
+            state.world_boss_respawns.push(entry);
+        }
+        self.persist(&state)?;
+        Ok(())
+    }
+
     async fn update_inventory(
         &self,
         character_id: u64,
@@ -2169,6 +2203,8 @@ pub(crate) struct WorldSnapshot {
     pub(crate) accounts: HashMap<String, Account>,
     pub(crate) servers: Vec<ServerDescriptor>,
     pub(crate) characters_by_account: HashMap<AccountId, Vec<CharacterSummary>>,
+    #[serde(default)]
+    pub(crate) world_boss_respawns: Vec<odmo_types::WorldBossRespawnEntry>,
     pub(crate) mobs_by_map: HashMap<String, Vec<MobSummary>>,
     pub(crate) drops_by_map: HashMap<String, Vec<DropSummary>>,
     pub(crate) digi_summon_products: Vec<DigiSummonProduct>,
@@ -2266,6 +2302,7 @@ impl WorldSnapshot {
                     character_count: 0,
                 },
             ],
+            world_boss_respawns: Vec::new(),
             characters_by_account: HashMap::from([
                 (
                     1,

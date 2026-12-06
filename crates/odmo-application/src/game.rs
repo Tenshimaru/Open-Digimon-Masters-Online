@@ -3454,7 +3454,6 @@ impl GameApplication {
             // event server is not yet ported; we acknowledge silently (the modern
             // client polls separately for queue status).
             GameRequest::JoinEventQueue { event_id: _ } => Ok(Vec::new()),
-            // RegionUnlock — stub: no response needed
             // RegionUnlock — persist the unlocked region in the character's map_region
             // bitmap and broadcast the new map availability to peers in the same channel.
             GameRequest::RegionUnlock { region_idx } => {
@@ -3478,7 +3477,7 @@ impl GameApplication {
                 inven_idx: _,
                 reset_count: _,
             } => Ok(vec![]),
-            // Party stubs
+            // Party lifecycle handlers
             GameRequest::PartyInvite { target_name } => {
                 self.handle_party_invite(session, target_name).await
             }
@@ -5323,11 +5322,34 @@ impl GameApplication {
 
     async fn handle_monster_respawn_timer(
         &self,
-        _session: &GameSession,
+        session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        Ok(vec![
-            MonsterRespawnTimerPacket { rows: Vec::new() }.encode(),
-        ])
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+        let entries = self
+            .repository
+            .world_boss_respawns(character.map_id, character.channel)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let rows = entries
+            .into_iter()
+            .map(|entry| odmo_protocol::MonsterRespawnTimerRow {
+                state: entry.state,
+                target_mob_type: entry.target_mob_type,
+                remaining_value: (entry.respawn_at_unix - now_unix).max(0) as i32,
+                source_mob_type: entry.source_mob_type,
+            })
+            .collect();
+        Ok(vec![MonsterRespawnTimerPacket { rows }.encode()])
     }
 
     async fn handle_jump_booster(

@@ -1129,3 +1129,46 @@ async fn json_jump_booster_replacement_failure_preserves_inventory_location_and_
     assert!(!session.registered_map_presence);
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_world_boss_respawn_state_round_trips() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = Arc::new(db.repository());
+    repo.seed_demo_world().await?;
+
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let entry = odmo_types::WorldBossRespawnEntry {
+        map_id: 105,
+        channel: 0,
+        source_mob_type: 51001,
+        target_mob_type: 51002,
+        state: 1,
+        respawn_at_unix: now_unix + 600,
+    };
+    repo.upsert_world_boss_respawn(entry).await?;
+    let loaded = repo.world_boss_respawns(105, 0).await?;
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].source_mob_type, 51001);
+    assert_eq!(loaded[0].target_mob_type, 51002);
+    assert_eq!(loaded[0].state, 1);
+
+    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone())).await?;
+    let mut session = GameSession::new(500);
+    session.character_id = Some(100);
+    let frames = app
+        .handle_request(&mut session, GameRequest::MonsterRespawnTimer)
+        .await?;
+    assert!(!frames.is_empty());
+    let raw = odmo_protocol::PacketReader::from_frame(frames.last().unwrap())?;
+    assert_eq!(
+        raw.packet_type,
+        odmo_protocol::opcode::game::MONSTER_RESPAWN_TIMER
+    );
+    assert_eq!(raw.payload[0], 1);
+    assert_eq!(raw.payload[1], 1); // 1 respawn row
+    assert_eq!(raw.payload[2], 1); // state = 1
+    Ok(())
+}
