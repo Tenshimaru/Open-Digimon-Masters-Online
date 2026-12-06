@@ -918,3 +918,214 @@ async fn rejected_warp_preserves_presence_location_and_session_views() -> anyhow
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_jump_booster_rolls_back_inventory_and_location_on_presence_delete_failure() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = Arc::new(db.repository());
+    repo.seed_demo_world().await?;
+    let mut character = repo.character_by_id(100).await?.unwrap();
+    if character.inventory.items.is_empty() {
+        character
+            .inventory
+            .items
+            .resize(1, odmo_types::ItemRecord::default());
+    }
+    character.inventory.items[0] = odmo_types::ItemRecord::new(4811, 2);
+    repo.update_inventory(character.id, character.inventory.clone())
+        .await?;
+    let before = repo.character_by_id(100).await?.unwrap();
+    let store = db.portal_store();
+    store.upsert_map_presence(&before).await?;
+
+    sqlx::query(
+        r#"CREATE FUNCTION reject_jb_presence_delete() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'presence delete rejected'; END;
+           $$ LANGUAGE plpgsql"#,
+    )
+    .execute(db.pool())
+    .await?;
+    sqlx::query(
+        "CREATE TRIGGER reject_jb_presence_delete BEFORE DELETE ON map_presence \
+         FOR EACH ROW EXECUTE FUNCTION reject_jb_presence_delete()",
+    )
+    .execute(db.pool())
+    .await?;
+
+    let app = GameApplication::try_from_persistence(GamePersistence::unified(repo.clone())).await?;
+    let mut session = GameSession::new(400);
+    session.account_id = Some(before.account_id);
+    session.character_id = Some(before.id);
+    session.registered_map_presence = true;
+
+    let failed = app
+        .handle_request(
+            &mut session,
+            GameRequest::JumpBooster {
+                vip: 0,
+                slot: 0,
+                order: 3,
+            },
+        )
+        .await;
+    assert!(failed.is_err());
+
+    let after_fail = repo.character_by_id(before.id).await?.unwrap();
+    assert_eq!(after_fail.inventory.items[0].item_id, 4811);
+    assert_eq!(after_fail.inventory.items[0].amount, 2);
+    assert_eq!(location(&after_fail), location(&before));
+    assert_eq!(
+        store
+            .load_map_presence(before.map_id, before.channel)
+            .await?
+            .len(),
+        1
+    );
+    assert!(session.registered_map_presence);
+
+    sqlx::query("DROP TRIGGER reject_jb_presence_delete ON map_presence")
+        .execute(db.pool())
+        .await?;
+    let packets = app
+        .handle_request(
+            &mut session,
+            GameRequest::JumpBooster {
+                vip: 0,
+                slot: 0,
+                order: 3,
+            },
+        )
+        .await?;
+    assert_eq!(packets.len(), 3);
+    assert_eq!(
+        odmo_protocol::PacketReader::from_frame(&packets[0])?.packet_type,
+        1057
+    );
+    assert_eq!(
+        odmo_protocol::PacketReader::from_frame(&packets[2])?.packet_type,
+        1709
+    );
+    let committed = repo.character_by_id(before.id).await?.unwrap();
+    assert_eq!(committed.inventory.items[0].item_id, 4811);
+    assert_eq!(committed.inventory.items[0].amount, 1);
+    assert_eq!(
+        (committed.map_id, committed.x, committed.y),
+        (3, 19_981, 14_501)
+    );
+    assert_eq!(
+        (
+            committed.partner_x,
+            committed.partner_y,
+            committed.partner_z
+        ),
+        (19_981, 14_501, 0.0)
+    );
+    assert_eq!(committed.map_region[3] & 1, 1);
+    assert!(!session.registered_map_presence);
+    assert!(
+        store
+            .load_map_presence(before.map_id, before.channel)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn json_jump_booster_replacement_failure_preserves_inventory_location_and_presence()
+-> anyhow::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = JsonFixture::new()?;
+    let repo = Arc::new(JsonRepository::open_or_create(
+        fixture.repo.path().to_path_buf(),
+    )?);
+    let bridge = PortalBridge::from_json(fixture.root.join("presence"))?;
+    let mut character = repo.character_by_id(100).await?.unwrap();
+    if character.inventory.items.is_empty() {
+        character
+            .inventory
+            .items
+            .resize(1, odmo_types::ItemRecord::default());
+    }
+    character.inventory.items[0] = odmo_types::ItemRecord::new(4811, 2);
+    repo.update_inventory(character.id, character.inventory.clone())
+        .await?;
+    let before = repo.character_by_id(100).await?.unwrap();
+    bridge.upsert_map_presence(&before).await?;
+
+    let app = GameApplication::try_new(
+        GameServiceConfig {
+            portal_state_dir: fixture.root.join("presence"),
+        },
+        repo.clone(),
+        bridge.clone(),
+    )
+    .await?;
+    let original = fs::read(repo.path())?;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(repo.path())?;
+
+    let mut session = GameSession::new(401);
+    session.account_id = Some(before.account_id);
+    session.character_id = Some(before.id);
+    session.registered_map_presence = true;
+
+    assert!(
+        app.handle_request(
+            &mut session,
+            GameRequest::JumpBooster {
+                vip: 0,
+                slot: 0,
+                order: 3,
+            },
+        )
+        .await
+        .is_err()
+    );
+    let after_fail = repo.character_by_id(before.id).await?.unwrap();
+    assert_eq!(after_fail.inventory.items[0].amount, 2);
+    assert_eq!(location(&after_fail), location(&before));
+    assert_eq!(fs::read(repo.path())?, original);
+    assert_eq!(
+        bridge
+            .load_map_presence(before.map_id, before.channel)
+            .await?
+            .len(),
+        1
+    );
+    assert!(session.registered_map_presence);
+
+    drop(held);
+    let packets = app
+        .handle_request(
+            &mut session,
+            GameRequest::JumpBooster {
+                vip: 0,
+                slot: 0,
+                order: 3,
+            },
+        )
+        .await?;
+    assert_eq!(packets.len(), 3);
+    let persisted = JsonRepository::open_or_create(repo.path().to_path_buf())?
+        .character_by_id(before.id)
+        .await?
+        .unwrap();
+    assert_eq!(persisted.inventory.items[0].amount, 1);
+    assert_eq!(
+        (persisted.map_id, persisted.x, persisted.y),
+        (3, 19_981, 14_501)
+    );
+    assert_eq!(persisted.map_region[3] & 1, 1);
+    assert!(
+        bridge
+            .load_map_presence(before.map_id, before.channel)
+            .await?
+            .is_empty()
+    );
+    assert!(!session.registered_map_presence);
+    Ok(())
+}

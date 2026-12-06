@@ -18,7 +18,7 @@ use super::convert::{
     i64_to_u32, i64_to_u64, u64_to_i64,
 };
 
-#[derive(Debug)]
+#[derive(Debug, sqlx::FromRow)]
 pub(crate) struct CharacterDb {
     pub id: i64,
     pub account_id: i64,
@@ -248,6 +248,61 @@ async fn transition_channel_conn(
     row_to_character(row)
 }
 
+async fn transition_jump_booster_conn(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    old: &CharacterSummary,
+    request: odmo_application::map_departure::JumpBoosterRequest,
+) -> anyhow::Result<odmo_application::map_departure::JumpBoosterCommit> {
+    let mut candidate = old.clone();
+    let same_map = request.dest_map_id == old.map_id;
+    let consumed_inventory =
+        odmo_application::map_departure::apply_jump_booster(&mut candidate, request)?;
+    let character_id_i64 = u64_to_i64(old.id, "characters.id")?;
+    let inventory_json = serde_json::to_value(&candidate.inventory)?;
+    let map_regions_json = serde_json::to_value(&candidate.map_region)?;
+    let map_regions_bytes = &candidate.map_region[..319];
+    let row = sqlx::query_as::<_, CharacterDb>(
+        "UPDATE characters SET current_map_id = $1, current_x = $2, current_y = $3, \
+         partner_current_x = $2, partner_current_y = $3, partner_current_z = 0.0, \
+         inventory = $4, map_regions = $5, map_regions_bytes = $6 \
+         WHERE id = $7 RETURNING \
+         id, account_id, slot, name, model, level, current_experience, \
+         general_handler, partner_handler, current_map_id, current_x, current_y, current_z, \
+         partner_current_x, partner_current_y, partner_current_z, \
+         hp, ds, current_hp, current_ds, state, channel, current_condition, \
+         xgauge, xcrystals, bits, server_experience, premium, silk, membership_seconds, \
+         digimon_slots, archive_slots, current_title, damage_skin_id, deck_buff_id, jump_booster_count, \
+         partner_current_slot, partner_name, partner_level, partner_model, partner_current_type, \
+         partner_hp, partner_ds, partner_current_hp, partner_current_ds, \
+         partner_exp, partner_transcendence_exp, partner_memory_skills, \
+         inventory, warehouse, extra_inventory, account_warehouse, seal_list, \
+         guild_snapshot, xai_snapshot, active_buffs, friends, foes, friended_character_ids, \
+         friend_list, map_regions, equipment, digivice, daily_reward, attendance, \
+         available_channels, partner_slots, encyclopedia, union_hack_slots, quest_progress, \
+         npc_repurchase_log, hatch_state, digimon_archive, user_settings, owned_titles, \
+         cash_shop_history, reward_storage, gift_storage, tamer_shop_listings, season_pass, \
+         map_regions_bytes, completed_quests_bitmap",
+    )
+    .bind(candidate.map_id)
+    .bind(candidate.x)
+    .bind(candidate.y)
+    .bind(&inventory_json)
+    .bind(&map_regions_json)
+    .bind(map_regions_bytes)
+    .bind(character_id_i64)
+    .fetch_one(&mut **tx)
+    .await?;
+    if consumed_inventory {
+        sync_character_container(tx, character_id_i64, 0, &candidate.inventory).await?;
+    }
+    let committed = row_to_character(row)?;
+    Ok(odmo_application::map_departure::JumpBoosterCommit {
+        character: committed,
+        consumed_inventory,
+        same_map,
+    })
+}
+
 #[async_trait::async_trait]
 impl MapDeparture for PgRepository {
     async fn change_channel(
@@ -301,6 +356,31 @@ impl MapDeparture for PgRepository {
         }
         .await;
         result.map_err(|error| GameFlowError::Storage(error.to_string()))
+    }
+
+    async fn jump_booster(
+        &self,
+        character_id: u64,
+        request: odmo_application::map_departure::JumpBoosterRequest,
+    ) -> Result<odmo_application::map_departure::JumpBoosterCommit, GameFlowError> {
+        let result: anyhow::Result<odmo_application::map_departure::JumpBoosterCommit> = async {
+            let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
+            let mut tx = self.pool().begin().await?;
+            let old = lock_character_conn(&mut tx, character_id_i64).await?;
+            let committed = transition_jump_booster_conn(&mut tx, &old, request).await?;
+            sqlx::query!(
+                "DELETE FROM map_presence WHERE character_id = $1 AND map_id = $2 AND channel = $3",
+                character_id_i64,
+                old.map_id,
+                i16::from(old.channel),
+            )
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(committed)
+        }
+        .await;
+        result.map_err(odmo_application::map_departure::jump_booster_error)
     }
 }
 
@@ -1114,6 +1194,21 @@ impl CharacterRepository for PgRepository {
             let mut tx = pool.begin().await?;
             let old = lock_character_conn(&mut tx, u64_to_i64(character_id, "characters.id")?).await?;
             let committed = transition_channel_conn(&mut tx, &old, channel).await?;
+            tx.commit().await?;
+            Ok(committed)
+        }.await
+    }
+
+    async fn transition_character_jump_booster(
+        &self,
+        character_id: u64,
+        request: odmo_application::map_departure::JumpBoosterRequest,
+    ) -> anyhow::Result<odmo_application::map_departure::JumpBoosterCommit> {
+        let pool = self.pool().clone();
+        async move {
+            let mut tx = pool.begin().await?;
+            let old = lock_character_conn(&mut tx, u64_to_i64(character_id, "characters.id")?).await?;
+            let committed = transition_jump_booster_conn(&mut tx, &old, request).await?;
             tx.commit().await?;
             Ok(committed)
         }.await

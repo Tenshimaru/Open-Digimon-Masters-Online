@@ -4266,44 +4266,6 @@ impl GameApplication {
 
     // ----- Channel switching ----------------------------------------------------------
 
-    async fn transition_character_map(
-        &self,
-        session: &mut GameSession,
-        character: &odmo_types::CharacterSummary,
-        dest_map_id: i16,
-        dest_x: i32,
-        dest_y: i32,
-    ) -> Result<odmo_types::CharacterSummary, GameFlowError> {
-        self.portal_bridge
-            .remove_map_presence(character.map_id, character.channel, character.id)
-            .await
-            .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
-
-        self.repository
-            .update_character_map(character.id, dest_map_id, dest_x, dest_y).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        self.repository
-            .update_partner_position(character.id, dest_x, dest_y, 0.0).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        self.repository
-            .update_character_map_region(character.id, dest_map_id, true).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-
-        let updated = self
-            .repository
-            .character_by_id(character.id).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?
-            .ok_or(GameFlowError::CharacterNotFound(character.id))?;
-        self.broadcast_party_member_map_change(&updated).await;
-
-        session.registered_map_presence = false;
-        session.viewed_characters.clear();
-        session.viewed_mobs.clear();
-        session.viewed_drops.clear();
-
-        Ok(updated)
-    }
-
     async fn handle_change_channel(
         &self,
         session: &mut GameSession,
@@ -5284,7 +5246,7 @@ impl GameApplication {
         order: u16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let mut character = self
+        let character = self
             .repository
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
@@ -5308,73 +5270,57 @@ impl GameApplication {
             return fail(3);
         };
 
-        let mut consumed_inventory = false;
-        if vip != 0 {
-            if character.membership_seconds == 0 {
-                return fail(1);
-            }
-            match crate::jump_booster::check_jump_booster_item(
-                crate::jump_booster::VIP_JUMP_BOOSTER_ITEM_ID,
-                dest_map_id,
-            ) {
-                Some(true) => {}
-                Some(false) | None => return fail(3),
-            }
+        let mode = if vip != 0 {
+            crate::map_departure::JumpBoosterMode::Vip
         } else {
-            let slot_idx = usize::from(slot);
-            let Some(item_id) = character
-                .inventory
-                .items
-                .get(slot_idx)
-                .filter(|item| item.item_id > 0 && item.amount > 0)
-                .map(|item| item.item_id)
-            else {
-                return fail(1);
-            };
-            match crate::jump_booster::check_jump_booster_item(item_id, dest_map_id) {
-                Some(true) => {}
-                Some(false) => return fail(3),
-                None => return fail(1),
-            }
-            if consume_inventory_item_at(&mut character.inventory, slot_idx, 1).is_none() {
-                return fail(1);
-            }
-            self.repository
-                .update_inventory(character_id, character.inventory.clone()).await
-                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-            consumed_inventory = true;
-        }
+            crate::map_departure::JumpBoosterMode::InventorySlot(slot)
+        };
+        let request = crate::map_departure::JumpBoosterRequest {
+            mode,
+            dest_map_id,
+            dest_x,
+            dest_y,
+        };
 
-        let same_map = dest_map_id == character.map_id;
-        let updated = self
-            .transition_character_map(session, &character, dest_map_id, dest_x, dest_y)
-            .await?;
+        let commit = match self.map_departure.jump_booster(character_id, request).await {
+            Ok(commit) => commit,
+            Err(GameFlowError::JumpBoosterRejected(code)) => return fail(code),
+            Err(error) => return Err(error),
+        };
 
+        self.broadcast_party_member_map_change(&commit.character)
+            .await;
+        session.registered_map_presence = false;
+        session.viewed_characters.clear();
+        session.viewed_mobs.clear();
+        session.viewed_drops.clear();
+
+        let updated = commit.character;
         let mut responses = vec![
             JumpBoosterResultPacket {
                 result: 0,
                 map_id: u32::from(order),
-                x: dest_x,
-                y: dest_y,
+                x: updated.x,
+                y: updated.y,
             }
             .encode(),
         ];
-        if consumed_inventory {
+        if commit.consumed_inventory {
             responses.push(
                 LoadInventoryPacket {
-                    inventory: character.inventory,
+                    inventory: updated.inventory,
                     inventory_type: InventoryType::Inventory,
                 }
                 .encode(),
             );
         }
-        if same_map {
+        if commit.same_map {
             responses.push(
                 LocalMapSwapPacket {
                     tamer_handler: updated.general_handler as i32,
                     partner_handler: updated.partner_handler as i32,
-                    x: dest_x,
-                    y: dest_y,
+                    x: updated.x,
+                    y: updated.y,
                 }
                 .encode(),
             );
@@ -5383,9 +5329,9 @@ impl GameApplication {
                 MapSwapPacket {
                     address: self.game_server_address.clone(),
                     port: self.game_server_port,
-                    map_id: i32::from(dest_map_id),
-                    x: dest_x,
-                    y: dest_y,
+                    map_id: i32::from(updated.map_id),
+                    x: updated.x,
+                    y: updated.y,
                 }
                 .encode(),
             );
@@ -12595,6 +12541,8 @@ impl GameSessionFactory {
 pub enum GameFlowError {
     #[error("channel {0} is unavailable")]
     ChannelUnavailable(u8),
+    #[error("jump booster rejected with result code {0}")]
+    JumpBoosterRejected(u32),
     #[error("missing game session ticket for account {0}")]
     MissingSessionTicket(AccountId),
     #[error("character {0} not found for bootstrap")]
@@ -14747,6 +14695,24 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
             crate::map_departure::apply_channel_change(character, channel)?;
             Ok(character.clone())
+        }
+        async fn transition_character_jump_booster(
+            &self,
+            character_id: u64,
+            request: crate::map_departure::JumpBoosterRequest,
+        ) -> anyhow::Result<crate::map_departure::JumpBoosterCommit> {
+            let mut characters = self.characters.write().expect("repo poisoned");
+            let character = characters
+                .get_mut(&character_id)
+                .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+            let same_map = request.dest_map_id == character.map_id;
+            let consumed_inventory =
+                crate::map_departure::apply_jump_booster(character, request)?;
+            Ok(crate::map_departure::JumpBoosterCommit {
+                character: character.clone(),
+                consumed_inventory,
+                same_map,
+            })
         }
         async fn switch_partner(
             &self,

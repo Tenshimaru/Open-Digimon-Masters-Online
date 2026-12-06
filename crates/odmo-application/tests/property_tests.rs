@@ -587,6 +587,26 @@ impl CharacterRepository for CatalogRepository {
         Ok(character.clone())
     }
 
+    async fn transition_character_jump_booster(
+        &self,
+        character_id: u64,
+        request: odmo_application::map_departure::JumpBoosterRequest,
+    ) -> anyhow::Result<odmo_application::map_departure::JumpBoosterCommit> {
+        let mut stored = self.character.write().expect("character poisoned");
+        let character = stored
+            .as_mut()
+            .filter(|character| character.id == character_id)
+            .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+        let same_map = request.dest_map_id == character.map_id;
+        let consumed_inventory =
+            odmo_application::map_departure::apply_jump_booster(character, request)?;
+        Ok(odmo_application::map_departure::JumpBoosterCommit {
+            character: character.clone(),
+            consumed_inventory,
+            same_map,
+        })
+    }
+
     async fn update_inventory(
         &self,
         _character_id: u64,
