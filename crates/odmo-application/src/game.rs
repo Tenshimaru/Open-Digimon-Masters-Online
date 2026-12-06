@@ -3212,24 +3212,30 @@ impl GameApplication {
                 let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 Ok(Vec::new())
             }
-            GameRequest::ItemUpgrade { .. } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                Ok(Vec::new())
+            GameRequest::ItemUpgrade {
+                target_slot,
+                item_id,
+                aux_a,
+                aux_b,
+                option_or_guard,
+            } => {
+                self.handle_item_upgrade(
+                    session,
+                    target_slot,
+                    item_id,
+                    aux_a,
+                    aux_b,
+                    option_or_guard,
+                )
+                .await
             }
-            GameRequest::ItemUpgradeDataTransfer { .. } => {
-                let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                let character = self
-                    .repository
-                    .character_by_id(character_id).await
-                    .map_err(|error| GameFlowError::Storage(error.to_string()))?
-                    .ok_or(GameFlowError::CharacterNotFound(character_id))?;
-                Ok(vec![odmo_protocol::InventoryProcessResultPacket {
-                    opcode: odmo_protocol::opcode::game::RES_ITEM_UPGRADE_DATA_TRANSFER,
-                    value: 0,
-                    items: Vec::new(),
-                    bits_left: character.inventory.bits,
-                }
-                .encode()])
+            GameRequest::ItemUpgradeDataTransfer {
+                src_slot,
+                dst_slot,
+                npc_or_mode,
+            } => {
+                self.handle_item_upgrade_data_transfer(session, src_slot, dst_slot, npc_or_mode)
+                    .await
             }
             GameRequest::UnionHackReward { reward_id } => {
                 let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
@@ -8405,6 +8411,162 @@ impl GameApplication {
                 e: if owns_partner { 1 } else { 0 },
                 f: character.partner_handler as u16,
             },
+        }
+        .encode()])
+    }
+
+    async fn handle_item_upgrade(
+        &self,
+        session: &GameSession,
+        target_slot: u16,
+        item_id: u32,
+        aux_a: u16,
+        _aux_b: u16,
+        _option_or_guard: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let fail = |result: u32| {
+            let bits = character.inventory.bits.max(0) as u64;
+            Ok(vec![odmo_protocol::ItemUpgradePacket {
+                result,
+                processed: odmo_protocol::ProcessResult {
+                    rows: Vec::new(),
+                    first_value: bits as u32,
+                    second_value: (bits >> 32) as u32,
+                },
+                second_result: 0,
+                row: SerializedItemRow::default(),
+            }
+            .encode()])
+        };
+
+        let target_idx = usize::from(target_slot);
+        let mut staged = character.inventory.clone();
+        let Some(target) = staged.items.get_mut(target_idx) else {
+            return fail(1);
+        };
+        if target.item_id <= 0 || target.amount <= 0 || target.item_id != item_id as i32 {
+            return fail(1);
+        }
+
+        target.sync_record();
+        target.record[7] = target.record[7].saturating_add(1);
+        let upgraded_level = u32::from(target.record[7]);
+
+        let mut updated_rows = vec![SerializedItemRow::from_item_record(
+            target_slot,
+            &staged.items[target_idx],
+        )];
+
+        if aux_a != u16::MAX {
+            let aux_idx = usize::from(aux_a);
+            if aux_idx != target_idx
+                && staged
+                    .items
+                    .get(aux_idx)
+                    .is_some_and(|item| item.item_id > 0 && item.amount > 0)
+            {
+                let _ = consume_inventory_item_at(&mut staged, aux_idx, 1);
+                updated_rows.push(SerializedItemRow::from_item_record(
+                    aux_a,
+                    &staged.items[aux_idx],
+                ));
+            }
+        }
+
+        self.repository
+            .update_inventory(character_id, staged.clone())
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        let target_row = SerializedItemRow::from_item_record(target_slot, &staged.items[target_idx]);
+        let bits = staged.bits.max(0) as u64;
+        Ok(vec![odmo_protocol::ItemUpgradePacket {
+            result: 0,
+            processed: odmo_protocol::ProcessResult {
+                rows: updated_rows,
+                first_value: bits as u32,
+                second_value: (bits >> 32) as u32,
+            },
+            second_result: upgraded_level,
+            row: target_row,
+        }
+        .encode()])
+    }
+
+    async fn handle_item_upgrade_data_transfer(
+        &self,
+        session: &GameSession,
+        src_slot: u16,
+        dst_slot: u16,
+        _npc_or_mode: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let fail = |code: u32| {
+            Ok(vec![odmo_protocol::InventoryProcessResultPacket {
+                opcode: odmo_protocol::opcode::game::RES_ITEM_UPGRADE_DATA_TRANSFER,
+                value: code,
+                items: Vec::new(),
+                bits_left: character.inventory.bits,
+            }
+            .encode()])
+        };
+
+        if src_slot == dst_slot {
+            return fail(1);
+        }
+        let src_idx = usize::from(src_slot);
+        let dst_idx = usize::from(dst_slot);
+        let mut staged = character.inventory.clone();
+        let (Some(src_level), true) = (
+            staged
+                .items
+                .get(src_idx)
+                .filter(|item| {
+                    item.item_id > 0 && item.amount > 0 && item.record.get(7).copied().unwrap_or(0) > 0
+                })
+                .map(|item| item.record[7]),
+            staged
+                .items
+                .get(dst_idx)
+                .is_some_and(|item| item.item_id > 0 && item.amount > 0),
+        ) else {
+            return fail(1);
+        };
+
+        staged.items[src_idx].sync_record();
+        staged.items[src_idx].record[7] = 0;
+        staged.items[dst_idx].sync_record();
+        staged.items[dst_idx].record[7] = src_level;
+
+        self.repository
+            .update_inventory(character_id, staged.clone())
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        let updated_rows = vec![
+            SerializedItemRow::from_item_record(src_slot, &staged.items[src_idx]),
+            SerializedItemRow::from_item_record(dst_slot, &staged.items[dst_idx]),
+        ];
+        Ok(vec![odmo_protocol::InventoryProcessResultPacket {
+            opcode: odmo_protocol::opcode::game::RES_ITEM_UPGRADE_DATA_TRANSFER,
+            value: 0,
+            items: updated_rows,
+            bits_left: staged.bits,
         }
         .encode()])
     }
@@ -21712,5 +21874,89 @@ mod tests {
             PacketReader::from_frame(&dc_frames[0]).unwrap().packet_type,
             odmo_protocol::opcode::game::DIGIMON_DATA_CHANGE
         );
+    }
+
+    #[tokio::test]
+    async fn item_upgrade_and_data_transfer_persist_and_encode() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("item-upgrade-transfer"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut ch = repo.character_by_id(100).await.unwrap().unwrap();
+        if ch.inventory.items.len() < 3 {
+            ch.inventory.items.resize(3, ItemRecord::default());
+        }
+        ch.inventory.items[0] = ItemRecord::new(81001, 1);
+        ch.inventory.items[1] = ItemRecord::new(81002, 1);
+        ch.inventory.items[2] = ItemRecord::new(82001, 3);
+        repo.update_inventory(100, ch.inventory.clone())
+            .await
+            .unwrap();
+
+        let mut session = GameSession::new(4);
+        session.character_id = Some(100);
+
+        // Upgrade slot 0 using material in slot 2.
+        let up_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::ItemUpgrade {
+                    target_slot: 0,
+                    item_id: 81001,
+                    aux_a: 2,
+                    aux_b: u16::MAX,
+                    option_or_guard: 0,
+                },
+            )
+            .await
+            .expect("upgrade should succeed");
+        let up_raw = PacketReader::from_frame(&up_frames[0]).unwrap();
+        assert_eq!(up_raw.packet_type, odmo_protocol::opcode::game::RES_ITEM_UPGRADE);
+        assert_eq!(
+            u32::from_le_bytes([
+                up_raw.payload[0],
+                up_raw.payload[1],
+                up_raw.payload[2],
+                up_raw.payload[3],
+            ]),
+            0
+        );
+        let after_up = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_up.inventory.items[0].record[7], 1);
+        assert_eq!(after_up.inventory.items[2].amount, 2);
+
+        // Transfer upgrade tier from slot 0 to slot 1.
+        let tx_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::ItemUpgradeDataTransfer {
+                    src_slot: 0,
+                    dst_slot: 1,
+                    npc_or_mode: 0,
+                },
+            )
+            .await
+            .expect("transfer should succeed");
+        let tx_raw = PacketReader::from_frame(&tx_frames[0]).unwrap();
+        assert_eq!(
+            tx_raw.packet_type,
+            odmo_protocol::opcode::game::RES_ITEM_UPGRADE_DATA_TRANSFER
+        );
+        assert_eq!(
+            u32::from_le_bytes([
+                tx_raw.payload[0],
+                tx_raw.payload[1],
+                tx_raw.payload[2],
+                tx_raw.payload[3],
+            ]),
+            0
+        );
+        let after_tx = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_tx.inventory.items[0].record[7], 0);
+        assert_eq!(after_tx.inventory.items[1].record[7], 1);
     }
 }
