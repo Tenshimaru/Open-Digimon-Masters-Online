@@ -1305,3 +1305,61 @@ async fn pg_incubator_slots_season_pass_and_mail_round_trip() -> anyhow::Result<
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_guild_extra_inventory_and_user_settings_round_trip() -> anyhow::Result<()> {
+    use odmo_application::game::GuildRepository;
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. GuildRepository save_guild + load_guilds round-trip (normalized guild tables)
+    let mut guild = odmo_types::GuildSnapshot::default();
+    guild.id = 700;
+    guild.name = "OdmoKnights".to_string();
+    guild.level = 3;
+    guild.notice = "Welcome".to_string();
+    guild.members.push(odmo_types::GuildMemberSnapshot {
+        character_id: 100,
+        character_name: "AdminTamer".to_string(),
+        character_level: 10,
+        authority: 1,
+        ..Default::default()
+    });
+    repo.save_guild(&guild).await?;
+    let guilds = repo.load_guilds().await?;
+    assert!(guilds.iter().any(|g| g.id == 700 && g.name == "OdmoKnights" && g.level == 3));
+
+    // 2. ExtraInventory round-trip via PG characters.extra_inventory + normalized container
+    let mut ch = repo.character_by_id(100).await?.unwrap();
+    if ch.extra_inventory.items.is_empty() {
+        ch.extra_inventory
+            .items
+            .resize(1, odmo_types::ItemRecord::default());
+    }
+    ch.extra_inventory.items[0] = odmo_types::ItemRecord::new(91001, 4);
+    repo.update_extra_inventory(100, ch.extra_inventory.clone())
+        .await?;
+    let reloaded = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(reloaded.extra_inventory.items[0].item_id, 91001);
+    assert_eq!(reloaded.extra_inventory.items[0].amount, 4);
+
+    // 3. UserSettings round-trip via PG characters.user_settings JSONB
+    repo.update_user_settings(
+        100,
+        vec![odmo_types::UserSettingEntry {
+            prefix: 42,
+            value: "en".to_string(),
+        }],
+    )
+    .await?;
+    let settings = repo.character_by_id(100).await?.unwrap().user_settings;
+    assert!(
+        settings
+            .iter()
+            .any(|entry| entry.prefix == 42 && entry.value == "en")
+    );
+
+    Ok(())
+}
