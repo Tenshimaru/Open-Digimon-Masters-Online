@@ -3167,7 +3167,9 @@ impl GameApplication {
                 item_slot,
                 count,
             } => self.handle_item_return(session, item_slot, count).await,
-            GameRequest::ItemScan { item_slot: _ } => Ok(Vec::new()),
+            GameRequest::ItemScan { item_slot } => {
+                self.handle_item_scan(session, item_slot).await
+            }
             // LoadGiftStorage — return the character's gift storage contents.
             GameRequest::LoadGiftStorage => self.handle_load_gift_storage(session).await,
             // GiftStorageRetrieve — claim a gift item from gift storage.
@@ -3421,9 +3423,7 @@ impl GameApplication {
             // out of scope for the current slice; we acknowledge with the next-stage packet
             // carrying a zero remaining time.
             GameRequest::DungeonNextStage => self.handle_dungeon_next_stage(session).await,
-            // DungeonSurrender — leave the dungeon. We just send back an empty next-stage
-            // signaling the run is over (legacy: tamers are teleported back to the lobby).
-            GameRequest::DungeonSurrender => Ok(Vec::new()),
+            GameRequest::DungeonSurrender => self.handle_dungeon_surrender(session).await,
             // BurningEvent - the modern client sends this as an empty ping and
             // registers no reader for 3132, so there is nothing to answer.
             GameRequest::BurningEvent => Ok(Vec::new()),
@@ -9120,6 +9120,65 @@ impl GameApplication {
             flag: grade,
             items: Vec::new(),
             wide_value: character.inventory.bits.max(0) as u64,
+        }
+        .encode()])
+    }
+
+    async fn handle_item_scan(
+        &self,
+        session: &GameSession,
+        item_slot: i16,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let Ok(slot_idx) = usize::try_from(item_slot) else {
+            return Ok(Vec::new());
+        };
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let mut staged = character.inventory.clone();
+        if consume_inventory_item_at(&mut staged, slot_idx, 1).is_none() {
+            return Ok(Vec::new());
+        }
+
+        self.repository
+            .update_inventory(character_id, staged.clone())
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        Ok(vec![LoadInventoryPacket {
+            inventory: staged,
+            inventory_type: InventoryType::Inventory,
+        }
+        .encode()])
+    }
+
+    async fn handle_dungeon_surrender(
+        &self,
+        session: &mut GameSession,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let (dest_map_id, dest_x, dest_y) = (3i16, 19_981i32, 14_501i32);
+        let updated = self
+            .map_departure
+            .depart(character_id, dest_map_id, dest_x, dest_y)
+            .await?;
+        self.broadcast_party_member_map_change(&updated).await;
+        session.registered_map_presence = false;
+        session.viewed_characters.clear();
+        session.viewed_mobs.clear();
+        session.viewed_drops.clear();
+
+        Ok(vec![MapSwapPacket {
+            address: self.game_server_address.clone(),
+            port: self.game_server_port,
+            map_id: i32::from(updated.map_id),
+            x: updated.x,
+            y: updated.y,
         }
         .encode()])
     }
@@ -22707,5 +22766,51 @@ mod tests {
             ]),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn item_scan_and_dungeon_surrender_persist_and_encode() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("scan-surrender"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut ch = repo.character_by_id(100).await.unwrap().unwrap();
+        if ch.inventory.items.is_empty() {
+            ch.inventory.items.resize(1, ItemRecord::default());
+        }
+        ch.inventory.items[0] = ItemRecord::new(60001, 2);
+        repo.update_inventory(100, ch.inventory.clone())
+            .await
+            .unwrap();
+
+        let mut session = GameSession::new(7);
+        session.character_id = Some(100);
+
+        let scan_frames = app
+            .handle_request(&mut session, GameRequest::ItemScan { item_slot: 0 })
+            .await
+            .expect("item scan should succeed");
+        assert_eq!(scan_frames.len(), 1);
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].amount,
+            1
+        );
+
+        let surrender_frames = app
+            .handle_request(&mut session, GameRequest::DungeonSurrender)
+            .await
+            .expect("dungeon surrender should depart to lobby");
+        assert!(
+            surrender_frames
+                .iter()
+                .any(|f| PacketReader::from_frame(f).unwrap().packet_type == 1709)
+        );
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!((after.map_id, after.x, after.y), (3, 19_981, 14_501));
+        assert!(!session.registered_map_presence);
     }
 }
