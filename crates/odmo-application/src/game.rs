@@ -3335,37 +3335,15 @@ impl GameApplication {
                     .await
             }
             GameRequest::UnionHackReward { reward_id } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                Ok(vec![odmo_protocol::RawNoticePacket {
-                    opcode: odmo_protocol::opcode::game::NOTICE_3172,
-                    body: odmo_protocol::RawNoticeBody::Word(reward_id),
-                }
-                .encode()])
+                self.handle_union_hack_reward(session, reward_id).await
             }
             GameRequest::UnionHackOpen {
                 first,
                 second,
                 third,
             } => {
-                let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                let character = self
-                    .repository
-                    .character_by_id(character_id).await
-                    .map_err(|error| GameFlowError::Storage(error.to_string()))?
-                    .ok_or(GameFlowError::CharacterNotFound(character_id))?;
-                Ok(vec![odmo_protocol::UnionHackResultPacket {
-                    opcode: odmo_protocol::opcode::game::RES_UNION_HACK_OPEN,
-                    first,
-                    second,
-                    third,
-                    fourth: 0,
-                    fifth_word: 0,
-                    short_value: 0,
-                    flag: 0,
-                    items: Vec::new(),
-                    wide_value: character.inventory.bits.max(0) as u64,
-                }
-                .encode()])
+                self.handle_union_hack_slot_open(session, first, second, third)
+                    .await
             }
             GameRequest::DigimonIncubaterList => {
                 self.handle_digimon_incubater_list(session).await
@@ -9078,6 +9056,70 @@ impl GameApplication {
         Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
             opcode: odmo_protocol::opcode::game::REPLY_2513,
             result: if found { 0 } else { 1 },
+        }
+        .encode()])
+    }
+
+    async fn handle_union_hack_reward(
+        &self,
+        session: &GameSession,
+        reward_id: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let slots = self
+            .repository
+            .union_hack_slots(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let unlocked_count = slots.iter().filter(|slot| slot.part_id != 0).count();
+        let code = if reward_id > 0 && unlocked_count > 0 {
+            0
+        } else {
+            1
+        };
+        Ok(vec![odmo_protocol::RawNoticePacket {
+            opcode: odmo_protocol::opcode::game::NOTICE_3172,
+            body: odmo_protocol::RawNoticeBody::Word(code),
+        }
+        .encode()])
+    }
+
+    async fn handle_union_hack_slot_open(
+        &self,
+        session: &GameSession,
+        first: u32,
+        second: u32,
+        third: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let slot = second.min(u8::MAX as u32) as u8;
+        let part_id = if third != 0 { third } else { first.max(1) };
+        let grade = 1u8;
+        let updated = self
+            .repository
+            .update_union_hack_slot(character_id, slot, part_id as i32, i16::from(grade))
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        let result_code = if updated { 0 } else { 1 };
+        Ok(vec![odmo_protocol::UnionHackResultPacket {
+            opcode: odmo_protocol::opcode::game::RES_UNION_HACK_OPEN,
+            first: result_code,
+            second,
+            third,
+            fourth: part_id,
+            fifth_word: u32::from(grade),
+            short_value: u16::from(slot),
+            flag: grade,
+            items: Vec::new(),
+            wide_value: character.inventory.bits.max(0) as u64,
         }
         .encode()])
     }
@@ -15605,6 +15647,39 @@ mod tests {
                 consumed_inventory,
                 same_map,
             })
+        }
+        async fn union_hack_slots(
+            &self,
+            character_id: u64,
+        ) -> anyhow::Result<Vec<odmo_types::UnionHackSlotRow>> {
+            let characters = self.characters.read().expect("repo poisoned");
+            Ok(characters
+                .get(&character_id)
+                .map(|ch| ch.union_hack_slots.clone())
+                .unwrap_or_default())
+        }
+        async fn update_union_hack_slot(
+            &self,
+            character_id: u64,
+            slot: u8,
+            part_id: i32,
+            grade: i16,
+        ) -> anyhow::Result<bool> {
+            let mut characters = self.characters.write().expect("repo poisoned");
+            let Some(ch) = characters.get_mut(&character_id) else {
+                return Ok(false);
+            };
+            let idx = usize::from(slot);
+            if idx >= ch.union_hack_slots.len() {
+                ch.union_hack_slots
+                    .resize(idx + 1, odmo_types::UnionHackSlotRow::default());
+            }
+            if ch.union_hack_slots[idx].locked {
+                return Ok(false);
+            }
+            ch.union_hack_slots[idx].part_id = part_id;
+            ch.union_hack_slots[idx].grade = grade;
+            Ok(true)
         }
         async fn switch_partner(
             &self,
@@ -22567,6 +22642,68 @@ mod tests {
                 after_raw.payload[5],
                 after_raw.payload[6],
                 after_raw.payload[7],
+            ]),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn union_hack_open_and_reward_persist_and_encode() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("union-hack-open"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(6);
+        session.character_id = Some(100);
+
+        let open_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::UnionHackOpen {
+                    first: 1,
+                    second: 0,
+                    third: 5001,
+                },
+            )
+            .await
+            .expect("union hack open should succeed");
+        let open_raw = PacketReader::from_frame(&open_frames[0]).unwrap();
+        assert_eq!(
+            open_raw.packet_type,
+            odmo_protocol::opcode::game::RES_UNION_HACK_OPEN
+        );
+        assert_eq!(
+            u32::from_le_bytes([
+                open_raw.payload[0],
+                open_raw.payload[1],
+                open_raw.payload[2],
+                open_raw.payload[3],
+            ]),
+            0
+        );
+        let slots = repo.union_hack_slots(100).await.unwrap();
+        assert_eq!(slots[0].part_id, 5001);
+        assert_eq!(slots[0].grade, 1);
+
+        let reward_frames = app
+            .handle_request(&mut session, GameRequest::UnionHackReward { reward_id: 1 })
+            .await
+            .expect("union hack reward should succeed");
+        let reward_raw = PacketReader::from_frame(&reward_frames[0]).unwrap();
+        assert_eq!(
+            reward_raw.packet_type,
+            odmo_protocol::opcode::game::NOTICE_3172
+        );
+        assert_eq!(
+            u32::from_le_bytes([
+                reward_raw.payload[0],
+                reward_raw.payload[1],
+                reward_raw.payload[2],
+                reward_raw.payload[3],
             ]),
             0
         );
