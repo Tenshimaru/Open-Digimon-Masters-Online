@@ -4474,7 +4474,7 @@ impl GameApplication {
             return Ok(Vec::new());
         };
 
-        if character.inventory.bits < recipe.price {
+        if recipe.price < 0 || character.inventory_bits < recipe.price {
             return Ok(Vec::new());
         }
 
@@ -4502,8 +4502,9 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
-        character.inventory.bits = character.inventory.bits.saturating_sub(recipe.price);
-        character.inventory_bits = (character.inventory_bits - recipe.price).max(0);
+        let remaining_bits = character.inventory_bits.saturating_sub(recipe.price).max(0);
+        character.inventory_bits = remaining_bits;
+        character.inventory.bits = remaining_bits;
 
         let new_partner = default_partner_for_type(model_id, next_slot, name.clone());
         let mut partner_slots = character.partner_slots.clone();
@@ -5175,6 +5176,10 @@ impl GameApplication {
             return Ok(Vec::new());
         };
 
+        if slot == 0 || slot == character.partner_current_slot {
+            return Ok(Vec::new());
+        }
+
         let Some(target_partner) = character
             .partner_slots
             .iter()
@@ -5199,7 +5204,7 @@ impl GameApplication {
             return Ok(Vec::new());
         };
 
-        if character.inventory.bits < recipe.price {
+        if recipe.price < 0 || character.inventory_bits < recipe.price {
             return Ok(Vec::new());
         }
 
@@ -5215,8 +5220,9 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
-        character.inventory.bits = character.inventory.bits.saturating_sub(recipe.price);
-        character.inventory_bits = (character.inventory_bits - recipe.price).max(0);
+        let remaining_bits = character.inventory_bits.saturating_sub(recipe.price).max(0);
+        character.inventory_bits = remaining_bits;
+        character.inventory.bits = remaining_bits;
         if !add_stackable_inventory_item(&mut character.inventory, recipe.object_id, 1) {
             character.inventory = original_inventory;
             return Ok(Vec::new());
@@ -24173,6 +24179,67 @@ mod tests {
             .unwrap();
         let raw_atk = PacketReader::from_frame(&dead_atk[0]).unwrap();
         assert_eq!(raw_atk.packet_type, odmo_protocol::opcode::game::ATTACK_MISS);
+    }
+
+    #[tokio::test]
+    async fn spirit_exchange_rejects_active_slot_and_insufficient_bits() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("spirit-exchange-guards"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+
+        // 1. DigimonToSpirit must reject dissolving the currently active partner slot.
+        let active_slot = repo
+            .character_by_id(100)
+            .await
+            .unwrap()
+            .unwrap()
+            .partner_current_slot;
+        let active_res = app
+            .handle_digimon_to_spirit(&session, active_slot, "admin@odmo.local".to_string(), 90_001)
+            .await
+            .unwrap();
+        assert!(active_res.is_empty());
+        assert!(
+            repo.character_by_id(100)
+                .await
+                .unwrap()
+                .unwrap()
+                .partner_slots
+                .iter()
+                .any(|p| p.slot == active_slot)
+        );
+
+        // 2. SpiritToDigimon must check canonical inventory_bits even if inventory.bits is stale.
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.inventory_bits = 0;
+            ch.inventory.bits = 999_999;
+        }
+        let npcs = repo.extra_evolution_npcs().await.unwrap();
+        if let Some((npc_id, model_id)) = npcs.iter().find_map(|npc| {
+            npc.recipes
+                .iter()
+                .find(|r| r.exchange_type == EXTRA_EVOLUTION_ITEM_TO_DIGIMON && r.price > 0)
+                .map(|r| (npc.npc_id, r.object_id))
+        }) {
+            let spirit_res = app
+                .handle_spirit_to_digimon(&session, model_id, "TestSpirit".to_string(), npc_id)
+                .await
+                .unwrap();
+            assert!(spirit_res.is_empty());
+            assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory_bits, 0);
+        }
     }
 
     #[tokio::test]
