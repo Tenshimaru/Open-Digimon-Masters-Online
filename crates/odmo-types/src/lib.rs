@@ -1560,6 +1560,14 @@ pub struct MailRecord {
 // Hatch (incubator) state (per character)
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IncubatorSlotState {
+    pub digimon_id: u32,
+    pub item_id: u32,
+    pub state_value: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HatchState {
@@ -1571,6 +1579,8 @@ pub struct HatchState {
     pub increase_level: i8,
     /// True when the egg is on the backup slot.
     pub backup_active: bool,
+    /// Fixed 3-slot Digimon incubator state persisted alongside hatch state.
+    pub incubator_slots: [IncubatorSlotState; 3],
 }
 
 // ---------------------------------------------------------------------------
