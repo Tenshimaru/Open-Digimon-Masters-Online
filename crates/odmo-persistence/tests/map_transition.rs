@@ -1363,3 +1363,56 @@ async fn pg_guild_extra_inventory_and_user_settings_round_trip() -> anyhow::Resu
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_seals_quests_title_and_character_delete_round_trip() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. Seal list round-trip (normalized character_seals + JSONB)
+    let mut ch = repo.character_by_id(100).await?.unwrap();
+    ch.seal_list.seal_leader_id = 1;
+    ch.seal_list.seals.push(odmo_types::SealRecord {
+        sequential_id: 1,
+        seal_id: 1201,
+        amount: 50,
+        favorite: true,
+    });
+    repo.update_seal_list(100, ch.seal_list.clone()).await?;
+    let reloaded = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(reloaded.seal_list.seal_leader_id, 1);
+    assert!(
+        reloaded
+            .seal_list
+            .seals
+            .iter()
+            .any(|s| s.seal_id == 1201 && s.amount == 50 && s.favorite)
+    );
+
+    // 2. Quest progress round-trip (normalized character_active_quests + completed bitmap)
+    let mut qp = reloaded.quest_progress.clone();
+    qp.in_progress.push(odmo_types::InProgressQuest {
+        quest_id: 4001,
+        goals: [1, 0, 0, 0, 0],
+    });
+    repo.update_quest_progress(100, qp).await?;
+    let reloaded_qp = repo.character_by_id(100).await?.unwrap().quest_progress;
+    assert!(
+        reloaded_qp
+            .in_progress
+            .iter()
+            .any(|q| q.quest_id == 4001 && q.goals[0] == 1)
+    );
+
+    // 3. Current title round-trip
+    repo.update_current_title(100, 77).await?;
+    assert_eq!(repo.character_by_id(100).await?.unwrap().current_title, 77);
+
+    // 4. Character delete round-trip
+    let deleted = repo.delete_character(reloaded.account_id, reloaded.slot).await?;
+    assert!(deleted);
+    assert!(repo.character_by_id(100).await?.is_none());
+
+    Ok(())
+}
