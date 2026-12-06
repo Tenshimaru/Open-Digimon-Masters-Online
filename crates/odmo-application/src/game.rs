@@ -3182,10 +3182,10 @@ impl GameApplication {
             GameRequest::RecompenseGain { reward_id } => {
                 self.handle_recompense_gain(session, reward_id).await
             }
-            // TamerShopOpen — open the personal shop for browsing.
-            GameRequest::TamerShopOpen => Ok(Vec::new()),
-            // TamerShopClose — close the personal shop browser.
-            GameRequest::TamerShopClose => Ok(Vec::new()),
+            // TamerShopOpen — open the personal shop and sync condition 4.
+            GameRequest::TamerShopOpen => self.handle_tamer_shop_open(session).await,
+            // TamerShopClose — close the personal shop and clear shop condition.
+            GameRequest::TamerShopClose => self.handle_tamer_shop_close(session).await,
             // TamerShopBuy — purchase an item from a personal shop.
             GameRequest::TamerShopBuy { item_id, amount } => {
                 self.handle_tamer_shop_buy(session, item_id, amount).await
@@ -9236,6 +9236,56 @@ impl GameApplication {
             .encode(),
         );
         Ok(responses)
+    }
+
+    async fn handle_tamer_shop_open(
+        &self,
+        session: &GameSession,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        self.repository
+            .update_character_state(character_id, 1)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        Ok(vec![odmo_protocol::game::SyncConditionPacket {
+            handler: character.general_handler as i32,
+            condition: 4,
+            shop_title: Some(format!("{}'s Shop", character.name)),
+        }
+        .encode()])
+    }
+
+    async fn handle_tamer_shop_close(
+        &self,
+        session: &GameSession,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        self.repository
+            .update_character_state(character_id, 0)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        Ok(vec![odmo_protocol::game::SyncConditionPacket {
+            handler: character.general_handler as i32,
+            condition: 0,
+            shop_title: None,
+        }
+        .encode()])
     }
 
     // ----- Items extended slice ------------------------------------------------------
@@ -22924,6 +22974,60 @@ mod tests {
         assert_eq!(
             PacketReader::from_frame(&macro_frames[0]).unwrap().packet_type,
             odmo_protocol::opcode::game::MACRO_SUCCESS
+        );
+    }
+
+    #[tokio::test]
+    async fn tamer_shop_open_and_close_persist_state_and_emit_sync_condition() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("tamer-shop-open-close"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(9);
+        session.character_id = Some(100);
+
+        let open_frames = app
+            .handle_request(&mut session, GameRequest::TamerShopOpen)
+            .await
+            .expect("tamer shop open should succeed");
+        assert_eq!(open_frames.len(), 1);
+        let open_raw = PacketReader::from_frame(&open_frames[0]).unwrap();
+        assert_eq!(
+            open_raw.packet_type,
+            odmo_protocol::opcode::game::SYNC_CONDITION
+        );
+        assert_eq!(
+            i32::from_le_bytes([
+                open_raw.payload[4],
+                open_raw.payload[5],
+                open_raw.payload[6],
+                open_raw.payload[7],
+            ]),
+            4
+        );
+
+        let close_frames = app
+            .handle_request(&mut session, GameRequest::TamerShopClose)
+            .await
+            .expect("tamer shop close should succeed");
+        assert_eq!(close_frames.len(), 1);
+        let close_raw = PacketReader::from_frame(&close_frames[0]).unwrap();
+        assert_eq!(
+            close_raw.packet_type,
+            odmo_protocol::opcode::game::SYNC_CONDITION
+        );
+        assert_eq!(
+            i32::from_le_bytes([
+                close_raw.payload[4],
+                close_raw.payload[5],
+                close_raw.payload[6],
+                close_raw.payload[7],
+            ]),
+            0
         );
     }
 }
