@@ -112,6 +112,11 @@ pub trait CharacterRepository: Send + Sync {
         character_id: u64,
         channel: u8,
     ) -> anyhow::Result<CharacterSummary>;
+    async fn transition_character_jump_booster(
+        &self,
+        character_id: u64,
+        request: crate::map_departure::JumpBoosterRequest,
+    ) -> anyhow::Result<crate::map_departure::JumpBoosterCommit>;
     async fn update_character_channel(&self, _character_id: u64, _channel: u8) -> anyhow::Result<()> {
         Ok(())
     }
@@ -983,6 +988,26 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
             crate::map_departure::apply_channel_change(character, channel)?;
             Ok(character.clone())
+        }
+        async fn transition_character_jump_booster(
+            &self,
+            character_id: u64,
+            request: crate::map_departure::JumpBoosterRequest,
+        ) -> anyhow::Result<crate::map_departure::JumpBoosterCommit> {
+            let mut accounts = self.characters_by_account.write().expect("repo poisoned");
+            let character = accounts
+                .values_mut()
+                .flatten()
+                .find(|character| character.id == character_id)
+                .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+            let same_map = request.dest_map_id == character.map_id;
+            let consumed_inventory =
+                crate::map_departure::apply_jump_booster(character, request)?;
+            Ok(crate::map_departure::JumpBoosterCommit {
+                character: character.clone(),
+                consumed_inventory,
+                same_map,
+            })
         }
         async fn update_user_settings(
             &self,

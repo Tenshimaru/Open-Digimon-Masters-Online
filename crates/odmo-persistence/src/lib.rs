@@ -857,6 +857,32 @@ impl CharacterRepository for JsonRepository {
         Ok(committed)
     }
 
+    async fn transition_character_jump_booster(
+        &self,
+        character_id: u64,
+        request: odmo_application::map_departure::JumpBoosterRequest,
+    ) -> anyhow::Result<odmo_application::map_departure::JumpBoosterCommit> {
+        let mut state = self.state.write().expect("repository poisoned");
+        let mut staged = state.clone();
+        let character = staged
+            .characters_by_account
+            .values_mut()
+            .flatten()
+            .find(|character| character.id == character_id)
+            .ok_or_else(|| anyhow::anyhow!("character {character_id} not found"))?;
+        let same_map = request.dest_map_id == character.map_id;
+        let consumed_inventory =
+            odmo_application::map_departure::apply_jump_booster(character, request)?;
+        let committed = character.clone();
+        self.persist_atomically(&staged)?;
+        *state = staged;
+        Ok(odmo_application::map_departure::JumpBoosterCommit {
+            character: committed,
+            consumed_inventory,
+            same_map,
+        })
+    }
+
     async fn update_inventory(
         &self,
         character_id: u64,
