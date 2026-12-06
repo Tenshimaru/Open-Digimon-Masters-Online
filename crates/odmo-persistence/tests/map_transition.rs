@@ -1593,3 +1593,53 @@ async fn pg_friends_cash_shop_encyclopedia_and_storage_round_trip() -> anyhow::R
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_map_regions_currencies_tamer_profile_and_storage_round_trip() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. Map region unlock + bitfield round-trip
+    repo.update_character_map_region(100, 105, true).await?;
+    repo.update_character_map_region_bit(100, 105, 2, true).await?;
+    let region_char = repo.character_by_id(100).await?.unwrap();
+    assert!(!region_char.map_region.is_empty());
+
+    // 2. Currencies + inventory bits round-trip
+    repo.update_currencies(100, 2500, 1200).await?;
+    repo.update_inventory_bits(100, 9_876_543).await?;
+    let curr_char = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(curr_char.premium, 2500);
+    assert_eq!(curr_char.silk, 1200);
+    assert_eq!(curr_char.inventory_bits, 9_876_543);
+
+    // 3. Reward storage + NPC repurchase log round-trip
+    repo.update_reward_storage(100, vec![odmo_types::ItemRecord::new(67001, 4)])
+        .await?;
+    repo.update_npc_repurchase_log(100, vec![odmo_types::ItemRecord::new(67002, 2)])
+        .await?;
+    let storage_char = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(storage_char.reward_storage.len(), 1);
+    assert_eq!(storage_char.reward_storage[0].item_id, 67001);
+    assert_eq!(storage_char.npc_repurchase_log.len(), 1);
+    assert_eq!(storage_char.npc_repurchase_log[0].item_id, 67002);
+
+    // 4. Tamer model, name, resources + account welcome flag round-trip
+    repo.update_tamer_model(100, 80002).await?;
+    repo.update_tamer_name(100, "RenamedTamer").await?;
+    repo.update_tamer_resources(100, 321, 123, 55).await?;
+    repo.update_welcome_flag(1, true).await?;
+    let profile_char = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(profile_char.model, 80002);
+    assert_eq!(profile_char.name, "RenamedTamer");
+    assert_eq!(profile_char.current_hp, 321);
+    assert_eq!(profile_char.current_ds, 123);
+    assert_eq!(profile_char.current_xgauge, 55);
+    let welcome_sent: bool = sqlx::query_scalar("SELECT welcome_sent FROM accounts WHERE id = 1")
+        .fetch_one(repo.pool())
+        .await?;
+    assert!(welcome_sent);
+
+    Ok(())
+}
