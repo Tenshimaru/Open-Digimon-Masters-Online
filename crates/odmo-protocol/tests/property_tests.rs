@@ -1321,3 +1321,75 @@ proptest! {
         assert_wide_string_round_trips(&unicode)?;
     }
 }
+
+#[test]
+fn malformed_frames_and_oversized_reads_reject_without_panicking() {
+    use odmo_protocol::{AccountRequest, CharacterRequest, ProtocolError};
+
+    // 1. Short/empty frames (< 6 bytes) are rejected cleanly.
+    for len in 0..6 {
+        assert!(matches!(
+            PacketReader::from_frame(&vec![0u8; len]),
+            Err(ProtocolError::PacketTooShort)
+        ));
+    }
+
+    // 2. 32-bit frame with corrupted checksum fails cleanly without panic.
+    let mut bad_frame = vec![0u8; 14];
+    bad_frame[0..4].copy_from_slice(&14u32.to_le_bytes());
+    bad_frame[4..6].copy_from_slice(&1000i16.to_le_bytes());
+    bad_frame[10..14].copy_from_slice(&0xDEADBEEFu32.to_le_bytes());
+    assert!(PacketReader::from_frame(&bad_frame).is_err());
+
+    // 3. Oversized read_bytes rejects immediately before allocating.
+    let mut reader = PacketReader::new(vec![1, 2, 3, 4]);
+    assert!(matches!(
+        reader.read_bytes(usize::MAX),
+        Err(ProtocolError::UnexpectedEof)
+    ));
+    assert!(matches!(
+        reader.read_bytes(1_000_000),
+        Err(ProtocolError::UnexpectedEof)
+    ));
+
+    // 4. Modern UTF-8 string rejects > 512 length and handles malformed UTF-8 lossily.
+    let mut over_len = PacketReader::new(513u16.to_le_bytes().to_vec());
+    assert!(matches!(
+        over_len.read_modern_utf8_string(),
+        Err(ProtocolError::InvalidTextLength(513))
+    ));
+    let mut invalid_utf8 = Vec::new();
+    invalid_utf8.extend_from_slice(&3u16.to_le_bytes());
+    invalid_utf8.extend_from_slice(&[0xFF, 0xFE, 0xFD]);
+    let mut utf8_reader = PacketReader::new(invalid_utf8);
+    assert!(utf8_reader.read_modern_utf8_string().is_ok());
+
+    // 5. Truncated wide string rejects before preallocating.
+    let mut wide_trunc = PacketReader::new(vec![200u8, 0x41, 0x00]);
+    assert!(matches!(
+        wide_trunc.read_wide_string(),
+        Err(ProtocolError::UnexpectedEof)
+    ));
+
+    // 6. Truncated payloads on Account/Character/Game requests return Err without panic.
+    let empty_account = RawPacket {
+        length: 10,
+        packet_type: 3301,
+        payload: Vec::new(),
+    };
+    assert!(AccountRequest::try_from(empty_account).is_err());
+
+    let empty_char = RawPacket {
+        length: 10,
+        packet_type: 1301,
+        payload: Vec::new(),
+    };
+    assert!(CharacterRequest::try_from(empty_char).is_err());
+
+    let empty_game = RawPacket {
+        length: 10,
+        packet_type: game::INITIAL_INFORMATION,
+        payload: Vec::new(),
+    };
+    assert!(GameRequest::try_from(empty_game).is_err());
+}
