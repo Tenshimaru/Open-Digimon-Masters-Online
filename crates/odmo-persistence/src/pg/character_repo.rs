@@ -1229,6 +1229,68 @@ impl CharacterRepository for PgRepository {
         }.await
     }
 
+    async fn world_boss_respawns(
+        &self,
+        map_id: i16,
+        channel: u8,
+    ) -> anyhow::Result<Vec<odmo_types::WorldBossRespawnEntry>> {
+        #[derive(sqlx::FromRow)]
+        struct WorldBossRespawnRow {
+            map_id: i16,
+            channel: i16,
+            source_mob_type: i32,
+            target_mob_type: i32,
+            state: i16,
+            respawn_at_unix: i64,
+        }
+        let rows = sqlx::query_as::<_, WorldBossRespawnRow>(
+            "SELECT map_id, channel, source_mob_type, target_mob_type, state, \
+             EXTRACT(EPOCH FROM respawn_at)::BIGINT AS respawn_at_unix \
+             FROM world_boss_respawn_state \
+             WHERE map_id = $1 AND channel = $2 \
+             ORDER BY source_mob_type ASC",
+        )
+        .bind(map_id)
+        .bind(i16::from(channel))
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| odmo_types::WorldBossRespawnEntry {
+                map_id: row.map_id,
+                channel: row.channel.clamp(0, i16::from(u8::MAX)) as u8,
+                source_mob_type: row.source_mob_type,
+                target_mob_type: row.target_mob_type,
+                state: row.state.clamp(0, i16::from(u8::MAX)) as u8,
+                respawn_at_unix: row.respawn_at_unix,
+            })
+            .collect())
+    }
+
+    async fn upsert_world_boss_respawn(
+        &self,
+        entry: odmo_types::WorldBossRespawnEntry,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO world_boss_respawn_state \
+             (map_id, channel, source_mob_type, target_mob_type, state, respawn_at) \
+             VALUES ($1, $2, $3, $4, $5, TO_TIMESTAMP($6::DOUBLE PRECISION)) \
+             ON CONFLICT (map_id, channel, source_mob_type) DO UPDATE SET \
+             target_mob_type = EXCLUDED.target_mob_type, \
+             state = EXCLUDED.state, \
+             respawn_at = EXCLUDED.respawn_at",
+        )
+        .bind(entry.map_id)
+        .bind(i16::from(entry.channel))
+        .bind(entry.source_mob_type)
+        .bind(entry.target_mob_type)
+        .bind(i16::from(entry.state))
+        .bind(entry.respawn_at_unix as f64)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     async fn update_user_settings(
         &self,
         character_id: u64,

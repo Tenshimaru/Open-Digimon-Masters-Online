@@ -1562,6 +1562,17 @@ pub struct MailRecord {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct WorldBossRespawnEntry {
+    pub map_id: i16,
+    pub channel: u8,
+    pub source_mob_type: i32,
+    pub target_mob_type: i32,
+    pub state: u8,
+    pub respawn_at_unix: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct IncubatorSlotState {
     pub digimon_id: u32,
     pub item_id: u32,

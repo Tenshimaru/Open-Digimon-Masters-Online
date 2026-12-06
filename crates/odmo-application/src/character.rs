@@ -120,6 +120,19 @@ pub trait CharacterRepository: Send + Sync {
     async fn update_character_channel(&self, _character_id: u64, _channel: u8) -> anyhow::Result<()> {
         Ok(())
     }
+    async fn world_boss_respawns(
+        &self,
+        _map_id: i16,
+        _channel: u8,
+    ) -> anyhow::Result<Vec<odmo_types::WorldBossRespawnEntry>> {
+        Ok(Vec::new())
+    }
+    async fn upsert_world_boss_respawn(
+        &self,
+        _entry: odmo_types::WorldBossRespawnEntry,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
     async fn update_user_settings(
         &self,
         _character_id: u64,
