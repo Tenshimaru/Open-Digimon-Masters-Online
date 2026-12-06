@@ -11512,6 +11512,15 @@ impl GameApplication {
         seal_idx: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        if seal_idx <= 0 {
+            return Ok(vec![
+                SealUnsealPacket {
+                    items: Vec::new(),
+                    result_or_val: 1,
+                }
+                .encode(),
+            ]);
+        }
         let character = self
             .repository
             .character_by_id(character_id).await
@@ -11525,7 +11534,7 @@ impl GameApplication {
             .map(|s| s.sequential_id)
             .max()
             .unwrap_or(0)
-            + 1;
+            .saturating_add(1);
 
         if let Some(existing) = seal_list
             .seals
@@ -11561,6 +11570,9 @@ impl GameApplication {
         seal_idx: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        if seal_idx <= 0 {
+            return Ok(Vec::new());
+        }
         let character = self
             .repository
             .character_by_id(character_id).await
@@ -11590,7 +11602,18 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let mut seal_list = character.seal_list.clone();
-        seal_list.seal_leader_id = card_code as i16;
+        let Ok(leader_id) = i16::try_from(card_code) else {
+            return Ok(Vec::new());
+        };
+        if leader_id <= 0
+            || !seal_list
+                .seals
+                .iter()
+                .any(|s| s.seal_id == i32::from(leader_id) && s.amount > 0)
+        {
+            return Ok(Vec::new());
+        }
+        seal_list.seal_leader_id = leader_id;
         self.repository
             .update_seal_list(character_id, seal_list).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
@@ -16373,6 +16396,18 @@ mod tests {
                 {
                     slot.level = character.partner_level;
                 }
+            }
+            Ok(())
+        }
+
+        async fn update_seal_list(
+            &self,
+            character_id: u64,
+            seal_list: odmo_types::SealListSnapshot,
+        ) -> anyhow::Result<()> {
+            let mut characters = self.characters.write().expect("repo poisoned");
+            if let Some(character) = characters.get_mut(&character_id) {
+                character.seal_list = seal_list;
             }
             Ok(())
         }
@@ -23945,5 +23980,76 @@ mod tests {
         let mut guild_reader = PacketReader::new(guild_raw.payload);
         assert_eq!(guild_reader.read_u32().unwrap(), 1);
         assert!(app.guild_runtime.read().unwrap().pending_invites.is_empty());
+    }
+
+    #[tokio::test]
+    async fn seal_open_close_and_set_leader_enforce_bounds_and_ownership() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("seal-bounds-ownership"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(10);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let initial_seals = repo.character_by_id(100).await.unwrap().unwrap().seal_list.seals;
+
+        // Non-positive seal_idx must be rejected without mutating seal_list.
+        for bad_idx in [0, -1, i16::MIN] {
+            let frames = app
+                .handle_request(&mut session, GameRequest::SealOpen { seal_idx: bad_idx })
+                .await
+                .unwrap();
+            assert_eq!(frames.len(), 1);
+            let close_frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::SealClose {
+                        seal_idx: bad_idx,
+                        value: 0,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(close_frames.is_empty());
+        }
+        let after_bad = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_bad.seal_list.seals.len(), initial_seals.len());
+        assert!(!after_bad.seal_list.seals.iter().any(|s| s.seal_id <= 0));
+
+        // Setting an unowned or out-of-range seal as leader must be rejected.
+        let unowned_frames = app
+            .handle_request(&mut session, GameRequest::SealSetLeader { card_code: 42 })
+            .await
+            .unwrap();
+        assert!(unowned_frames.is_empty());
+        let overflow_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::SealSetLeader {
+                    card_code: u16::MAX,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(overflow_frames.is_empty());
+
+        // Opening a valid positive seal allows setting it as leader.
+        let open_frames = app
+            .handle_request(&mut session, GameRequest::SealOpen { seal_idx: 42 })
+            .await
+            .unwrap();
+        assert_eq!(open_frames.len(), 1);
+        let leader_frames = app
+            .handle_request(&mut session, GameRequest::SealSetLeader { card_code: 42 })
+            .await
+            .unwrap();
+        assert_eq!(leader_frames.len(), 1);
+        let after_ok = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_ok.seal_list.seal_leader_id, 42);
     }
 }
