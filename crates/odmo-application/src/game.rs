@@ -961,6 +961,14 @@ impl GameApplication {
                     .character_by_id(ticket.character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(ticket.character_id))?;
+                if character.account_id != account_id {
+                    tracing::warn!(
+                        "refused game entry for account {account_id}: character {} belongs to account {}",
+                        character.id,
+                        character.account_id
+                    );
+                    return Err(GameFlowError::MissingSessionTicket(account_id));
+                }
 
                 session.account_id = Some(account_id);
                 session.character_id = Some(character.id);
@@ -23353,5 +23361,39 @@ mod tests {
             .await
             .unwrap();
         assert!(app.party_context_for_member(200).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn initial_information_rejects_cross_account_character_ticket() {
+        let portal_state_dir = unique_test_dir("cross-account-ticket");
+        let bridge =
+            PortalBridge::from_json(portal_state_dir.clone()).expect("bridge should initialize");
+        bridge
+            .store_game_session_ticket(&GameSessionTicket {
+                token: "12345".to_string(),
+                account_id: 1,
+                character_id: 200, // owned by account 2 in demo world
+            })
+            .await
+            .expect("ticket should store");
+
+        let app = GameApplication::new(
+            GameServiceConfig { portal_state_dir },
+            Arc::new(InMemoryCharacterRepository::demo()),
+        )
+        .await;
+        let mut session = GameSession::new(99);
+        let err = app
+            .handle_request(
+                &mut session,
+                GameRequest::InitialInformation {
+                    account_id: 1,
+                    access_code: 12345,
+                },
+            )
+            .await
+            .expect_err("cross-account character ticket must be rejected");
+        assert!(matches!(err, GameFlowError::MissingSessionTicket(1)));
+        assert!(session.character_id.is_none());
     }
 }
