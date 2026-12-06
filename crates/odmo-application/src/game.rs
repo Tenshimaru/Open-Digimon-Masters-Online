@@ -6682,6 +6682,7 @@ impl GameApplication {
                 .pending_requests
                 .retain(|&inviter, &mut target| inviter != character_id && target != character_id);
         }
+        let _ = self.handle_party_recruit_withdraw(session).await;
 
         self.broadcast_party_member_disconnected(character_id).await;
 
@@ -23688,5 +23689,49 @@ mod tests {
         app.handle_disconnect(&a).await.unwrap();
         assert!(!app.trade_runtime.read().unwrap().session_by_character.contains_key(&100));
         assert!(!app.trade_runtime.read().unwrap().session_by_character.contains_key(&200));
+    }
+
+    #[tokio::test]
+    async fn disconnect_removes_party_recruit_listing_for_leader() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("disconnect-recruit-cleanup"),
+            },
+            repo,
+        )
+        .await;
+        let mut leader = GameSession::new(10);
+        leader.character_id = Some(100);
+
+        let _ = app
+            .handle_request(
+                &mut leader,
+                GameRequest::PartyRecruitMake {
+                    title: "Raid".to_string(),
+                    purpose: 1,
+                    min_level: 1,
+                    flag: 0,
+                    note: "Raid".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            app.party_recruit_runtime
+                .read()
+                .unwrap()
+                .listing_id_for_member(100)
+                .is_some()
+        );
+
+        app.handle_disconnect(&leader).await.unwrap();
+        assert!(
+            app.party_recruit_runtime
+                .read()
+                .unwrap()
+                .listing_id_for_member(100)
+                .is_none()
+        );
     }
 }
