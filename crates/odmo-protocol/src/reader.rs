@@ -143,6 +143,9 @@ impl PacketReader {
     }
 
     pub fn read_bytes(&mut self, len: usize) -> Result<Vec<u8>, ProtocolError> {
+        if len > self.remaining_len() {
+            return Err(ProtocolError::UnexpectedEof);
+        }
         let mut buf = vec![0_u8; len];
         self.cursor
             .read_exact(&mut buf)
@@ -187,6 +190,9 @@ impl PacketReader {
     /// The wide analogue of `read_string`; the count is in UTF-16 code units.
     pub fn read_wide_string(&mut self) -> Result<String, ProtocolError> {
         let len = self.read_u8()? as usize;
+        if len.saturating_mul(2).saturating_add(2) > self.remaining_len() {
+            return Err(ProtocolError::UnexpectedEof);
+        }
         let mut units = Vec::with_capacity(len);
         for _ in 0..len {
             units.push(self.read_u16()?);
