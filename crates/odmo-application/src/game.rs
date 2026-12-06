@@ -3183,8 +3183,11 @@ impl GameApplication {
                 slot,
                 option_type,
                 mode,
-                catalysts: _,
-            } => self.handle_digimon_overclock(session, slot, option_type, mode).await,
+                catalysts,
+            } => {
+                self.handle_digimon_overclock(session, slot, option_type, mode, catalysts)
+                    .await
+            }
             GameRequest::PartyRecruitQueryList { category, page } => {
                 let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 Ok(vec![odmo_protocol::PartyRecruitQueryListPacket {
@@ -8171,6 +8174,7 @@ impl GameApplication {
         slot: u8,
         option_type: u8,
         mode: u8,
+        catalysts: Vec<odmo_protocol::OverclockCatalyst>,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let character = self
@@ -8178,14 +8182,79 @@ impl GameApplication {
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let fail = |result: u16| {
+            Ok(vec![odmo_protocol::DigimonOverclockResultPacket {
+                result,
+                first_flag: slot,
+                second_flag: option_type,
+                third_flag: mode,
+                value: 0,
+                items: Vec::new(),
+                bits_left: character.inventory.bits,
+            }
+            .encode()])
+        };
+
+        let owns_partner = character.partner_current_slot == slot
+            || character
+                .partner_slots
+                .iter()
+                .any(|partner| partner.slot == slot);
+        if !owns_partner {
+            return fail(1);
+        }
+
+        let mut staged_inventory = character.inventory.clone();
+        let mut touched_slots: Vec<usize> = Vec::new();
+        let mut total_consumed: u32 = 0;
+
+        for catalyst in &catalysts {
+            if catalyst.item_id == 0 || catalyst.count == 0 {
+                return fail(2);
+            }
+            let slot_idx = usize::from(catalyst.slot_or_kind);
+            let required = i32::from(catalyst.count);
+            let Some(existing) = staged_inventory.items.get(slot_idx) else {
+                return fail(2);
+            };
+            if existing.item_id != catalyst.item_id as i32 || existing.amount < required {
+                return fail(2);
+            }
+            if consume_inventory_item_at(&mut staged_inventory, slot_idx, required).is_none() {
+                return fail(2);
+            }
+            if !touched_slots.contains(&slot_idx) {
+                touched_slots.push(slot_idx);
+            }
+            total_consumed = total_consumed.saturating_add(u32::from(catalyst.count));
+        }
+
+        if !touched_slots.is_empty() {
+            self.repository
+                .update_inventory(character_id, staged_inventory.clone())
+                .await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
+
+        let updated_items = touched_slots
+            .into_iter()
+            .filter_map(|slot_idx| {
+                staged_inventory
+                    .items
+                    .get(slot_idx)
+                    .map(|item| SerializedItemRow::from_item_record(slot_idx as u16, item))
+            })
+            .collect();
+
         Ok(vec![odmo_protocol::DigimonOverclockResultPacket {
             result: 0,
             first_flag: slot,
             second_flag: option_type,
             third_flag: mode,
-            value: 0,
-            items: Vec::new(),
-            bits_left: character.inventory.bits,
+            value: total_consumed,
+            items: updated_items,
+            bits_left: staged_inventory.bits,
         }
         .encode()])
     }
@@ -21289,5 +21358,128 @@ mod tests {
         let ch = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(ch.map_region.len(), 319);
         assert_eq!(ch.map_region[105], 1 << 3);
+    }
+
+    #[tokio::test]
+    async fn digimon_overclock_validates_partner_and_consumes_catalysts_atomically() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("digimon-overclock"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut ch = repo.character_by_id(100).await.unwrap().unwrap();
+        if ch.inventory.items.len() < 2 {
+            ch.inventory.items.resize(2, ItemRecord::default());
+        }
+        ch.inventory.items[0] = ItemRecord::new(90101, 5);
+        ch.inventory.items[1] = ItemRecord::new(90102, 1);
+        repo.update_inventory(100, ch.inventory.clone())
+            .await
+            .unwrap();
+
+        let mut session = GameSession::new(2);
+        session.character_id = Some(100);
+
+        // Missing partner slot returns result=1 without touching inventory.
+        let bad_slot_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigimonOverclock {
+                    slot: 99,
+                    option_type: 1,
+                    mode: 0,
+                    catalysts: vec![odmo_protocol::OverclockCatalyst {
+                        item_id: 90101,
+                        slot_or_kind: 0,
+                        count: 2,
+                    }],
+                },
+            )
+            .await
+            .expect("overclock rejection should encode");
+        assert_eq!(bad_slot_frames.len(), 1);
+        let raw = PacketReader::from_frame(&bad_slot_frames[0]).unwrap();
+        assert_eq!(raw.packet_type, odmo_protocol::opcode::game::DIGIMON_OVERCLOCK);
+        assert_eq!(u16::from_le_bytes([raw.payload[0], raw.payload[1]]), 1);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].amount, 5);
+
+        // Second catalyst insufficient rolls back first catalyst (zero partial debit).
+        let bad_cat_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigimonOverclock {
+                    slot: ch.partner_current_slot,
+                    option_type: 1,
+                    mode: 0,
+                    catalysts: vec![
+                        odmo_protocol::OverclockCatalyst {
+                            item_id: 90101,
+                            slot_or_kind: 0,
+                            count: 2,
+                        },
+                        odmo_protocol::OverclockCatalyst {
+                            item_id: 90102,
+                            slot_or_kind: 1,
+                            count: 3,
+                        },
+                    ],
+                },
+            )
+            .await
+            .expect("insufficient catalyst should encode");
+        let raw = PacketReader::from_frame(&bad_cat_frames[0]).unwrap();
+        assert_eq!(u16::from_le_bytes([raw.payload[0], raw.payload[1]]), 2);
+        let after_fail = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_fail.inventory.items[0].amount, 5);
+        assert_eq!(after_fail.inventory.items[1].amount, 1);
+
+        // Valid request consumes both catalysts and returns updated item rows.
+        let ok_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigimonOverclock {
+                    slot: ch.partner_current_slot,
+                    option_type: 2,
+                    mode: 1,
+                    catalysts: vec![
+                        odmo_protocol::OverclockCatalyst {
+                            item_id: 90101,
+                            slot_or_kind: 0,
+                            count: 2,
+                        },
+                        odmo_protocol::OverclockCatalyst {
+                            item_id: 90102,
+                            slot_or_kind: 1,
+                            count: 1,
+                        },
+                    ],
+                },
+            )
+            .await
+            .expect("valid overclock should succeed");
+        let raw = PacketReader::from_frame(&ok_frames[0]).unwrap();
+        assert_eq!(raw.packet_type, odmo_protocol::opcode::game::DIGIMON_OVERCLOCK);
+        assert_eq!(u16::from_le_bytes([raw.payload[0], raw.payload[1]]), 0); // result
+        assert_eq!(raw.payload[2], ch.partner_current_slot);
+        assert_eq!(raw.payload[3], 2);
+        assert_eq!(raw.payload[4], 1);
+        assert_eq!(
+            u32::from_le_bytes([
+                raw.payload[5],
+                raw.payload[6],
+                raw.payload[7],
+                raw.payload[8],
+            ]),
+            3
+        ); // total consumed
+        assert_eq!(u16::from_le_bytes([raw.payload[9], raw.payload[10]]), 2); // 2 updated item rows
+
+        let after_ok = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_ok.inventory.items[0].amount, 3);
+        assert_eq!(after_ok.inventory.items[1].item_id, 0);
+        assert_eq!(after_ok.inventory.items[1].amount, 0);
     }
 }
