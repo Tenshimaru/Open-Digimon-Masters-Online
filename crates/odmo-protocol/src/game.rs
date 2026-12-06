@@ -13938,7 +13938,8 @@ impl TryFrom<RawPacket> for GameRequest {
                 let handler = reader.read_u32()?;
                 let x = reader.read_i32()?;
                 let y = reader.read_i32()?;
-                let z = reader.read_f32()?;
+                let raw_z = reader.read_f32()?;
+                let z = if raw_z.is_finite() { raw_z } else { 0.0 };
                 Ok(Self::TamerMovimentation {
                     ticks,
                     handler,
