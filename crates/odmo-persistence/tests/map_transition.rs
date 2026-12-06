@@ -1416,3 +1416,50 @@ async fn pg_seals_quests_title_and_character_delete_round_trip() -> anyhow::Resu
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_account_warehouse_archive_and_partner_slots_round_trip() -> anyhow::Result<()> {
+    use odmo_application::account::AccountRepository;
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. AccountRepository secondary password round-trip
+    let ch = repo.character_by_id(100).await?.unwrap();
+    repo.update_secondary_password(ch.account_id, "4321".to_string())
+        .await?;
+    let acct = repo
+        .account_by_id(ch.account_id)
+        .await?
+        .expect("demo account should exist");
+    assert_eq!(acct.secondary_password.as_deref(), Some("4321"));
+
+    // 2. Warehouse container round-trip (normalized character_items + JSONB)
+    let mut wh = ch.warehouse.clone();
+    if wh.items.is_empty() {
+        wh.items.resize(1, odmo_types::ItemRecord::default());
+    }
+    wh.items[0] = odmo_types::ItemRecord::new(92001, 7);
+    repo.update_warehouse(100, wh).await?;
+    let reloaded = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(reloaded.warehouse.items[0].item_id, 92001);
+    assert_eq!(reloaded.warehouse.items[0].amount, 7);
+
+    // 3. Digimon archive round-trip
+    let mut archive = reloaded.digimon_archive.clone();
+    archive.push(odmo_types::DigimonArchiveEntry {
+        archive_slot: 1,
+        partner: reloaded.partner_slots[0].clone(),
+    });
+    repo.update_digimon_archive(100, archive).await?;
+    let reloaded_archive = repo.character_by_id(100).await?.unwrap().digimon_archive;
+    assert!(reloaded_archive.iter().any(|entry| entry.archive_slot == 1));
+
+    // 4. Partner name round-trip (normalized character_partners + JSONB)
+    repo.update_partner_name(100, "WarGreymon").await?;
+    let reloaded_partner = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(reloaded_partner.partner_name, "WarGreymon");
+
+    Ok(())
+}
