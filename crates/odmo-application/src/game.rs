@@ -13951,9 +13951,9 @@ fn compute_partner_damage(
 }
 
 fn map_distance(xa: i32, ya: i32, xb: i32, yb: i32) -> i64 {
-    let distance_x = (xb as i64 - xa as i64).pow(2);
-    let distance_y = (yb as i64 - ya as i64).pow(2);
-    ((distance_x + distance_y) as f64).sqrt() as i64
+    let dx = (xb as i64 - xa as i64) as f64;
+    let dy = (yb as i64 - ya as i64) as f64;
+    dx.hypot(dy) as i64
 }
 
 fn can_see_each_other(
@@ -23592,5 +23592,13 @@ mod tests {
         let after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after.inventory.items[0].item_id, 66001);
         assert_eq!(after.inventory.items[0].amount, 10);
+    }
+
+    #[test]
+    fn map_distance_handles_extreme_i32_coordinates_without_overflow_or_zero_wrap() {
+        let dist = map_distance(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+        assert!(dist > 6_000_000_000);
+        assert_eq!(map_distance(100, 200, 100, 200), 0);
+        assert_eq!(map_distance(0, 0, 3, 4), 5);
     }
 }
