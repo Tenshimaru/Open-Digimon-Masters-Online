@@ -1255,3 +1255,53 @@ async fn pg_feature14_damage_skin_recompense_and_union_hack_round_trip() -> anyh
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_incubator_slots_season_pass_and_mail_round_trip() -> anyhow::Result<()> {
+    use odmo_application::game::MailRepository;
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. HatchState.incubator_slots round-trip via PG characters.hatch_state JSONB
+    let mut ch = repo.character_by_id(100).await?.unwrap();
+    ch.hatch_state.incubator_slots[1] = odmo_types::IncubatorSlotState {
+        digimon_id: 31001,
+        item_id: 7701,
+        state_value: 1,
+    };
+    repo.update_hatch_state(100, ch.hatch_state.clone()).await?;
+    let reloaded = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(reloaded.hatch_state.incubator_slots[1].digimon_id, 31001);
+    assert_eq!(reloaded.hatch_state.incubator_slots[1].item_id, 7701);
+    assert_eq!(reloaded.hatch_state.incubator_slots[1].state_value, 1);
+
+    // 2. SeasonPass round-trip via PG characters.season_pass JSONB
+    let mut sp = reloaded.season_pass.clone();
+    sp.current_level = 7;
+    sp.claimed_mission_ids.push(101);
+    repo.update_season_pass(100, sp).await?;
+    let reloaded_sp = repo.character_by_id(100).await?.unwrap().season_pass;
+    assert_eq!(reloaded_sp.current_level, 7);
+    assert!(reloaded_sp.claimed_mission_ids.contains(&101));
+
+    // 3. MailRepository create + list round-trip via PG mails table
+    let created = repo
+        .create_mail(odmo_types::MailRecord {
+            recipient_character_id: 100,
+            sender_name: "System".to_string(),
+            title: "Welcome".to_string(),
+            message: "Test mail body".to_string(),
+            bits: 500,
+            created_at_unix: 1_700_000_000,
+            expires_at_unix: 1_800_000_000,
+            ..Default::default()
+        })
+        .await?;
+    assert!(created.id > 0);
+    let inbox = repo.list_mails_by_character(100).await?;
+    assert!(inbox.iter().any(|m| m.id == created.id && m.bits == 500));
+
+    Ok(())
+}
