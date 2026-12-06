@@ -6,7 +6,6 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-bytes.workspace = true
 thiserror.workspace = true
 odmo-types = { path = "../odmo-types" }
 
