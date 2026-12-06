@@ -50,6 +50,15 @@ impl GmCommandGate {
         Self { access_level }
     }
 
+    pub fn from_access_level(level: odmo_types::AccessLevel) -> Self {
+        let numeric = match level {
+            odmo_types::AccessLevel::Player => 0,
+            odmo_types::AccessLevel::GameMaster => 1,
+            odmo_types::AccessLevel::Administrator => 2,
+        };
+        Self::new(numeric)
+    }
+
     pub fn require_gm(&self) -> Result<(), GmAccessError> {
         if self.access_level >= GM_MIN_ACCESS_LEVEL {
             Ok(())

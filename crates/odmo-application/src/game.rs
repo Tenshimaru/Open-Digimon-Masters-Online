@@ -9296,6 +9296,61 @@ impl GameApplication {
         .encode()])
     }
 
+    /// Validates that the active session belongs to an account with `GameMaster` or
+    /// `Administrator` privilege before executing any GM / Master command.
+    pub async fn require_gm_gate(
+        &self,
+        session: &GameSession,
+    ) -> Result<crate::cycle16_notices::GmCommandGate, GameFlowError> {
+        let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let account_id = session.account_id.ok_or(GameFlowError::Unauthenticated)?;
+        let account = self
+            .repository
+            .account_by_id(account_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::Unauthenticated)?;
+        let gate = crate::cycle16_notices::GmCommandGate::from_access_level(account.access_level);
+        gate.require_gm()
+            .map_err(|error| GameFlowError::InsufficientPrivilege(error.to_string()))?;
+        Ok(gate)
+    }
+
+    /// Role-gated GM command to set a target character's inventory bits.
+    pub async fn execute_gm_set_money(
+        &self,
+        session: &GameSession,
+        target_character_id: u64,
+        amount: i64,
+    ) -> Result<Vec<u8>, GameFlowError> {
+        let gate = self.require_gm_gate(session).await?;
+        if amount < 0 {
+            return Err(GameFlowError::InsufficientPrivilege(
+                "GM set money amount must be non-negative".to_string(),
+            ));
+        }
+        let target = self
+            .repository
+            .character_by_id(target_character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(target_character_id))?;
+        let mut inventory = target.inventory.clone();
+        inventory.bits = amount;
+        self.repository
+            .update_inventory_bits(target_character_id, amount)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        self.repository
+            .update_inventory(target_character_id, inventory)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        gate.encode_set_money(&odmo_protocol::game::MasterSetMoneyPacket {
+            money: amount as u64,
+        })
+        .map_err(|error| GameFlowError::InsufficientPrivilege(error.to_string()))
+    }
+
     async fn handle_dungeon_surrender(
         &self,
         session: &mut GameSession,
@@ -13829,6 +13884,8 @@ pub enum GameFlowError {
     CharacterNotFound(u64),
     #[error("game request requires initialized session")]
     Unauthenticated,
+    #[error("insufficient privilege: {0}")]
+    InsufficientPrivilege(String),
     #[error("portal bridge error: {0}")]
     PortalBridge(String),
     #[error("storage error: {0}")]
@@ -24389,5 +24446,56 @@ mod tests {
         assert_eq!(after.y, 34_000);
         assert_eq!(after.partner_x, 12_050);
         assert_eq!(after.partner_y, 34_050);
+    }
+
+    #[tokio::test]
+    async fn gm_commands_require_gm_or_admin_access_level_and_preserve_state_on_reject() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        repo.update_inventory_bits(100, 1_000).await.unwrap();
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("gm-command-role-gate"),
+            },
+            repo.clone(),
+        )
+        .await;
+
+        // Player account (id = 3 in demo repo) must be rejected with zero state mutation.
+        let player_session = GameSession {
+            account_id: Some(3),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+        let err = app
+            .execute_gm_set_money(&player_session, 100, 999_999)
+            .await
+            .expect_err("Player account must be rejected from GM commands");
+        assert!(matches!(err, GameFlowError::InsufficientPrivilege(_)));
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().inventory_bits,
+            1_000
+        );
+
+        // GameMaster account (id = 2) and Administrator account (id = 1) must succeed.
+        for (account_id, amount) in [(2u64, 50_000i64), (1u64, 75_000i64)] {
+            let gm_session = GameSession {
+                account_id: Some(account_id),
+                character_id: Some(100),
+                ..GameSession::new(11)
+            };
+            let frame = app
+                .execute_gm_set_money(&gm_session, 100, amount)
+                .await
+                .expect("GM/Admin account must be allowed");
+            let raw = PacketReader::from_frame(&frame).unwrap();
+            assert_eq!(
+                raw.packet_type,
+                odmo_protocol::opcode::game::MASTER_SET_MONEY
+            );
+            assert_eq!(
+                repo.character_by_id(100).await.unwrap().unwrap().inventory_bits,
+                amount
+            );
+        }
     }
 }
