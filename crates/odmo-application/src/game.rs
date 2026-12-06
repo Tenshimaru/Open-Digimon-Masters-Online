@@ -4330,7 +4330,7 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let mut state = character.season_pass.clone();
-        if state.claimed_mission_ids.contains(&mission_id) {
+        if mission_id <= 0 || state.claimed_mission_ids.contains(&mission_id) {
             return Ok(Vec::new());
         }
         state.claimed_mission_ids.push(mission_id);
@@ -4359,7 +4359,8 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let mut state = character.season_pass.clone();
-        if state.claimed_season_levels.contains(&level) || level > state.current_level {
+        if level <= 0 || state.claimed_season_levels.contains(&level) || level > state.current_level
+        {
             return Ok(Vec::new());
         }
         state.claimed_season_levels.push(level);
@@ -23494,5 +23495,58 @@ mod tests {
         assert_eq!(second[0], QuestCompletePacket::failure(1, 1001).encode());
         let bits_after_second = repo.character_by_id(100).await.unwrap().unwrap().inventory_bits;
         assert_eq!(bits_after_second, bits_after_first);
+    }
+
+    #[tokio::test]
+    async fn season_pass_rewards_reject_non_positive_and_duplicate_claims() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("season-pass-reward-guard"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(89);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Non-positive mission_id and level must be rejected.
+        assert!(
+            app.handle_request(
+                &mut session,
+                GameRequest::SeasonPassMissionReward { mission_id: 0 },
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            app.handle_request(
+                &mut session,
+                GameRequest::SeasonPassMissionReward { mission_id: -5 },
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            app.handle_request(
+                &mut session,
+                GameRequest::SeasonPassSeasonReward { level: 0 },
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            app.handle_request(
+                &mut session,
+                GameRequest::SeasonPassSeasonReward { level: -1 },
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
     }
 }
