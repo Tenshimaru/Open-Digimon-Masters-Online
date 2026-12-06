@@ -1506,3 +1506,90 @@ async fn pg_equipment_digivice_buffs_and_friends_round_trip() -> anyhow::Result<
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_friends_cash_shop_encyclopedia_and_storage_round_trip() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. Friend list round-trip
+    repo.update_friend_list(
+        100,
+        vec![odmo_types::FriendListEntry {
+            character_id: 200,
+            name: "PartnerTamer".to_string(),
+            annotation: "Raid lead".to_string(),
+            favorite: true,
+        }],
+    )
+    .await?;
+    let friends = repo.character_by_id(100).await?.unwrap().friend_list;
+    assert_eq!(friends.len(), 1);
+    assert_eq!(friends[0].character_id, 200);
+    assert_eq!(friends[0].name, "PartnerTamer");
+    assert!(friends[0].favorite);
+
+    // 2. Cash shop history round-trip
+    repo.update_cash_shop_history(
+        100,
+        vec![odmo_types::CashShopHistoryEntry {
+            order_id: 9001,
+            product_id: 70001,
+            amount: 2,
+            price: 1500,
+            purchased_at_unix: 1_750_000_100,
+        }],
+    )
+    .await?;
+    let history = repo.character_by_id(100).await?.unwrap().cash_shop_history;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].order_id, 9001);
+    assert_eq!(history[0].product_id, 70001);
+
+    // 3. Encyclopedia round-trip
+    let mut enc_entry = odmo_types::EncyclopediaEntry::default();
+    enc_entry.digimon_evolution_id = 31001;
+    enc_entry.level = 120;
+    enc_entry.reward_allowed = true;
+    repo.update_encyclopedia(
+        100,
+        odmo_types::EncyclopediaSnapshot {
+            entries: vec![enc_entry],
+        },
+    )
+    .await?;
+    let encyclopedia = repo.character_by_id(100).await?.unwrap().encyclopedia;
+    assert_eq!(encyclopedia.entries.len(), 1);
+    assert_eq!(encyclopedia.entries[0].digimon_evolution_id, 31001);
+    assert!(encyclopedia.entries[0].reward_allowed);
+
+    // 4. Deck buff round-trip
+    repo.update_deck_buff(100, 1004).await?;
+    let deck_char = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(deck_char.deck_buff_id, 1004);
+
+    // 5. Gift storage & Tamer shop listings round-trip
+    repo.update_gift_storage(100, vec![odmo_types::ItemRecord::new(66001, 5)])
+        .await?;
+    repo.update_tamer_shop(
+        100,
+        vec![odmo_types::ConsignedShopListing {
+            listing_id: 501,
+            seller_id: 100,
+            seller_name: "DemoTamer".to_string(),
+            item_id: 66001,
+            amount: 3,
+            price_per_unit: 250_000,
+            created_at_unix: 1_750_000_200,
+        }],
+    )
+    .await?;
+    let reloaded = repo.character_by_id(100).await?.unwrap();
+    assert_eq!(reloaded.gift_storage.len(), 1);
+    assert_eq!(reloaded.gift_storage[0].item_id, 66001);
+    assert_eq!(reloaded.tamer_shop_listings.len(), 1);
+    assert_eq!(reloaded.tamer_shop_listings[0].listing_id, 501);
+
+    Ok(())
+}
