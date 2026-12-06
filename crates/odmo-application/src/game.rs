@@ -3625,7 +3625,11 @@ impl GameApplication {
                 self.handle_retrieve_account_warehouse(session, item_slot).await
             }
             // ----- Party extra ---------------------------------------------------
-            GameRequest::PartyMemberDisconnect => Ok(Vec::new()),
+            GameRequest::PartyMemberDisconnect => {
+                let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                self.broadcast_party_member_disconnected(character_id).await;
+                Ok(Vec::new())
+            }
             // ----- Combat misc ---------------------------------------------------
             GameRequest::MonsterRespawnTimer => self.handle_monster_respawn_timer(session).await,
             GameRequest::JumpBooster { vip, slot, order } => {
@@ -23029,5 +23033,55 @@ mod tests {
             ]),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn party_member_disconnect_request_broadcasts_to_party_peers() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("party-member-disconnect-req"),
+            },
+            repo.clone(),
+        )
+        .await
+        .with_broadcast(broadcast.clone());
+
+        let mut leader_session = GameSession::new(10);
+        leader_session.character_id = Some(100);
+        let mut peer_session = GameSession::new(11);
+        peer_session.character_id = Some(200);
+
+        let _ = app
+            .handle_request(
+                &mut leader_session,
+                GameRequest::PartyInvite {
+                    target_name: "Matt".to_string(),
+                },
+            )
+            .await
+            .expect("party invite should succeed");
+        let _ = app
+            .handle_request(
+                &mut peer_session,
+                GameRequest::PartyInviteResponse {
+                    result_type: PARTY_INVITE_ACCEPTED,
+                    inviter_name: "AdminTamer".to_string(),
+                },
+            )
+            .await
+            .expect("party accept should succeed");
+
+        app.handle_request(&mut peer_session, GameRequest::PartyMemberDisconnect)
+            .await
+            .expect("party member disconnect should succeed");
+
+        let leader_packets = broadcast.packets_for(100);
+        assert!(leader_packets.iter().any(|frame| {
+            PacketReader::from_frame(frame)
+                .map(|raw| raw.packet_type == odmo_protocol::opcode::game::PARTY_MEMBER_DISCONNECTED)
+                .unwrap_or(false)
+        }));
     }
 }
