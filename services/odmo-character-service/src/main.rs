@@ -208,6 +208,9 @@ fn ensure_modern_frame(frame: &[u8]) -> Vec<u8> {
     frame.to_vec()
 }
 
+const MIN_FRAME_LEN: usize = 6;
+const MAX_FRAME_LEN: usize = 65_535;
+
 async fn read_frame(socket: &mut TcpStream) -> std::io::Result<Vec<u8>> {
     let mut header = [0_u8; 4];
     socket.read_exact(&mut header).await?;
@@ -216,8 +219,40 @@ async fn read_frame(socket: &mut TcpStream) -> std::io::Result<Vec<u8>> {
     } else {
         u16::from_le_bytes([header[0], header[1]]) as usize
     };
+    if !(MIN_FRAME_LEN..=MAX_FRAME_LEN).contains(&length) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("invalid character frame length: {length}"),
+        ));
+    }
     let mut frame = vec![0_u8; length];
     frame[0..4].copy_from_slice(&header);
     socket.read_exact(&mut frame[4..]).await?;
     Ok(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn read_frame_rejects_short_headers_without_panicking() -> std::io::Result<()> {
+        for bad_len in [0u16, 1, 3, 5] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            let client = tokio::spawn(async move {
+                let mut stream = TcpStream::connect(addr).await?;
+                let mut hdr = [0u8; 4];
+                hdr[0..2].copy_from_slice(&bad_len.to_le_bytes());
+                stream.write_all(&hdr).await?;
+                Ok::<(), std::io::Error>(())
+            });
+            let (mut server, _) = listener.accept().await?;
+            let err = read_frame(&mut server).await.unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            client.await.unwrap()?;
+        }
+        Ok(())
+    }
 }
