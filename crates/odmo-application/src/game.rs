@@ -483,6 +483,16 @@ pub struct PortalDefinition {
     pub destination_y: i32,
 }
 
+impl PortalDefinition {
+    /// Returns the source map ID encoded in the standard `map_id * 1000 + index` portal ID.
+    pub fn source_map_id(&self) -> Option<i16> {
+        if self.id <= 0 {
+            return None;
+        }
+        i16::try_from(self.id / 1000).ok().filter(|&map_id| map_id > 0)
+    }
+}
+
 #[async_trait::async_trait]
 pub trait PortalRepository: Send + Sync {
     async fn portal_by_id(&self, portal_id: i32) -> anyhow::Result<Option<PortalDefinition>>;
@@ -2546,6 +2556,12 @@ impl GameApplication {
                     .ok_or(GameFlowError::Storage(format!(
                         "portal {portal_id} not found"
                     )))?;
+
+                if let Some(expected_source_map) = portal.source_map_id()
+                    && character.map_id != expected_source_map
+                {
+                    return Ok(Vec::new());
+                }
 
                 let updated_character = self
                     .map_departure
@@ -18643,6 +18659,7 @@ mod tests {
     #[tokio::test]
     async fn warp_gate_broadcasts_party_member_map_change() {
         let repo = Arc::new(InMemoryCharacterRepository::demo());
+        repo.characters.write().unwrap().get_mut(&100).unwrap().map_id = 10;
         let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
         let app = GameApplication::new(
             GameServiceConfig {
@@ -24333,5 +24350,44 @@ mod tests {
                 .increase_level,
             5
         );
+    }
+
+    #[tokio::test]
+    async fn warp_gate_rejects_wrong_source_map_without_mutating_state() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.map_id = 105;
+            ch.x = 12_000;
+            ch.y = 34_000;
+            ch.partner_x = 12_050;
+            ch.partner_y = 34_050;
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("warp-gate-source-map-guard"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(10);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+        session.registered_map_presence = true;
+
+        // Portal 3004 belongs to Map 3, not Map 105 — must be rejected with zero mutation.
+        let frames = app
+            .handle_request(&mut session, GameRequest::WarpGate { portal_id: 3004 })
+            .await
+            .unwrap();
+        assert!(frames.is_empty());
+        assert!(session.registered_map_presence);
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.map_id, 105);
+        assert_eq!(after.x, 12_000);
+        assert_eq!(after.y, 34_000);
+        assert_eq!(after.partner_x, 12_050);
+        assert_eq!(after.partner_y, 34_050);
     }
 }
