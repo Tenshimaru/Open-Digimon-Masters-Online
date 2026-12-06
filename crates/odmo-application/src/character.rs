@@ -1432,4 +1432,42 @@ mod tests {
         );
         assert_eq!(repo.list_characters_by_account(1).await.unwrap().len(), 4);
     }
+
+    #[tokio::test]
+    async fn pre_auth_character_mutations_are_rejected_without_ticket() {
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: odmo_types::GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7003,
+                },
+                portal_state_dir: unique_test_dir("char-pre-auth-isolation"),
+            },
+            Arc::new(InMemoryCharacterRepository::demo()),
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = CharacterSession::new(1);
+
+        let blocked = vec![
+            CharacterRequest::CreateCharacter {
+                slot: 1,
+                tamer_model: odmo_types::DEFAULT_ALT_TAMER_MODEL_ID,
+                tamer_name: "UnauthTamer".to_string(),
+                partner_model: odmo_types::DEFAULT_ALT_PARTNER_MODEL_ID,
+                partner_name: "UnauthMon".to_string(),
+            },
+            CharacterRequest::DeleteCharacter {
+                slot: 0,
+                validation: "demo@example.com".to_string(),
+            },
+            CharacterRequest::GetCharacterPosition { slot: 0 },
+            CharacterRequest::ConnectGameServer,
+        ];
+        for req in blocked {
+            assert!(matches!(
+                app.handle_request(&mut session, req).await,
+                Err(CharacterFlowError::Unauthenticated)
+            ));
+        }
+    }
 }

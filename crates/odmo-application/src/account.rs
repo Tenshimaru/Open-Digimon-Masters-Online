@@ -153,6 +153,10 @@ impl AccountApplication {
             }
             AccountRequest::SecondaryPasswordRegister { password } => {
                 let account_id = self.require_authenticated(session)?;
+                let account = self.account_by_id(account_id).await?;
+                if account.secondary_password.is_some() {
+                    return Err(AccountFlowError::SecondaryPasswordRequired);
+                }
                 self.update_secondary_password(account_id, password).await?;
                 Ok(vec![
                     SecondaryPasswordNoticePacket { result: 0 }.encode(),
@@ -766,6 +770,52 @@ mod tests {
                 result: SecondaryPasswordCheck::Incorrect,
             }
             .encode()
+        );
+    }
+
+    #[tokio::test]
+    async fn secondary_password_register_rejects_overwriting_existing_pin_and_pre_auth_connect() {
+        let repo = Arc::new(InMemoryAccountRepository::demo());
+        repo.update_secondary_password(1, "1234".to_string())
+            .await
+            .unwrap();
+        let app = AccountApplication::new(
+            AccountServiceConfig {
+                character_server: CharacterServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7002,
+                },
+                portal_state_dir: unique_test_dir("account-secpw-register-guard"),
+                use_resource_hash: false,
+            },
+            repo.clone(),
+        );
+
+        // Pre-auth ConnectCharacterServer must be rejected.
+        let mut unauth = AccountSession::new(300);
+        assert!(matches!(
+            app.handle_request(&mut unauth, AccountRequest::ConnectCharacterServer { server_id: 1 })
+                .await,
+            Err(AccountFlowError::Unauthenticated)
+        ));
+
+        // Logged-in session with existing PIN cannot overwrite PIN via SecondaryPasswordRegister.
+        let mut session = AccountSession::new(301);
+        session.account_id = Some(1);
+        session.secondary_verified = false;
+        assert!(matches!(
+            app.handle_request(
+                &mut session,
+                AccountRequest::SecondaryPasswordRegister {
+                    password: "0000".to_string(),
+                },
+            )
+            .await,
+            Err(AccountFlowError::SecondaryPasswordRequired)
+        ));
+        assert_eq!(
+            repo.account_by_id(1).await.unwrap().unwrap().secondary_password.as_deref(),
+            Some("1234")
         );
     }
 }
