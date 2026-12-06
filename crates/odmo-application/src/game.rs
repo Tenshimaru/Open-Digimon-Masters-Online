@@ -4466,7 +4466,7 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
-        character.inventory.bits -= recipe.price;
+        character.inventory.bits = character.inventory.bits.saturating_sub(recipe.price);
         character.inventory_bits = (character.inventory_bits - recipe.price).max(0);
 
         let new_partner = default_partner_for_type(model_id, next_slot, name.clone());
@@ -5179,7 +5179,7 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
-        character.inventory.bits -= recipe.price;
+        character.inventory.bits = character.inventory.bits.saturating_sub(recipe.price);
         character.inventory_bits = (character.inventory_bits - recipe.price).max(0);
         if !add_stackable_inventory_item(&mut character.inventory, recipe.object_id, 1) {
             character.inventory = original_inventory;
@@ -9758,7 +9758,17 @@ impl GameApplication {
             return Ok(vec![writer.finalize()]);
         };
 
-        let total_cost = listing.price_per_unit.saturating_mul(amount as i64);
+        let Some(total_cost) = listing
+            .price_per_unit
+            .checked_mul(amount as i64)
+            .filter(|&cost| listing.price_per_unit >= 0 && cost >= 0)
+        else {
+            let mut writer = odmo_protocol::writer::PacketWriter::new(
+                odmo_protocol::opcode::game::TAMER_SHOP_BUY,
+            );
+            writer.write_u8(0);
+            return Ok(vec![writer.finalize()]);
+        };
         if character.inventory_bits < total_cost {
             let mut writer = odmo_protocol::writer::PacketWriter::new(
                 odmo_protocol::opcode::game::TAMER_SHOP_BUY,
@@ -9768,7 +9778,7 @@ impl GameApplication {
         }
 
         // Validate seller and reserve inventory space before debiting buyer bits.
-        let new_bits = character.inventory_bits - total_cost;
+        let new_bits = character.inventory_bits.saturating_sub(total_cost);
         let mut inventory = character.inventory.clone();
         let target_slot = inventory.items.iter().position(|i| i.item_id == 0);
         let Some(target_slot) = target_slot else {
@@ -16528,8 +16538,9 @@ mod tests {
             }
 
             if drop.bits_drop {
-                character.inventory.bits += i64::from(drop.amount.max(0));
-                character.inventory_bits += i64::from(drop.amount.max(0));
+                let drop_bits = i64::from(drop.amount.max(0));
+                character.inventory.bits = character.inventory.bits.saturating_add(drop_bits);
+                character.inventory_bits = character.inventory_bits.saturating_add(drop_bits);
                 entries.remove(index);
                 return Ok(DropCollectionResult::BitsCollected {
                     drop: drop.clone(),
@@ -23105,5 +23116,53 @@ mod tests {
                 .map(|raw| raw.packet_type == odmo_protocol::opcode::game::PARTY_MEMBER_DISCONNECTED)
                 .unwrap_or(false)
         }));
+    }
+
+    #[tokio::test]
+    async fn tamer_shop_buy_rejects_total_cost_overflow_without_debiting_bits() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        repo.update_inventory_bits(100, i64::MAX).await.unwrap();
+        repo.update_tamer_shop(
+            200,
+            vec![odmo_types::ConsignedShopListing {
+                listing_id: 1,
+                seller_id: 200,
+                seller_name: "Matt".to_string(),
+                item_id: 66001,
+                amount: 4,
+                price_per_unit: (i64::MAX / 2) + 1,
+                created_at_unix: 1_750_000_000,
+            }],
+        )
+        .await
+        .unwrap();
+
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("tamer-shop-buy-overflow"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(10);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::TamerShopBuy {
+                    item_id: 66001,
+                    amount: 2,
+                },
+            )
+            .await
+            .expect("overflow buy should return failure packet, not error/panic");
+        let raw = PacketReader::from_frame(&frames[0]).expect("frame should parse");
+        assert_eq!(raw.packet_type, odmo_protocol::opcode::game::TAMER_SHOP_BUY);
+        assert_eq!(raw.payload, vec![0]);
+
+        let buyer_after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(buyer_after.inventory_bits, i64::MAX);
     }
 }
