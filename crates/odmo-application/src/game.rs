@@ -3661,9 +3661,12 @@ impl GameApplication {
                 let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 Ok(vec![odmo_protocol::DigimonInchantPacket::encode_failure(0)])
             }
-            GameRequest::DigimonDecreaseInchant { .. } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                Ok(Vec::new())
+            GameRequest::DigimonDecreaseInchant {
+                stat_flag,
+                reset_slot,
+            } => {
+                self.handle_digimon_decrease_inchant(session, stat_flag, reset_slot)
+                    .await
             }
             GameRequest::TimeChargeResult { charge_type } => {
                 self.handle_time_charge_result(session, charge_type).await
@@ -3716,8 +3719,14 @@ impl GameApplication {
             } => self.handle_mail_send(session, &recipient, &title, &body, money, &items).await,
             GameRequest::MailWithdraw { mail_id } => self.handle_mail_withdraw(session, mail_id).await,
             GameRequest::MailDelete { mail_ids } => self.handle_mail_delete(session, &mail_ids).await,
-            GameRequest::MacroQuestion { .. } => Ok(Vec::new()),
-            GameRequest::MacroAnswer { .. } => Ok(Vec::new()),
+            GameRequest::MacroQuestion { .. } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(Vec::new())
+            }
+            GameRequest::MacroAnswer { .. } => {
+                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                Ok(vec![odmo_protocol::MacroSuccessNoticePacket.encode()])
+            }
             GameRequest::UserSettingChange { entries } => {
                 self.handle_user_setting_change(session, &entries).await
             }
@@ -9181,6 +9190,52 @@ impl GameApplication {
             y: updated.y,
         }
         .encode()])
+    }
+
+    async fn handle_digimon_decrease_inchant(
+        &self,
+        session: &GameSession,
+        _stat_flag: u32,
+        reset_slot: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let mut staged = character.inventory.clone();
+        let consumed = usize::try_from(reset_slot)
+            .ok()
+            .and_then(|idx| consume_inventory_item_at(&mut staged, idx, 1))
+            .is_some();
+
+        let mut responses = Vec::new();
+        if consumed {
+            self.repository
+                .update_inventory(character_id, staged.clone())
+                .await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+            responses.push(
+                LoadInventoryPacket {
+                    inventory: staged,
+                    inventory_type: InventoryType::Inventory,
+                }
+                .encode(),
+            );
+        }
+
+        responses.push(
+            odmo_protocol::DigimonDecreaseInchantPacket {
+                anchor: u16::from(character.partner_current_slot).saturating_add(1),
+                first_run: vec![0; 7],
+                second_run: vec![0; 7],
+            }
+            .encode(),
+        );
+        Ok(responses)
     }
 
     // ----- Items extended slice ------------------------------------------------------
@@ -22812,5 +22867,63 @@ mod tests {
         let after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!((after.map_id, after.x, after.y), (3, 19_981, 14_501));
         assert!(!session.registered_map_presence);
+    }
+
+    #[tokio::test]
+    async fn digimon_decrease_inchant_and_macro_answer_persist_and_encode() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("decrease-inchant-macro"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut ch = repo.character_by_id(100).await.unwrap().unwrap();
+        if ch.inventory.items.is_empty() {
+            ch.inventory.items.resize(1, ItemRecord::default());
+        }
+        ch.inventory.items[0] = ItemRecord::new(71001, 2);
+        repo.update_inventory(100, ch.inventory.clone())
+            .await
+            .unwrap();
+
+        let mut session = GameSession::new(8);
+        session.character_id = Some(100);
+
+        let dec_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigimonDecreaseInchant {
+                    stat_flag: 1,
+                    reset_slot: 0,
+                },
+            )
+            .await
+            .expect("decrease inchant should succeed");
+        assert_eq!(dec_frames.len(), 2);
+        assert_eq!(
+            PacketReader::from_frame(&dec_frames[1]).unwrap().packet_type,
+            odmo_protocol::opcode::game::DIGIMON_DECREASE_INCHANT
+        );
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].amount,
+            1
+        );
+
+        let macro_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::MacroAnswer {
+                    answer: "1234".to_string(),
+                },
+            )
+            .await
+            .expect("macro answer should succeed");
+        assert_eq!(macro_frames.len(), 1);
+        assert_eq!(
+            PacketReader::from_frame(&macro_frames[0]).unwrap().packet_type,
+            odmo_protocol::opcode::game::MACRO_SUCCESS
+        );
     }
 }
