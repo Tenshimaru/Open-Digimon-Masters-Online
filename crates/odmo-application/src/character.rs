@@ -546,12 +546,18 @@ impl CharacterApplication {
                     .repository
                     .list_characters_by_account(account_id).await
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
-                let effective_slot = if existing.iter().any(|c| c.slot == slot) || slot >= 4 {
-                    (0_u8..4)
-                        .find(|candidate| !existing.iter().any(|c| c.slot == *candidate))
-                        .unwrap_or(slot)
+                let candidate_slot = if slot < 4 && !existing.iter().any(|c| c.slot == slot) {
+                    Some(slot)
                 } else {
-                    slot
+                    (0_u8..4).find(|candidate| !existing.iter().any(|c| c.slot == *candidate))
+                };
+                let Some(effective_slot) = candidate_slot else {
+                    return Ok(vec![
+                        CharacterCreationFailedPacket {
+                            result: CharacterCreationFailure::Generic,
+                        }
+                        .encode(),
+                    ]);
                 };
 
                 let created = self
@@ -1346,5 +1352,84 @@ mod tests {
             ).await
             .expect("creation should succeed");
         assert_eq!(responses.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn create_character_rejects_when_all_four_slots_are_occupied() {
+        let portal_state_dir = unique_test_dir("create-char-full-slots");
+        let bridge =
+            PortalBridge::from_json(portal_state_dir.clone()).expect("bridge should initialize");
+        bridge
+            .store_transfer_ticket(&TransferTicket {
+                token: TEST_ACCESS_CODE.to_string(),
+                account_id: 1,
+                server_id: 1,
+            })
+            .await
+            .expect("ticket should be stored");
+
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: odmo_types::GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7003,
+                },
+                portal_state_dir,
+            },
+            repo.clone(),
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = CharacterSession::new(1);
+        app.handle_request(
+            &mut session,
+            CharacterRequest::RequestCharacters {
+                account_id: 1,
+                access_code: TEST_ACCESS_CODE,
+            },
+        )
+        .await
+        .expect("authorization should succeed");
+
+        // Demo account starts with slot 0 occupied; fill slots 1, 2, 3.
+        for idx in 1..4u8 {
+            let _ = app
+                .handle_request(
+                    &mut session,
+                    CharacterRequest::CreateCharacter {
+                        slot: idx,
+                        tamer_model: odmo_types::DEFAULT_ALT_TAMER_MODEL_ID,
+                        tamer_name: format!("SlotTamer{idx}"),
+                        partner_model: odmo_types::DEFAULT_ALT_PARTNER_MODEL_ID,
+                        partner_name: format!("Partner{idx}"),
+                    },
+                )
+                .await
+                .expect("slot creation should succeed");
+        }
+        assert_eq!(repo.list_characters_by_account(1).await.unwrap().len(), 4);
+
+        // 5th character must be rejected cleanly with CharacterCreationFailedPacket.
+        let responses = app
+            .handle_request(
+                &mut session,
+                CharacterRequest::CreateCharacter {
+                    slot: 4,
+                    tamer_model: odmo_types::DEFAULT_ALT_TAMER_MODEL_ID,
+                    tamer_name: "FifthTamer".to_string(),
+                    partner_model: odmo_types::DEFAULT_ALT_PARTNER_MODEL_ID,
+                    partner_name: "FifthPartner".to_string(),
+                },
+            )
+            .await
+            .expect("full-slot rejection should return failure packet");
+        assert_eq!(
+            responses[0],
+            CharacterCreationFailedPacket {
+                result: CharacterCreationFailure::Generic,
+            }
+            .encode()
+        );
+        assert_eq!(repo.list_characters_by_account(1).await.unwrap().len(), 4);
     }
 }
