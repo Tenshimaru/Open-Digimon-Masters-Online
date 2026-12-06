@@ -8028,6 +8028,9 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let qid_u16 = quest_id.max(0) as u16;
+        if quest_id <= 0 || is_quest_completed(&character.quest_progress, i32::from(quest_id)) {
+            return Ok(vec![QuestCompletePacket::failure(1, qid_u16).encode()]);
+        }
         let reward = quest_reward_spec(quest_id);
         let item_assets = self
             .repository
@@ -13984,6 +13987,19 @@ fn quest_in_progress(progress: &odmo_types::QuestProgressSnapshot, quest_id: i32
 }
 
 /// Set the bit in the legacy completed-quest bitmap.
+fn is_quest_completed(progress: &odmo_types::QuestProgressSnapshot, quest_id: i32) -> bool {
+    if quest_id <= 0 {
+        return false;
+    }
+    let bit_index = (quest_id - 1) as usize;
+    let array_index = bit_index / 32;
+    let bit_position = bit_index % 32;
+    progress
+        .completed_data
+        .get(array_index)
+        .is_some_and(|word| (word & (1 << bit_position)) != 0)
+}
+
 fn set_quest_completed(progress: &mut odmo_types::QuestProgressSnapshot, quest_id: i32) {
     if quest_id <= 0 {
         return;
@@ -23446,5 +23462,37 @@ mod tests {
                 .expect_err("pre-auth gameplay request must be rejected");
             assert!(matches!(err, GameFlowError::Unauthenticated));
         }
+    }
+
+    #[tokio::test]
+    async fn quest_deliver_rejects_duplicate_completion_without_duping_rewards() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("quest-dupe-guard"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(88);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // First completion succeeds and records the completed bit.
+        let first = app
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 1001 })
+            .await
+            .expect("first quest completion should succeed");
+        assert!(!first.is_empty());
+        let bits_after_first = repo.character_by_id(100).await.unwrap().unwrap().inventory_bits;
+
+        // Second completion of the same quest must fail cleanly without granting rewards again.
+        let second = app
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 1001 })
+            .await
+            .expect("duplicate quest completion should return failure packet");
+        assert_eq!(second[0], QuestCompletePacket::failure(1, 1001).encode());
+        let bits_after_second = repo.character_by_id(100).await.unwrap().unwrap().inventory_bits;
+        assert_eq!(bits_after_second, bits_after_first);
     }
 }
