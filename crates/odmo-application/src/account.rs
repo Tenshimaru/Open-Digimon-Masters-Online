@@ -167,8 +167,10 @@ impl AccountApplication {
                 let account_id = self.require_authenticated(session)?;
                 let account = self.account_by_id(account_id).await?;
 
-                let result = if check_mode == SecondaryPasswordCheck::DontCheck
-                    || account.secondary_password == password
+                let result = if (check_mode == SecondaryPasswordCheck::DontCheck
+                    && account.secondary_password.is_none())
+                    || (account.secondary_password.is_some()
+                        && account.secondary_password == password)
                 {
                     session.secondary_verified = true;
                     SecondaryPasswordCheck::CorrectOrSkipped
@@ -724,5 +726,46 @@ mod tests {
         let packet = AccountApplication::failure_packet(&error).expect("ban should map to packet");
         let raw = PacketReader::from_frame(&packet).expect("packet should decode");
         assert_eq!(raw.packet_type, 3308);
+    }
+
+    #[tokio::test]
+    async fn secondary_password_dont_check_cannot_bypass_configured_pin() {
+        let repo = Arc::new(InMemoryAccountRepository::demo());
+        repo.update_secondary_password(1, "1234".to_string())
+            .await
+            .unwrap();
+        let app = AccountApplication::new(
+            AccountServiceConfig {
+                character_server: CharacterServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7002,
+                },
+                portal_state_dir: unique_test_dir("account-secpw-bypass"),
+                use_resource_hash: false,
+            },
+            repo,
+        );
+        let mut session = AccountSession::new(222);
+        session.account_id = Some(1);
+        session.secondary_verified = false;
+
+        let frames = app
+            .handle_request(
+                &mut session,
+                AccountRequest::SecondaryPasswordCheck {
+                    check_mode: SecondaryPasswordCheck::DontCheck,
+                    password: None,
+                },
+            )
+            .await
+            .expect("check should return failure packet");
+        assert!(!session.secondary_verified);
+        assert_eq!(
+            frames[0],
+            SecondaryPasswordCheckResultPacket {
+                result: SecondaryPasswordCheck::Incorrect,
+            }
+            .encode()
+        );
     }
 }
