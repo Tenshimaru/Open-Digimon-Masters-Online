@@ -2765,25 +2765,32 @@ impl GameApplication {
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
+                if message.trim().is_empty() {
+                    return Ok(Vec::new());
+                }
+
                 if mode == 0 {
                     let slot = item_slot as usize;
-                    if slot < character.inventory.items.len() {
-                        let existing = &character.inventory.items[slot];
-                        if existing.item_id == item_code as i32 && existing.amount > 0 {
-                            let new_amount = existing.amount - 1;
-                            if new_amount <= 0 {
-                                character.inventory.items[slot] = ItemRecord::default();
-                            } else {
-                                let mut updated = existing.clone();
-                                updated.amount = new_amount;
-                                updated.sync_record();
-                                character.inventory.items[slot] = updated;
-                            }
-                            self.repository
-                                .update_inventory(character_id, character.inventory.clone()).await
-                                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-                        }
+                    let Some(existing) = character.inventory.items.get(slot) else {
+                        return Ok(Vec::new());
+                    };
+                    if item_code == 0 || existing.item_id != item_code as i32 || existing.amount <= 0
+                    {
+                        return Ok(Vec::new());
                     }
+                    let new_amount = existing.amount - 1;
+                    if new_amount <= 0 {
+                        character.inventory.items[slot] = ItemRecord::default();
+                    } else {
+                        let mut updated = existing.clone();
+                        updated.amount = new_amount;
+                        updated.sync_record();
+                        character.inventory.items[slot] = updated;
+                    }
+                    self.repository
+                        .update_inventory(character_id, character.inventory.clone())
+                        .await
+                        .map_err(|error| GameFlowError::Storage(error.to_string()))?;
                 }
 
                 let packet = if item_code != 0 {
@@ -23600,5 +23607,38 @@ mod tests {
         assert!(dist > 6_000_000_000);
         assert_eq!(map_distance(100, 200, 100, 200), 0);
         assert_eq!(map_distance(0, 0, 3, 4), 5);
+    }
+
+    #[tokio::test]
+    async fn megaphone_mode_zero_requires_owned_item_before_broadcasting() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("megaphone-item-guard"),
+            },
+            repo,
+        )
+        .await
+        .with_broadcast(broadcast.clone());
+
+        let mut session = GameSession::new(91);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::MegaphoneMessage {
+                    mode: 0,
+                    item_code: 99999,
+                    message: "free global spam".to_string(),
+                    item_slot: 0,
+                },
+            )
+            .await
+            .expect("missing megaphone item should reject cleanly");
+        assert!(frames.is_empty());
+        assert!(broadcast.packets_for(200).is_empty());
     }
 }
