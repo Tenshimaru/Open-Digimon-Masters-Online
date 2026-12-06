@@ -9874,7 +9874,8 @@ impl GameApplication {
             .update_tamer_shop(owner_id, listings).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
-            .update_inventory_bits(owner_id, seller.inventory_bits + total_cost).await
+            .update_inventory_bits(owner_id, seller.inventory_bits.saturating_add(total_cost))
+            .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer =
