@@ -1325,6 +1325,10 @@ impl GameApplication {
                     (sid % 1000) as usize
                 }
 
+                if origin_slot == destination_slot {
+                    return Ok(Vec::new());
+                }
+
                 let src_tab = tab_class(origin_slot);
                 let dst_tab = tab_class(destination_slot);
                 let src_idx = tab_index(origin_slot);
@@ -2011,6 +2015,10 @@ impl GameApplication {
                     (sid % 1000) as usize
                 }
 
+                if origin_slot == destination_slot || amount == 0 {
+                    return Ok(Vec::new());
+                }
+
                 let src_tab = tab_class(origin_slot);
                 let dst_tab = tab_class(destination_slot);
                 let src_idx = tab_index(origin_slot);
@@ -2033,7 +2041,7 @@ impl GameApplication {
                     }
                     let new_dest = if dest.item_id > 0 {
                         let mut updated = dest;
-                        updated.amount += amt;
+                        updated.amount = updated.amount.checked_add(amt)?;
                         updated.sync_record();
                         updated
                     } else {
@@ -23548,5 +23556,41 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn split_item_rejects_same_slot_without_duping_stack() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let mut inv = repo.character_by_id(100).await.unwrap().unwrap().inventory;
+        inv.items[0] = odmo_types::ItemRecord::new(66001, 10);
+        repo.update_inventory(100, inv).await.unwrap();
+
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("split-same-slot-guard"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(90);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::SplitItem {
+                    origin_slot: 0,
+                    destination_slot: 0,
+                    amount: 5,
+                },
+            )
+            .await
+            .expect("same-slot split should be a clean no-op");
+        assert!(frames.is_empty());
+
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory.items[0].item_id, 66001);
+        assert_eq!(after.inventory.items[0].amount, 10);
     }
 }
