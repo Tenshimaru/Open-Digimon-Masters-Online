@@ -6436,7 +6436,7 @@ impl GameApplication {
             let Some(party) = runtime.parties.get_mut(&party_id) else {
                 return Ok(vec![]);
             };
-            if party.leader_id != requester_id {
+            if party.leader_id != requester_id || target.id == requester_id {
                 return Ok(vec![]);
             }
             let Some(target_slot) = party
@@ -6546,12 +6546,12 @@ impl GameApplication {
 
     async fn handle_party_dismiss(&self, session: &GameSession) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let Some((party_id, slot)) = self.party_context_for_member(character_id).await else {
+        let Some((party_id, _slot)) = self.party_context_for_member(character_id).await else {
             return Ok(Vec::new());
         };
 
-        // Only the leader (slot 0) can dismiss.
-        if slot != 0 {
+        // Only the current party leader can dismiss (even after leader transfer).
+        if party_id.leader_id != character_id {
             return Ok(Vec::new());
         }
 
@@ -13122,8 +13122,8 @@ impl GameApplication {
                 let Some(guild) = runtime.guilds.get_mut(&guild_id) else {
                     return Ok(vec![]);
                 };
-                // Only the leader can kick.
-                if guild.leader_id != character_id {
+                // Only the leader can kick, and cannot self-kick (must leave/disband).
+                if guild.leader_id != character_id || target_id == character_id {
                     return Ok(vec![]);
                 }
                 let Some(idx) = guild
@@ -23291,5 +23291,67 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn party_dismiss_honors_transferred_leader_id_not_slot_zero() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("party-dismiss-auth"),
+            },
+            repo.clone(),
+        )
+        .await
+        .with_broadcast(broadcast.clone());
+
+        let mut old_leader = GameSession::new(10);
+        old_leader.character_id = Some(100);
+        let mut new_leader = GameSession::new(11);
+        new_leader.character_id = Some(200);
+
+        let _ = app
+            .handle_request(
+                &mut old_leader,
+                GameRequest::PartyInvite {
+                    target_name: "Matt".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        let _ = app
+            .handle_request(
+                &mut new_leader,
+                GameRequest::PartyInviteResponse {
+                    result_type: PARTY_INVITE_ACCEPTED,
+                    inviter_name: "AdminTamer".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+
+        // Transfer leadership to slot 1 (character 200).
+        let _ = app
+            .handle_request(
+                &mut old_leader,
+                GameRequest::PartyChangeMaster { new_leader_slot: 1 },
+            )
+            .await
+            .unwrap();
+
+        // Old leader (still at slot 0) must NOT be able to dismiss the party.
+        let _ = app
+            .handle_request(&mut old_leader, GameRequest::PartyDismiss)
+            .await
+            .unwrap();
+        assert!(app.party_context_for_member(200).await.is_some());
+
+        // New leader (at slot 1) CAN dismiss the party.
+        let _ = app
+            .handle_request(&mut new_leader, GameRequest::PartyDismiss)
+            .await
+            .unwrap();
+        assert!(app.party_context_for_member(200).await.is_none());
     }
 }
