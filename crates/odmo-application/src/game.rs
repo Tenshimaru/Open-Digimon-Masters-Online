@@ -681,6 +681,77 @@ impl<T> GameRepository for T where
 {
 }
 
+#[derive(Debug, Clone)]
+struct PartyRecruitListing {
+    id: u32,
+    leader_id: u64,
+    purpose: u32,
+    min_level: u32,
+    title: String,
+    flag: u8,
+    note: String,
+    members: Vec<(u64, odmo_protocol::PartyRecruitMember)>,
+    applicants: Vec<(u64, odmo_protocol::PartyRecruitMember, String)>,
+}
+
+impl PartyRecruitListing {
+    fn to_body(&self) -> odmo_protocol::PartyRecruitBody {
+        odmo_protocol::PartyRecruitBody {
+            wide_value: u64::from(self.id),
+            first_value: self.purpose,
+            second_value: self.min_level,
+            message: self.note.clone(),
+            flag: self.flag,
+            members: self
+                .members
+                .iter()
+                .map(|(_, member)| member.clone())
+                .collect(),
+        }
+    }
+
+    fn to_view(&self) -> odmo_protocol::PartyRecruitView {
+        let leader = self.members.first().map(|(_, m)| m);
+        odmo_protocol::PartyRecruitView {
+            first_value: self.id,
+            second_value: self.purpose,
+            tamer: leader.map(|m| m.tamer).unwrap_or(0),
+            digimon: leader.map(|m| m.digimon).unwrap_or(0),
+            name: self.title.clone(),
+            flag: self.flag,
+            note: self.note.clone(),
+            tail: self.members.len() as u32,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct PartyRecruitRegistry {
+    next_id: u32,
+    listings: std::collections::BTreeMap<u32, PartyRecruitListing>,
+}
+
+impl PartyRecruitRegistry {
+    fn allocate_id(&mut self) -> u32 {
+        self.next_id = self.next_id.saturating_add(1).max(1);
+        self.next_id
+    }
+
+    fn listing_id_for_member(&self, character_id: u64) -> Option<u32> {
+        self.listings
+            .iter()
+            .find(|(_, listing)| listing.members.iter().any(|(uid, _)| *uid == character_id))
+            .map(|(id, _)| *id)
+    }
+
+    fn listing_id_for_leader(&self, character_id: u64) -> Option<u32> {
+        self.listings
+            .iter()
+            .find(|(_, listing)| listing.leader_id == character_id)
+            .map(|(id, _)| *id)
+    }
+}
+
 #[derive(Clone)]
 pub struct GameApplication {
     portal_bridge: PortalBridge,
@@ -688,6 +759,7 @@ pub struct GameApplication {
     map_departure: Arc<dyn crate::map_departure::MapDeparture>,
     broadcast: Option<Arc<dyn crate::BroadcastSink>>,
     party_runtime: Arc<RwLock<PartyRuntimeState>>,
+    party_recruit_runtime: Arc<RwLock<PartyRecruitRegistry>>,
     guild_runtime: Arc<RwLock<GuildRuntimeState>>,
     trade_runtime: Arc<RwLock<TradeRuntimeState>>,
     game_server_address: String,
@@ -748,6 +820,7 @@ impl GameApplication {
             map_departure,
             broadcast: None,
             party_runtime: Arc::new(RwLock::new(PartyRuntimeState::default())),
+            party_recruit_runtime: Arc::new(RwLock::new(PartyRecruitRegistry::default())),
             guild_runtime: Arc::new(RwLock::new(guild_runtime)),
             trade_runtime: Arc::new(RwLock::new(TradeRuntimeState::default())),
             game_server_address: "127.0.0.1".to_string(),
@@ -3189,28 +3262,52 @@ impl GameApplication {
                     .await
             }
             GameRequest::PartyRecruitQueryList { category, page } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                Ok(vec![odmo_protocol::PartyRecruitQueryListPacket {
-                    value: category,
-                    second_value: page,
-                    views: Vec::new(),
-                    third_value: 0,
-                    fourth_value: 0,
-                    fifth_value: 0,
-                }
-                .encode()])
+                self.handle_party_recruit_query_list(session, category, page)
+                    .await
             }
-            GameRequest::PartyRecruitMake { .. }
-            | GameRequest::PartyRecruitApply { .. }
-            | GameRequest::PartyRecruitApplyResponse { .. }
-            | GameRequest::PartyRecruitChat { .. }
-            | GameRequest::PartyRecruitWithdraw
-            | GameRequest::PartyRecruitKickout { .. }
-            | GameRequest::PartyRecruitCreateParty
-            | GameRequest::PartyRecruitQueryInfo { .. }
-            | GameRequest::PartyRecruitGetTamerDetailInfo { .. } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                Ok(Vec::new())
+            GameRequest::PartyRecruitMake {
+                purpose,
+                min_level,
+                title,
+                flag,
+                note,
+            } => {
+                self.handle_party_recruit_make(session, purpose, min_level, title, flag, note)
+                    .await
+            }
+            GameRequest::PartyRecruitApply {
+                recruit_id,
+                message,
+            } => {
+                self.handle_party_recruit_apply(session, recruit_id, message)
+                    .await
+            }
+            GameRequest::PartyRecruitApplyResponse {
+                accept,
+                applicant_uid,
+            } => {
+                self.handle_party_recruit_apply_response(session, accept, applicant_uid)
+                    .await
+            }
+            GameRequest::PartyRecruitChat { message } => {
+                self.handle_party_recruit_chat(session, message).await
+            }
+            GameRequest::PartyRecruitWithdraw => {
+                self.handle_party_recruit_withdraw(session).await
+            }
+            GameRequest::PartyRecruitKickout { slot } => {
+                self.handle_party_recruit_kickout(session, slot).await
+            }
+            GameRequest::PartyRecruitCreateParty => {
+                self.handle_party_recruit_create_party(session).await
+            }
+            GameRequest::PartyRecruitQueryInfo { recruit_id } => {
+                self.handle_party_recruit_query_info(session, recruit_id)
+                    .await
+            }
+            GameRequest::PartyRecruitGetTamerDetailInfo { tamer_name } => {
+                self.handle_party_recruit_tamer_detail(session, tamer_name)
+                    .await
             }
             GameRequest::ItemUpgrade {
                 target_slot,
@@ -8567,6 +8664,420 @@ impl GameApplication {
             value: 0,
             items: updated_rows,
             bits_left: staged.bits,
+        }
+        .encode()])
+    }
+
+    fn party_recruit_member_from_character(
+        character: &odmo_types::CharacterSummary,
+        slot_flag: u8,
+    ) -> odmo_protocol::PartyRecruitMember {
+        odmo_protocol::PartyRecruitMember {
+            flag: slot_flag,
+            tamer: character.model.max(0) as u32,
+            digimon: character.partner_model.max(0) as u32,
+            level: u32::from(character.level),
+            icon: character.partner_level as u16,
+            name: character.name.clone(),
+        }
+    }
+
+    async fn handle_party_recruit_make(
+        &self,
+        session: &GameSession,
+        purpose: u32,
+        min_level: u32,
+        title: String,
+        flag: u8,
+        note: String,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let mut registry = self
+            .party_recruit_runtime
+            .write()
+            .expect("party recruit registry poisoned");
+        if registry.listing_id_for_member(character_id).is_some() {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_MAKE,
+                result: 1,
+            }
+            .encode()]);
+        }
+
+        let id = registry.allocate_id();
+        let leader_member = Self::party_recruit_member_from_character(&character, 0);
+        let listing = PartyRecruitListing {
+            id,
+            leader_id: character_id,
+            purpose,
+            min_level,
+            title,
+            flag,
+            note,
+            members: vec![(character_id, leader_member)],
+            applicants: Vec::new(),
+        };
+        let body = listing.to_body();
+        registry.listings.insert(id, listing);
+
+        Ok(vec![
+            odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_MAKE,
+                result: 0,
+            }
+            .encode(),
+            odmo_protocol::PartyRecruitCreatePacket { body }.encode(),
+        ])
+    }
+
+    async fn handle_party_recruit_query_list(
+        &self,
+        session: &GameSession,
+        category: u32,
+        page: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let registry = self
+            .party_recruit_runtime
+            .read()
+            .expect("party recruit registry poisoned");
+        let matching: Vec<&PartyRecruitListing> = registry
+            .listings
+            .values()
+            .filter(|listing| category == 0 || listing.purpose == category)
+            .collect();
+        let total = matching.len() as u32;
+        let per_page = 10usize;
+        let start = (page as usize).saturating_mul(per_page);
+        let views = matching
+            .into_iter()
+            .skip(start)
+            .take(per_page)
+            .map(PartyRecruitListing::to_view)
+            .collect();
+        Ok(vec![odmo_protocol::PartyRecruitQueryListPacket {
+            value: category,
+            second_value: page,
+            views,
+            third_value: total,
+            fourth_value: 0,
+            fifth_value: 0,
+        }
+        .encode()])
+    }
+
+    async fn handle_party_recruit_query_info(
+        &self,
+        session: &GameSession,
+        recruit_id: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let registry = self
+            .party_recruit_runtime
+            .read()
+            .expect("party recruit registry poisoned");
+        if let Some(listing) = registry.listings.get(&recruit_id) {
+            Ok(vec![odmo_protocol::PartyRecruitQueryInfoPacket {
+                value: 0,
+                body: listing.to_body(),
+            }
+            .encode()])
+        } else {
+            Ok(vec![odmo_protocol::PartyRecruitQueryInfoPacket {
+                value: 1,
+                body: odmo_protocol::PartyRecruitBody {
+                    wide_value: 0,
+                    first_value: 0,
+                    second_value: 0,
+                    message: String::new(),
+                    flag: 0,
+                    members: Vec::new(),
+                },
+            }
+            .encode()])
+        }
+    }
+
+    async fn handle_party_recruit_apply(
+        &self,
+        session: &GameSession,
+        recruit_id: u32,
+        message: String,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let mut registry = self
+            .party_recruit_runtime
+            .write()
+            .expect("party recruit registry poisoned");
+        if registry.listing_id_for_member(character_id).is_some() {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_APPLY,
+                result: 1,
+            }
+            .encode()]);
+        }
+        let Some(listing) = registry.listings.get_mut(&recruit_id) else {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_APPLY,
+                result: 1,
+            }
+            .encode()]);
+        };
+        if listing.members.len() >= 4
+            || listing
+                .applicants
+                .iter()
+                .any(|(uid, _, _)| *uid == character_id)
+        {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_APPLY,
+                result: 2,
+            }
+            .encode()]);
+        }
+
+        let member =
+            Self::party_recruit_member_from_character(&character, listing.members.len() as u8);
+        listing
+            .applicants
+            .push((character_id, member, message.clone()));
+
+        Ok(vec![
+            odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_APPLY,
+                result: 0,
+            }
+            .encode(),
+            odmo_protocol::PartyRecruitApplyPacket {
+                wide_value: character_id,
+                text: message,
+                short_value: character.level as u16,
+                value: recruit_id,
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_party_recruit_apply_response(
+        &self,
+        session: &GameSession,
+        accept: u8,
+        applicant_uid: u64,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut registry = self
+            .party_recruit_runtime
+            .write()
+            .expect("party recruit registry poisoned");
+        let Some(listing_id) = registry.listing_id_for_leader(character_id) else {
+            return Ok(Vec::new());
+        };
+        let Some(listing) = registry.listings.get_mut(&listing_id) else {
+            return Ok(Vec::new());
+        };
+        let Some(pos) = listing
+            .applicants
+            .iter()
+            .position(|(uid, _, _)| *uid == applicant_uid)
+        else {
+            return Ok(Vec::new());
+        };
+        let (uid, mut member, _) = listing.applicants.remove(pos);
+        if accept == 0 || listing.members.len() >= 4 {
+            return Ok(Vec::new());
+        }
+        member.flag = listing.members.len() as u8;
+        listing.members.push((uid, member.clone()));
+        let body = listing.to_body();
+        Ok(vec![
+            odmo_protocol::PartyRecruitMemberNoticePacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_NEW_MEMBER,
+                member,
+            }
+            .encode(),
+            odmo_protocol::PartyRecruitJoinPacket { value: 0, body }.encode(),
+        ])
+    }
+
+    async fn handle_party_recruit_chat(
+        &self,
+        session: &GameSession,
+        message: String,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let registry = self
+            .party_recruit_runtime
+            .read()
+            .expect("party recruit registry poisoned");
+        if registry.listing_id_for_member(character_id).is_none() {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_CHAT,
+                result: 1,
+            }
+            .encode()]);
+        }
+
+        Ok(vec![
+            odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_CHAT,
+                result: 0,
+            }
+            .encode(),
+            odmo_protocol::PartyRecruitMessagePacket {
+                wide_value: character_id,
+                first_text: character.name,
+                second_text: message,
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_party_recruit_withdraw(
+        &self,
+        session: &GameSession,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut registry = self
+            .party_recruit_runtime
+            .write()
+            .expect("party recruit registry poisoned");
+        let Some(listing_id) = registry.listing_id_for_member(character_id) else {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_WITHDRAW,
+                result: 1,
+            }
+            .encode()]);
+        };
+        let remove_listing = if let Some(listing) = registry.listings.get_mut(&listing_id) {
+            listing.members.retain(|(uid, _)| *uid != character_id);
+            listing.leader_id == character_id || listing.members.is_empty()
+        } else {
+            false
+        };
+        if remove_listing {
+            registry.listings.remove(&listing_id);
+        }
+        Ok(vec![
+            odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_WITHDRAW,
+                result: 0,
+            }
+            .encode(),
+            odmo_protocol::PartyRecruitLeaveMemberPacket {
+                member_type: 0,
+                member: character_id as u32,
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_party_recruit_kickout(
+        &self,
+        session: &GameSession,
+        slot: u8,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut registry = self
+            .party_recruit_runtime
+            .write()
+            .expect("party recruit registry poisoned");
+        let Some(listing_id) = registry.listing_id_for_leader(character_id) else {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_KICKOUT,
+                result: 1,
+            }
+            .encode()]);
+        };
+        let slot_idx = usize::from(slot);
+        let Some(listing) = registry.listings.get_mut(&listing_id) else {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_KICKOUT,
+                result: 1,
+            }
+            .encode()]);
+        };
+        if slot_idx == 0 || slot_idx >= listing.members.len() {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_KICKOUT,
+                result: 1,
+            }
+            .encode()]);
+        }
+        let (kicked_uid, _) = listing.members.remove(slot_idx);
+        Ok(vec![
+            odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_KICKOUT,
+                result: 0,
+            }
+            .encode(),
+            odmo_protocol::PartyRecruitLeaveMemberPacket {
+                member_type: 1,
+                member: kicked_uid as u32,
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_party_recruit_create_party(
+        &self,
+        session: &GameSession,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut registry = self
+            .party_recruit_runtime
+            .write()
+            .expect("party recruit registry poisoned");
+        let Some(listing_id) = registry.listing_id_for_leader(character_id) else {
+            return Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+                opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_CREATE_PARTY,
+                result: 1,
+            }
+            .encode()]);
+        };
+        registry.listings.remove(&listing_id);
+        Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+            opcode: odmo_protocol::opcode::game::PARTY_RECRUIT_CREATE_PARTY,
+            result: 0,
+        }
+        .encode()])
+    }
+
+    async fn handle_party_recruit_tamer_detail(
+        &self,
+        session: &GameSession,
+        tamer_name: String,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let found = self
+            .repository
+            .character_by_name(&tamer_name)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .is_some();
+        Ok(vec![odmo_protocol::PartyRecruitReplyPacket {
+            opcode: odmo_protocol::opcode::game::REPLY_2513,
+            result: if found { 0 } else { 1 },
         }
         .encode()])
     }
@@ -21958,5 +22469,106 @@ mod tests {
         let after_tx = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after_tx.inventory.items[0].record[7], 0);
         assert_eq!(after_tx.inventory.items[1].record[7], 1);
+    }
+
+    #[tokio::test]
+    async fn party_recruit_lifecycle_make_query_chat_and_withdraw() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("party-recruit"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(5);
+        session.character_id = Some(100);
+
+        let make_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartyRecruitMake {
+                    purpose: 2,
+                    min_level: 10,
+                    title: "Raid Run".to_string(),
+                    flag: 1,
+                    note: "Fast clear".to_string(),
+                },
+            )
+            .await
+            .expect("make should succeed");
+        assert_eq!(make_frames.len(), 2);
+        assert_eq!(
+            PacketReader::from_frame(&make_frames[0]).unwrap().packet_type,
+            odmo_protocol::opcode::game::PARTY_RECRUIT_MAKE
+        );
+        assert_eq!(
+            PacketReader::from_frame(&make_frames[1]).unwrap().packet_type,
+            odmo_protocol::opcode::game::NTF_PARTY_RECRUIT_CREATE
+        );
+
+        let list_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartyRecruitQueryList {
+                    category: 2,
+                    page: 0,
+                },
+            )
+            .await
+            .expect("query list should succeed");
+        let list_raw = PacketReader::from_frame(&list_frames[0]).unwrap();
+        assert_eq!(
+            list_raw.packet_type,
+            odmo_protocol::opcode::game::PARTY_RECRUIT_QUERY_LIST
+        );
+        // Count is at payload offset 4..8 (u32 LE) per wire contract.
+        assert_eq!(
+            u32::from_le_bytes([
+                list_raw.payload[4],
+                list_raw.payload[5],
+                list_raw.payload[6],
+                list_raw.payload[7],
+            ]),
+            1
+        );
+
+        let chat_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartyRecruitChat {
+                    message: "Ready".to_string(),
+                },
+            )
+            .await
+            .expect("chat should succeed");
+        assert_eq!(chat_frames.len(), 2);
+
+        let withdraw_frames = app
+            .handle_request(&mut session, GameRequest::PartyRecruitWithdraw)
+            .await
+            .expect("withdraw should succeed");
+        assert_eq!(withdraw_frames.len(), 2);
+
+        let list_after = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartyRecruitQueryList {
+                    category: 0,
+                    page: 0,
+                },
+            )
+            .await
+            .expect("query list after withdraw should succeed");
+        let after_raw = PacketReader::from_frame(&list_after[0]).unwrap();
+        assert_eq!(
+            u32::from_le_bytes([
+                after_raw.payload[4],
+                after_raw.payload[5],
+                after_raw.payload[6],
+                after_raw.payload[7],
+            ]),
+            0
+        );
     }
 }
