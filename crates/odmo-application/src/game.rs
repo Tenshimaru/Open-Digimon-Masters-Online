@@ -6675,6 +6675,14 @@ impl GameApplication {
                 .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?;
         }
 
+        let _ = self.handle_trade_cancel(session).await;
+        {
+            let mut trade = self.trade_runtime.write().expect("trade runtime poisoned");
+            trade
+                .pending_requests
+                .retain(|&inviter, &mut target| inviter != character_id && target != character_id);
+        }
+
         self.broadcast_party_member_disconnected(character_id).await;
 
         if let Some(broadcast) = &self.broadcast {
@@ -23641,5 +23649,44 @@ mod tests {
             .expect("missing megaphone item should reject cleanly");
         assert!(frames.is_empty());
         assert!(broadcast.packets_for(200).is_empty());
+    }
+
+    #[tokio::test]
+    async fn disconnect_cancels_active_trade_and_unblocks_peer() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let broadcast = Arc::new(RecordingBroadcast::with_online([100, 200]));
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("disconnect-trade-cleanup"),
+            },
+            repo.clone(),
+        )
+        .await
+        .with_broadcast(broadcast.clone());
+
+        let mut a = GameSession::new(10);
+        a.character_id = Some(100);
+        let mut b = GameSession::new(11);
+        b.character_id = Some(200);
+
+        let peer = repo.character_by_id(200).await.unwrap().unwrap();
+        let peer_handler = peer.general_handler;
+        a.viewed_characters.insert(200, peer);
+        let my_handler = repo.character_by_id(100).await.unwrap().unwrap().general_handler;
+
+        let _ = app
+            .handle_request(&mut a, GameRequest::TradeRequest { target_handler: peer_handler })
+            .await
+            .unwrap();
+        let _ = app
+            .handle_request(&mut b, GameRequest::TradeAccept { accepter_handler: my_handler })
+            .await
+            .unwrap();
+        assert!(app.trade_runtime.read().unwrap().session_by_character.contains_key(&200));
+
+        // Abrupt disconnect of player A must cancel the trade and unblock player B.
+        app.handle_disconnect(&a).await.unwrap();
+        assert!(!app.trade_runtime.read().unwrap().session_by_character.contains_key(&100));
+        assert!(!app.trade_runtime.read().unwrap().session_by_character.contains_key(&200));
     }
 }
