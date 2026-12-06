@@ -9792,6 +9792,9 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let mut owner_id = 0u64;
         for owner in &owners {
+            if owner.id == character_id {
+                continue;
+            }
             if let Some(listing) = owner
                 .tamer_shop_listings
                 .iter()
@@ -23733,5 +23736,53 @@ mod tests {
                 .listing_id_for_member(100)
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn tamer_shop_buy_rejects_self_purchase_without_duping_bits() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        repo.update_inventory_bits(100, 10_000).await.unwrap();
+        repo.update_tamer_shop(
+            100,
+            vec![odmo_types::ConsignedShopListing {
+                listing_id: 1,
+                seller_id: 100,
+                seller_name: "AdminTamer".to_string(),
+                item_id: 66001,
+                amount: 2,
+                price_per_unit: 5_000,
+                created_at_unix: 1_750_000_000,
+            }],
+        )
+        .await
+        .unwrap();
+
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("tamer-shop-self-buy-guard"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(10);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::TamerShopBuy {
+                    item_id: 66001,
+                    amount: 1,
+                },
+            )
+            .await
+            .expect("self-buy should return failure packet");
+        let raw = PacketReader::from_frame(&frames[0]).expect("frame should parse");
+        assert_eq!(raw.packet_type, odmo_protocol::opcode::game::TAMER_SHOP_BUY);
+        assert_eq!(raw.payload, vec![0]);
+
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory_bits, 10_000);
     }
 }
