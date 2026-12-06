@@ -11025,7 +11025,7 @@ impl GameApplication {
             return Ok(Vec::new());
         }
         let item = character.inventory.items[idx].clone();
-        if item.item_id <= 0 || item.amount <= 0 {
+        if item.item_id <= 0 || item.amount <= 0 || amount == 0 || i32::from(amount) > item.amount {
             return Ok(Vec::new());
         }
 
@@ -11037,7 +11037,12 @@ impl GameApplication {
             } else {
                 (&mut sess.side_b, &sess.side_a)
             };
-            if mine.locked {
+            if mine.locked
+                || mine
+                    .items
+                    .iter()
+                    .any(|(_, _, _, pos)| *pos == inven_pos as i32)
+            {
                 return None;
             }
             let trade_slot = mine.items.len() as u8;
@@ -11150,6 +11155,11 @@ impl GameApplication {
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let available_bits = effective_inventory_bits(&character);
+        if amount < 0 || amount > available_bits {
+            return Ok(Vec::new());
+        }
 
         let result = self.with_trade_session(character_id, |sess, is_a| {
             let (mine, theirs) = if is_a {
@@ -23205,5 +23215,81 @@ mod tests {
 
         let after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after.premium, 0);
+    }
+
+    #[tokio::test]
+    async fn trade_add_item_and_money_reject_duplicate_slot_over_quantity_and_phantom_bits() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        repo.update_inventory_bits(100, 500).await.unwrap();
+        let mut inv = repo.character_by_id(100).await.unwrap().unwrap().inventory;
+        inv.items[0] = odmo_types::ItemRecord::new(66001, 2);
+        repo.update_inventory(100, inv).await.unwrap();
+
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("trade-exploit-guards"),
+            },
+            repo.clone(),
+        )
+        .await
+        .with_broadcast(Arc::new(RecordingBroadcast::with_online([100, 200])));
+        let mut a = GameSession::new(10);
+        a.character_id = Some(100);
+        let mut b = GameSession::new(11);
+        b.character_id = Some(200);
+
+        let peer = repo.character_by_id(200).await.unwrap().unwrap();
+        let peer_handler = peer.general_handler;
+        a.viewed_characters.insert(200, peer);
+        let _ = app
+            .handle_request(&mut a, GameRequest::TradeRequest { target_handler: peer_handler })
+            .await
+            .unwrap();
+        let my_handler = repo.character_by_id(100).await.unwrap().unwrap().general_handler;
+        let _ = app
+            .handle_request(
+                &mut b,
+                GameRequest::TradeAccept {
+                    accepter_handler: my_handler,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Over-quantity (amount 5 > owned 2) and zero-quantity are rejected.
+        assert!(
+            app.handle_request(&mut a, GameRequest::TradeAddItem { inven_pos: 0, amount: 5 })
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            app.handle_request(&mut a, GameRequest::TradeAddItem { inven_pos: 0, amount: 0 })
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Valid add succeeds once; duplicate add of the same inventory slot is rejected.
+        assert!(
+            !app.handle_request(&mut a, GameRequest::TradeAddItem { inven_pos: 0, amount: 2 })
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            app.handle_request(&mut a, GameRequest::TradeAddItem { inven_pos: 0, amount: 1 })
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Phantom money (> 500 bits owned) is rejected.
+        assert!(
+            app.handle_request(&mut a, GameRequest::TradeAddMoney { amount: 9999 })
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }
