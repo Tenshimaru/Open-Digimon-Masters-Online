@@ -929,6 +929,17 @@ impl GameApplication {
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?,
         );
 
+        if session.character_id.is_none()
+            && !matches!(
+                request,
+                GameRequest::Connection { .. }
+                    | GameRequest::KeepConnection
+                    | GameRequest::InitialInformation { .. }
+            )
+        {
+            return Err(GameFlowError::Unauthenticated);
+        }
+
         let request_responses = match request {
             GameRequest::Connection { .. } => Ok(vec![
                 GameConnectionPacket {
@@ -23395,5 +23406,45 @@ mod tests {
             .expect_err("cross-account character ticket must be rejected");
         assert!(matches!(err, GameFlowError::MissingSessionTicket(1)));
         assert!(session.character_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn pre_auth_game_requests_are_rejected_until_initial_information() {
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("pre-auth-isolation"),
+            },
+            Arc::new(InMemoryCharacterRepository::demo()),
+        )
+        .await;
+        let mut session = GameSession::new(77);
+
+        // Handshake and keep-alive remain allowed pre-auth.
+        assert!(
+            app.handle_request(&mut session, GameRequest::KeepConnection)
+                .await
+                .is_ok()
+        );
+
+        // Gameplay, chat, social, and economy requests must fail with Unauthenticated.
+        let blocked_requests = vec![
+            GameRequest::ComplementarInformation,
+            GameRequest::PartyInvite {
+                target_name: "Matt".to_string(),
+            },
+            GameRequest::PartyDismiss,
+            GameRequest::TradeAddMoney { amount: 100 },
+            GameRequest::TamerShopBuy {
+                item_id: 66001,
+                amount: 1,
+            },
+        ];
+        for req in blocked_requests {
+            let err = app
+                .handle_request(&mut session, req)
+                .await
+                .expect_err("pre-auth gameplay request must be rejected");
+            assert!(matches!(err, GameFlowError::Unauthenticated));
+        }
     }
 }

@@ -726,6 +726,7 @@ fn product_strategy() -> impl Strategy<Value = DigiSummonProduct> {
 /// Drive the sync handler and return the decoded result byte from the frame.
 fn sync_result_byte(app: &GameApplication) -> u8 {
     let mut session = GameSession::new(1);
+    session.character_id = Some(100);
     let responses = app
         .handle_request_sync(&mut session, GameRequest::DigiSummonSyncRequest)
         .expect("sync request should complete");
