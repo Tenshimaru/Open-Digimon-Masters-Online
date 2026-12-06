@@ -3265,27 +3265,22 @@ impl GameApplication {
                 .encode()])
             }
             GameRequest::DigimonIncubaterList => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                Ok(vec![odmo_protocol::DigimonIncubaterListPacket {
-                    rows: vec![(0, 0, 0); 3],
-                }
-                .encode()])
+                self.handle_digimon_incubater_list(session).await
             }
-            GameRequest::DigimonFacilitation { .. } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                Ok(vec![odmo_protocol::DigimonFacilitationPacket {
-                    kind: 0,
-                    arg: 0,
-                }
-                .encode()])
+            GameRequest::DigimonFacilitation { raw } => {
+                self.handle_digimon_facilitation(session, &raw).await
             }
-            GameRequest::DigimonExtraction { .. } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                Ok(vec![odmo_protocol::DigimonExtractionPacket { result: 0 }.encode()])
+            GameRequest::DigimonExtraction { slot } => {
+                self.handle_digimon_extraction(session, slot).await
             }
-            GameRequest::DigimonDataChange { .. } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                Ok(Vec::new())
+            GameRequest::DigimonDataChange {
+                tag,
+                first_flag,
+                second_flag,
+                magic,
+            } => {
+                self.handle_digimon_data_change(session, tag, first_flag, second_flag, magic)
+                    .await
             }
             // SealOpen — open the seal at `seal_idx` and persist the change. Without
             // the legacy seal asset table we mark the seal as opened (amount = 1).
@@ -8255,6 +8250,161 @@ impl GameApplication {
             value: total_consumed,
             items: updated_items,
             bits_left: staged_inventory.bits,
+        }
+        .encode()])
+    }
+
+    async fn handle_digimon_incubater_list(
+        &self,
+        session: &GameSession,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+        let rows = character
+            .hatch_state
+            .incubator_slots
+            .iter()
+            .map(|slot| (slot.digimon_id, slot.item_id, slot.state_value))
+            .collect();
+        Ok(vec![odmo_protocol::DigimonIncubaterListPacket { rows }.encode()])
+    }
+
+    async fn handle_digimon_facilitation(
+        &self,
+        session: &GameSession,
+        raw: &[u8],
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let Some(&slot_byte) = raw.first() else {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 1 }.encode()]);
+        };
+        let slot_idx = usize::from(slot_byte);
+        if slot_idx >= character.hatch_state.incubator_slots.len() {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 1 }.encode()]);
+        }
+        if character.hatch_state.incubator_slots[slot_idx].digimon_id != 0 {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 2 }.encode()]);
+        }
+
+        let digimon_id = if raw.len() >= 5 {
+            u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]])
+        } else {
+            character.partner_model.max(1) as u32
+        };
+        let item_id = if raw.len() >= 9 {
+            u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]])
+        } else {
+            0
+        };
+        if digimon_id == 0 {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
+        }
+
+        character.hatch_state.incubator_slots[slot_idx] = odmo_types::IncubatorSlotState {
+            digimon_id,
+            item_id,
+            state_value: 1,
+        };
+        self.repository
+            .update_hatch_state(character_id, character.hatch_state)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        Ok(vec![
+            odmo_protocol::DigimonFacilitationPacket {
+                kind: slot_byte,
+                arg: digimon_id,
+            }
+            .encode(),
+            odmo_protocol::DigimonIncubaterSlotChangePacket {
+                slot: u32::from(slot_byte),
+                value: 1,
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_digimon_extraction(
+        &self,
+        session: &GameSession,
+        slot: u8,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let slot_idx = usize::from(slot);
+        if slot_idx >= character.hatch_state.incubator_slots.len()
+            || character.hatch_state.incubator_slots[slot_idx].digimon_id == 0
+        {
+            return Ok(vec![odmo_protocol::DigimonExtractionPacket { result: 1 }.encode()]);
+        }
+
+        character.hatch_state.incubator_slots[slot_idx] = odmo_types::IncubatorSlotState::default();
+        self.repository
+            .update_hatch_state(character_id, character.hatch_state)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        Ok(vec![
+            odmo_protocol::DigimonExtractionPacket { result: 0 }.encode(),
+            odmo_protocol::DigimonIncubaterSlotChangePacket {
+                slot: u32::from(slot),
+                value: 0,
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_digimon_data_change(
+        &self,
+        session: &GameSession,
+        tag: u32,
+        first_flag: u8,
+        second_flag: u8,
+        magic: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let owns_partner = character.partner_current_slot == first_flag
+            || character
+                .partner_slots
+                .iter()
+                .any(|partner| partner.slot == first_flag);
+
+        Ok(vec![odmo_protocol::DigimonDataChangePacket {
+            tag,
+            field_a: first_flag,
+            field_b: second_flag,
+            magic,
+            payload: odmo_protocol::DigimonDataChangePayload::Window {
+                c: character.partner_current_slot,
+                d: character.partner_level as u16,
+                e: if owns_partner { 1 } else { 0 },
+                f: character.partner_handler as u16,
+            },
         }
         .encode()])
     }
@@ -21481,5 +21631,86 @@ mod tests {
         assert_eq!(after_ok.inventory.items[0].amount, 3);
         assert_eq!(after_ok.inventory.items[1].item_id, 0);
         assert_eq!(after_ok.inventory.items[1].amount, 0);
+    }
+
+    #[tokio::test]
+    async fn incubator_lifecycle_and_data_change_persist_and_encode() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("incubator-datachange"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(3);
+        session.character_id = Some(100);
+
+        // Facilitate slot 1 with digimon_id=31001, item_id=7701.
+        let mut raw = vec![1u8];
+        raw.extend_from_slice(&31001u32.to_le_bytes());
+        raw.extend_from_slice(&7701u32.to_le_bytes());
+        let fac_frames = app
+            .handle_request(&mut session, GameRequest::DigimonFacilitation { raw })
+            .await
+            .expect("facilitation should succeed");
+        assert_eq!(fac_frames.len(), 2);
+        assert_eq!(
+            PacketReader::from_frame(&fac_frames[0]).unwrap().packet_type,
+            odmo_protocol::opcode::game::DIGIMON_FACILITATION
+        );
+        assert_eq!(
+            PacketReader::from_frame(&fac_frames[1]).unwrap().packet_type,
+            odmo_protocol::opcode::game::DIGIMON_INCUBATER_SLOT_CHANGE
+        );
+
+        // IncubaterList reflects persisted slot 1.
+        let list_frames = app
+            .handle_request(&mut session, GameRequest::DigimonIncubaterList)
+            .await
+            .expect("list should succeed");
+        let list_raw = PacketReader::from_frame(&list_frames[0]).unwrap();
+        assert_eq!(
+            list_raw.packet_type,
+            odmo_protocol::opcode::game::DIGIMON_INCUBATER_LIST
+        );
+        assert_eq!(
+            u32::from_le_bytes([
+                list_raw.payload[12],
+                list_raw.payload[13],
+                list_raw.payload[14],
+                list_raw.payload[15],
+            ]),
+            31001
+        );
+
+        // Extraction clears slot 1 and persists.
+        let ext_frames = app
+            .handle_request(&mut session, GameRequest::DigimonExtraction { slot: 1 })
+            .await
+            .expect("extraction should succeed");
+        assert_eq!(ext_frames.len(), 2);
+        assert_eq!(PacketReader::from_frame(&ext_frames[0]).unwrap().payload[0], 0);
+        let ch = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(ch.hatch_state.incubator_slots[1].digimon_id, 0);
+
+        // DataChange returns 3242 Window response with status 0 for owned partner.
+        let dc_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigimonDataChange {
+                    tag: 1,
+                    first_flag: ch.partner_current_slot,
+                    second_flag: 0,
+                    magic: 0x1234,
+                },
+            )
+            .await
+            .expect("data change should succeed");
+        assert_eq!(dc_frames.len(), 1);
+        assert_eq!(
+            PacketReader::from_frame(&dc_frames[0]).unwrap().packet_type,
+            odmo_protocol::opcode::game::DIGIMON_DATA_CHANGE
+        );
     }
 }
