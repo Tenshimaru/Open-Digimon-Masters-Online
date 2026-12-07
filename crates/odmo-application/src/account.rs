@@ -914,4 +914,74 @@ mod tests {
             Err(AccountFlowError::UnknownServer(9999))
         ));
     }
+
+    #[tokio::test]
+    async fn suspended_account_login_returns_suspended_without_authenticating_session() {
+        let app = AccountApplication::new(
+            AccountServiceConfig {
+                character_server: CharacterServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7050,
+                },
+                portal_state_dir: unique_test_dir("account-suspended"),
+                use_resource_hash: false,
+            },
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = AccountSession::new(77);
+
+        let err = app
+            .handle_request(
+                &mut session,
+                AccountRequest::Login(odmo_protocol::account::LoginPayload {
+                    username: "banned".to_string(),
+                    password: "banned".to_string(),
+                    cpu: String::new(),
+                    gpu: String::new(),
+                }),
+            )
+            .await
+            .expect_err("suspended account must not log in");
+        assert!(matches!(err, AccountFlowError::Suspended(_)));
+        assert_eq!(session.account_id, None);
+        assert!(!session.secondary_verified);
+        assert!(AccountApplication::failure_packet(&err).is_some());
+    }
+
+    #[tokio::test]
+    async fn connect_character_server_requires_secondary_verification_before_issuing_ticket() {
+        let portal_dir = unique_test_dir("account-sec-req");
+        let app = AccountApplication::new(
+            AccountServiceConfig {
+                character_server: CharacterServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7050,
+                },
+                portal_state_dir: portal_dir.clone(),
+                use_resource_hash: false,
+            },
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = AccountSession::new(88);
+        session.account_id = Some(1);
+        session.secondary_verified = false;
+
+        let err = app
+            .handle_request(
+                &mut session,
+                AccountRequest::ConnectCharacterServer { server_id: 1 },
+            )
+            .await
+            .expect_err("secondary password verification must be required");
+        assert!(matches!(err, AccountFlowError::SecondaryPasswordRequired));
+
+        let bridge = PortalBridge::from_json(portal_dir).expect("portal bridge");
+        assert_eq!(
+            bridge
+                .consume_transfer_ticket(1)
+                .await
+                .expect("consume transfer ticket"),
+            None
+        );
+    }
 }

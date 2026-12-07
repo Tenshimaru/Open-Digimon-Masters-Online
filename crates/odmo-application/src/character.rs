@@ -526,7 +526,7 @@ impl CharacterApplication {
                         && trimmed.chars().count() <= 24
                         && !trimmed.chars().any(|c| c.is_control())
                 };
-                if !valid_name(&tamer_name) || !valid_name(&partner_name) {
+                if slot >= 4 || !valid_name(&tamer_name) || !valid_name(&partner_name) {
                     return Ok(vec![
                         CharacterCreationFailedPacket {
                             result: CharacterCreationFailure::Generic,
@@ -1579,6 +1579,142 @@ mod tests {
                 }
                 .encode()
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn create_character_rejects_out_of_range_slot_and_empty_partner_name() {
+        let portal_state_dir = unique_test_dir("char-create-bounds");
+        let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("portal bridge");
+        bridge
+            .store_transfer_ticket(&odmo_types::TransferTicket {
+                token: TEST_ACCESS_CODE.to_string(),
+                account_id: 1,
+                server_id: 1,
+            })
+            .await
+            .expect("ticket should be stored");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: odmo_types::GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7003,
+                },
+                portal_state_dir,
+            },
+            repo.clone(),
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = CharacterSession::new(11);
+        app.handle_request(
+            &mut session,
+            CharacterRequest::RequestCharacters {
+                account_id: 1,
+                access_code: TEST_ACCESS_CODE,
+            },
+        )
+        .await
+        .expect("authorize session");
+
+        let before_count = repo.list_characters_by_account(1).await.unwrap().len();
+
+        let oob = app
+            .handle_request(
+                &mut session,
+                CharacterRequest::CreateCharacter {
+                    slot: 4,
+                    tamer_model: 80001,
+                    tamer_name: "ValidTamer".to_string(),
+                    partner_model: 31001,
+                    partner_name: "Agumon".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            oob,
+            vec![
+                CharacterCreationFailedPacket {
+                    result: CharacterCreationFailure::Generic,
+                }
+                .encode()
+            ]
+        );
+
+        let empty_partner = app
+            .handle_request(
+                &mut session,
+                CharacterRequest::CreateCharacter {
+                    slot: 1,
+                    tamer_model: 80001,
+                    tamer_name: "ValidTamer".to_string(),
+                    partner_model: 31001,
+                    partner_name: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            empty_partner,
+            vec![
+                CharacterCreationFailedPacket {
+                    result: CharacterCreationFailure::Generic,
+                }
+                .encode()
+            ]
+        );
+        assert_eq!(
+            repo.list_characters_by_account(1).await.unwrap().len(),
+            before_count
+        );
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_character_mutations_are_rejected_without_touching_repo() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: odmo_types::GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7003,
+                },
+                portal_state_dir: unique_test_dir("char-unauth-mut"),
+            },
+            repo.clone(),
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = CharacterSession::new(12);
+        let before_count = repo.list_characters_by_account(1).await.unwrap().len();
+
+        assert!(matches!(
+            app.handle_request(
+                &mut session,
+                CharacterRequest::CreateCharacter {
+                    slot: 1,
+                    tamer_model: 80001,
+                    tamer_name: "UnauthTamer".to_string(),
+                    partner_model: 31001,
+                    partner_name: "Agumon".to_string(),
+                },
+            )
+            .await,
+            Err(CharacterFlowError::Unauthenticated)
+        ));
+        assert!(matches!(
+            app.handle_request(
+                &mut session,
+                CharacterRequest::DeleteCharacter {
+                    slot: 0,
+                    validation: "admin@odmo.local".to_string(),
+                },
+            )
+            .await,
+            Err(CharacterFlowError::Unauthenticated)
+        ));
+        assert_eq!(
+            repo.list_characters_by_account(1).await.unwrap().len(),
+            before_count
         );
     }
 }
