@@ -1876,3 +1876,49 @@ async fn pg_portal_catalog_json_import_and_idempotent_upsert_round_trip() -> any
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_quest_catalog_json_import_and_idempotent_upsert_round_trip() -> anyhow::Result<()> {
+    use odmo_persistence::pg::{QuestRewardItemEntry, parse_quest_catalog_json};
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+
+    let catalog_json = r#"[
+        {"quest_id": 4024, "reward_exp": 200, "reward_bits": 0, "reward_items": [{"item_id": 129094, "amount": 30}]},
+        {"quest_id": 622,  "reward_exp": 150, "reward_bits": 100, "reward_items": [{"item_id": 90101, "amount": 5}]}
+    ]"#;
+    let parsed = parse_quest_catalog_json(catalog_json)?;
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].quest_id, 622);
+    assert_eq!(parsed[1].quest_id, 4024);
+
+    assert_eq!(repo.upsert_quest_catalog(&parsed).await?, 2);
+
+    let q622 = repo.quest_catalog_by_id(622).await?.expect("quest 622");
+    assert_eq!(q622.reward_exp, 150);
+    assert_eq!(q622.reward_bits, 100);
+    assert_eq!(
+        q622.reward_items,
+        vec![QuestRewardItemEntry {
+            item_id: 90101,
+            amount: 5
+        }]
+    );
+
+    // Re-importing with updated rewards updates idempotently in place.
+    let updated_json = r#"[
+        {"quest_id": 622, "reward_exp": 250, "reward_bits": 200, "reward_items": [{"item_id": 90101, "amount": 10}]}
+    ]"#;
+    let updated = parse_quest_catalog_json(updated_json)?;
+    assert_eq!(repo.upsert_quest_catalog(&updated).await?, 1);
+    let q622_after = repo.quest_catalog_by_id(622).await?.expect("quest 622 updated");
+    assert_eq!((q622_after.reward_exp, q622_after.reward_bits), (250, 200));
+    assert_eq!(q622_after.reward_items[0].amount, 10);
+
+    // Non-positive quest IDs and negative rewards are rejected by the parser.
+    assert!(parse_quest_catalog_json(r#"[{"quest_id": 0, "reward_exp": 10}]"#).is_err());
+    assert!(parse_quest_catalog_json(r#"[{"quest_id": 1, "reward_exp": -5}]"#).is_err());
+
+    Ok(())
+}
