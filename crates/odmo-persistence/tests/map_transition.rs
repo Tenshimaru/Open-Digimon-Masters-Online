@@ -1723,3 +1723,29 @@ async fn pg_remaining_mutators_complete_coverage_round_trip() -> anyhow::Result<
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_arena_daily_points_and_daily_check_claims_round_trip() -> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // Arena daily points start at 0, accumulate atomically, and appear in rankings.
+    assert_eq!(repo.get_arena_daily_points(100).await?, 0);
+    assert_eq!(repo.add_arena_daily_points(100, 15).await?, 15);
+    assert_eq!(repo.add_arena_daily_points(100, 10).await?, 25);
+    assert_eq!(repo.get_arena_daily_points(100).await?, 25);
+    assert_eq!(repo.list_arena_daily_rankings(10).await?, vec![(100, 25)]);
+
+    // Daily check claim bitmaps persist per (character_id, event_id) and update idempotently.
+    assert_eq!(repo.get_daily_check_bitmap(100, 1).await?, 0);
+    let mask = (1u64 << 0) | (1u64 << 2);
+    repo.set_daily_check_bitmap(100, 1, mask).await?;
+    assert_eq!(repo.get_daily_check_bitmap(100, 1).await?, mask);
+    let updated_mask = mask | (1u64 << 4);
+    repo.set_daily_check_bitmap(100, 1, updated_mask).await?;
+    assert_eq!(repo.get_daily_check_bitmap(100, 1).await?, updated_mask);
+    assert_eq!(repo.get_daily_check_bitmap(100, 2).await?, 0);
+
+    Ok(())
+}
