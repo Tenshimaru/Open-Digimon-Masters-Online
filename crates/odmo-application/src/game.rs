@@ -715,6 +715,19 @@ pub trait Feature14Repository: Send + Sync {
     ) -> anyhow::Result<bool> {
         Ok(false)
     }
+    async fn quest_catalog_reward(
+        &self,
+        _quest_id: i32,
+    ) -> anyhow::Result<Option<QuestCatalogReward>> {
+        Ok(None)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestCatalogReward {
+    pub exp: i64,
+    pub bits: i64,
+    pub items: Vec<(i32, i32)>,
 }
 
 pub trait GameRepository:
@@ -8324,8 +8337,29 @@ impl GameApplication {
         {
             return Ok(vec![QuestCompletePacket::failure(1, qid_u16).encode()]);
         }
-        let reward = quest_reward_spec(quest_id);
-        let reward_exp = quest_exp_reward(quest_id);
+        let db_reward = self
+            .repository
+            .quest_catalog_reward(i32::from(quest_id))
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let fallback_reward = if db_reward.is_none() {
+            quest_reward_spec(quest_id)
+        } else {
+            None
+        };
+        let reward_exp = db_reward
+            .as_ref()
+            .map_or_else(|| quest_exp_reward(quest_id), |r| r.exp);
+        let reward_bits = db_reward
+            .as_ref()
+            .map_or_else(|| fallback_reward.as_ref().map_or(0, |spec| spec.bits), |r| r.bits);
+        let reward_items: Vec<(i32, i32)> = match &db_reward {
+            Some(r) => r.items.clone(),
+            None => fallback_reward
+                .as_ref()
+                .map_or_else(Vec::new, |spec| spec.items.to_vec()),
+        };
+
         let item_assets = self
             .repository
             .item_assets().await
@@ -8333,24 +8367,21 @@ impl GameApplication {
 
         let mut next_inventory = character.inventory.clone();
         let mut reward_rows = Vec::new();
-        let reward_bits = reward.as_ref().map_or(0, |spec| spec.bits);
 
-        if let Some(spec) = &reward {
-            for &(item_id, amount) in spec.items {
-                let max_overlap = max_overlap_for_item(&item_assets, item_id);
-                let Some(placed) = place_item_delta(&mut next_inventory, item_id, amount, max_overlap)
-                else {
-                    return Ok(vec![QuestCompletePacket::failure(2, qid_u16).encode()]);
-                };
-                for (slot_idx, rec) in placed {
-                    if let Ok(inven_slot) = u16::try_from(slot_idx) {
-                        reward_rows.push(QuestCompleteRewardRow {
-                            item_id: rec.item_id.max(0) as u32,
-                            extra: 0,
-                            new_stack: rec.amount.max(0) as u32,
-                            inven_slot,
-                        });
-                    }
+        for &(item_id, amount) in &reward_items {
+            let max_overlap = max_overlap_for_item(&item_assets, item_id);
+            let Some(placed) = place_item_delta(&mut next_inventory, item_id, amount, max_overlap)
+            else {
+                return Ok(vec![QuestCompletePacket::failure(2, qid_u16).encode()]);
+            };
+            for (slot_idx, rec) in placed {
+                if let Ok(inven_slot) = u16::try_from(slot_idx) {
+                    reward_rows.push(QuestCompleteRewardRow {
+                        item_id: rec.item_id.max(0) as u32,
+                        extra: 0,
+                        new_stack: rec.amount.max(0) as u32,
+                        inven_slot,
+                    });
                 }
             }
         }

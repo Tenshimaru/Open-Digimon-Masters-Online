@@ -195,6 +195,25 @@ impl Feature14Repository for PgRepository {
         PgRepository::set_daily_check_bitmap(self, character_id, event_id, bitmap).await?;
         Ok(true)
     }
+
+    async fn quest_catalog_reward(
+        &self,
+        quest_id: i32,
+    ) -> anyhow::Result<Option<odmo_application::game::QuestCatalogReward>> {
+        Ok(
+            PgRepository::quest_catalog_by_id(self, quest_id)
+                .await?
+                .map(|entry| odmo_application::game::QuestCatalogReward {
+                    exp: entry.reward_exp,
+                    bits: entry.reward_bits,
+                    items: entry
+                        .reward_items
+                        .into_iter()
+                        .map(|item| (item.item_id, item.amount))
+                        .collect(),
+                }),
+        )
+    }
 }
 
 impl PgRepository {

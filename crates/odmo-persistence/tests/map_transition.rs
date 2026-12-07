@@ -1922,3 +1922,72 @@ async fn pg_quest_catalog_json_import_and_idempotent_upsert_round_trip() -> anyh
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_game_app_quest_deliver_grants_db_catalog_rewards() -> anyhow::Result<()> {
+    use odmo_application::game::{GameApplication, GameServiceConfig, GameSession};
+    use odmo_persistence::pg::{QuestCatalogEntry, QuestRewardItemEntry};
+    use odmo_protocol::GameRequest;
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // Insert a custom quest 9901 into PostgreSQL quest_catalog.
+    repo.upsert_quest_catalog(&[QuestCatalogEntry {
+        quest_id: 9901,
+        reward_exp: 300,
+        reward_bits: 750,
+        reward_items: vec![QuestRewardItemEntry {
+            item_id: 90101,
+            amount: 4,
+        }],
+    }])
+    .await?;
+
+    let inv = odmo_types::InventorySnapshot {
+        bits: 1_000,
+        size: 8,
+        items: vec![odmo_types::ItemRecord::default(); 8],
+    };
+    repo.update_inventory(100, inv).await?;
+    repo.update_inventory_bits(100, 1_000).await?;
+    let exp_before = repo
+        .character_by_id(100)
+        .await?
+        .expect("character 100")
+        .current_experience;
+
+    let portal_dir = std::env::temp_dir().join(format!(
+        "odmo-pg-quest-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let app = GameApplication::new(
+        GameServiceConfig {
+            portal_state_dir: portal_dir,
+        },
+        std::sync::Arc::new(repo.clone()),
+    )
+    .await;
+    let mut session = GameSession::new(1);
+    session.character_id = Some(100);
+    session.account_id = Some(1);
+
+    app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 9901 })
+        .await?;
+    let deliver_frames = app
+        .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 9901 })
+        .await?;
+    assert!(deliver_frames.len() >= 2);
+
+    let after = repo.character_by_id(100).await?.expect("character 100");
+    assert_eq!(after.inventory_bits, 1_750);
+    assert_eq!(after.inventory.items[0].item_id, 90_101);
+    assert_eq!(after.inventory.items[0].amount, 4);
+    assert!(after.current_experience > exp_before || after.level > 1);
+
+    Ok(())
+}
