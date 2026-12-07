@@ -27246,4 +27246,89 @@ mod tests {
             .expect("non-positive quest_id must fail");
         assert!(bad_err.to_string().contains("non-positive quest_id"));
     }
+
+    #[tokio::test]
+    async fn end_to_end_runtime_catalog_files_drive_warp_gate_and_quest_deliver_exp() {
+        let dir = unique_test_dir("e2e-runtime-catalogs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let map_list_path = dir.join("map_list.json");
+        let portals_path = dir.join("portals.json");
+        let quests_path = dir.join("quests.json");
+
+        std::fs::write(
+            &map_list_path,
+            r#"[{"map_id": 3, "name": "Yokohama Village"}, {"map_id": 105, "name": "DATS Center"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &portals_path,
+            r#"[
+                {"id": 3098, "is_local": false, "destination_map_id": 105, "destination_x": 14000, "destination_y": 15000},
+                {"id": 3099, "is_local": false, "destination_map_id": 999, "destination_x": 1000,  "destination_y": 2000}
+            ]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &quests_path,
+            r#"[{"quest_id": 4998, "reward_exp": 150, "reward_bits": 1234, "reward_items": [{"item_id": 9101, "amount": 2}]}]"#,
+        )
+        .unwrap();
+
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        repo.characters.write().unwrap().get_mut(&100).unwrap().map_id = 3;
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: dir.clone(),
+            },
+            repo.clone(),
+        )
+        .await
+        .with_map_list_json_file(&map_list_path)
+        .unwrap()
+        .with_portal_catalog_json_file(&portals_path)
+        .unwrap()
+        .with_quest_catalog_json_file(&quests_path)
+        .unwrap();
+
+        let mut session = GameSession::new(97);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // 1. Out-of-catalog destination (map 999) is rejected without mutating character position.
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        let rejected = app
+            .handle_request(&mut session, GameRequest::WarpGate { portal_id: 3099 })
+            .await
+            .unwrap();
+        assert!(rejected.is_empty());
+        let after_reject = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(
+            (after_reject.map_id, after_reject.x, after_reject.y),
+            (before.map_id, before.x, before.y)
+        );
+
+        // 2. Valid catalog portal (3098 -> map 105) succeeds and updates position.
+        let allowed = app
+            .handle_request(&mut session, GameRequest::WarpGate { portal_id: 3098 })
+            .await
+            .unwrap();
+        assert_eq!(allowed.len(), 1);
+        let after_warp = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!((after_warp.map_id, after_warp.x, after_warp.y), (105, 14000, 15000));
+
+        // 3. QuestDeliver (11004) awards exact catalog EXP (150) and bits (1234) from quests.json.
+        let exp_before = after_warp.current_experience;
+        let bits_before = after_warp.inventory.bits;
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 4998 })
+            .await
+            .unwrap();
+        let deliver_frames = app
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 4998 })
+            .await
+            .unwrap();
+        assert!(!deliver_frames.is_empty());
+        let after_quest = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_quest.current_experience, exp_before + 150);
+        assert_eq!(after_quest.inventory.bits, bits_before + 1234);
+    }
 }
