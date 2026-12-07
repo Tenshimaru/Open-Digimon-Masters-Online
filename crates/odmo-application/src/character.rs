@@ -520,7 +520,13 @@ impl CharacterApplication {
             } => {
                 let account_id = self.require_authorized(session)?;
 
-                if tamer_name.trim().is_empty() || partner_name.trim().is_empty() {
+                let valid_name = |name: &str| {
+                    let trimmed = name.trim();
+                    !trimmed.is_empty()
+                        && trimmed.chars().count() <= 24
+                        && !trimmed.chars().any(|c| c.is_control())
+                };
+                if !valid_name(&tamer_name) || !valid_name(&partner_name) {
                     return Ok(vec![
                         CharacterCreationFailedPacket {
                             result: CharacterCreationFailure::Generic,
@@ -590,8 +596,11 @@ impl CharacterApplication {
                     .map_err(|error| CharacterFlowError::Storage(error.to_string()))?
                     .ok_or(CharacterFlowError::Unauthenticated)?;
 
-                let result = if validation == account.email
-                    || account.secondary_password.as_deref() == Some(validation.as_str())
+                let result = if slot >= 4 {
+                    DeleteCharacterResult::Error
+                } else if !validation.is_empty()
+                    && (validation == account.email
+                        || account.secondary_password.as_deref() == Some(validation.as_str()))
                 {
                     if self
                         .repository
@@ -1469,5 +1478,107 @@ mod tests {
                 Err(CharacterFlowError::Unauthenticated)
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn create_and_delete_character_reject_oversized_names_empty_validation_and_oob_slots() {
+        let portal_state_dir = unique_test_dir("char-sec-guards");
+        let bridge =
+            PortalBridge::from_json(portal_state_dir.clone()).expect("bridge should initialize");
+        bridge
+            .store_transfer_ticket(&TransferTicket {
+                token: TEST_ACCESS_CODE.to_string(),
+                account_id: 1,
+                server_id: 1,
+            })
+            .await
+            .expect("ticket should be stored");
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: odmo_types::GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7003,
+                },
+                portal_state_dir,
+            },
+            Arc::new(InMemoryCharacterRepository::demo()),
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = CharacterSession::new(7);
+        app.handle_request(
+            &mut session,
+            CharacterRequest::RequestCharacters {
+                account_id: 1,
+                access_code: TEST_ACCESS_CODE,
+            },
+        )
+        .await
+        .expect("authorize session");
+
+        // Oversized tamer name (> 24 chars) and control-char name must be rejected.
+        for bad_name in ["A".repeat(25), "Bad\nName".to_string()] {
+            let res = app
+                .handle_request(
+                    &mut session,
+                    CharacterRequest::CreateCharacter {
+                        slot: 1,
+                        tamer_model: 80001,
+                        tamer_name: bad_name,
+                        partner_model: 31001,
+                        partner_name: "Agumon".to_string(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res,
+                vec![
+                    CharacterCreationFailedPacket {
+                        result: CharacterCreationFailure::Generic,
+                    }
+                    .encode()
+                ]
+            );
+        }
+
+        // Empty validation string must fail deletion, and out-of-range slot (>= 4) returns Error.
+        let empty_val = app
+            .handle_request(
+                &mut session,
+                CharacterRequest::DeleteCharacter {
+                    slot: 0,
+                    validation: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            empty_val,
+            vec![
+                CharacterDeletedPacket {
+                    result: DeleteCharacterResult::ValidationFail,
+                }
+                .encode()
+            ]
+        );
+        let oob_slot = app
+            .handle_request(
+                &mut session,
+                CharacterRequest::DeleteCharacter {
+                    slot: 9,
+                    validation: "demo@example.com".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            oob_slot,
+            vec![
+                CharacterDeletedPacket {
+                    result: DeleteCharacterResult::Error,
+                }
+                .encode()
+            ]
+        );
     }
 }
