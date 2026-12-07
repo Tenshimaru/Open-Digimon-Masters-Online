@@ -1749,3 +1749,90 @@ async fn pg_arena_daily_points_and_daily_check_claims_round_trip() -> anyhow::Re
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_game_app_persists_arena_points_and_daily_check_across_restart() -> anyhow::Result<()> {
+    use odmo_application::game::{GameApplication, GameServiceConfig, GameSession};
+    use odmo_protocol::{GameRequest, PacketReader};
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // Seed an inventory item for ArenaDailyPoints and free slots for DailyCheckClaim.
+    let mut inv = odmo_types::InventorySnapshot {
+        bits: 1_000,
+        size: 8,
+        items: vec![odmo_types::ItemRecord::default(); 8],
+    };
+    inv.items[0] = odmo_types::ItemRecord::new(9_101, 5);
+    repo.update_inventory(100, inv).await?;
+
+    let portal_dir = std::env::temp_dir().join(format!(
+        "odmo-pg-restart-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+
+    // Instance 1: submit arena points + claim daily check event 1.
+    {
+        let app1 = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: portal_dir.clone(),
+            },
+            std::sync::Arc::new(repo.clone()),
+        )
+        .await;
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let pts_res = app1
+            .handle_request(
+                &mut session,
+                GameRequest::ArenaDailyPoints {
+                    item_slot: 0,
+                    points: 4,
+                    item_id: 9_101,
+                },
+            )
+            .await?;
+        assert_eq!(pts_res.len(), 1);
+
+        let dc_res = app1
+            .handle_request(&mut session, GameRequest::DailyCheckEventRequest { event_no: 1 })
+            .await?;
+        assert!(!dc_res.is_empty());
+    }
+
+    // Instance 2 (simulated server restart): verify both arena points and daily check claim survive.
+    let app2 = GameApplication::new(
+        GameServiceConfig {
+            portal_state_dir: portal_dir,
+        },
+        std::sync::Arc::new(repo.clone()),
+    )
+    .await;
+    let mut session2 = GameSession::new(2);
+    session2.character_id = Some(100);
+    session2.account_id = Some(1);
+
+    let daily = app2
+        .handle_request(&mut session2, GameRequest::ArenaDailyRanking)
+        .await?;
+    let daily_raw = PacketReader::from_frame(&daily[0])?;
+    assert_eq!(
+        i32::from_le_bytes(daily_raw.payload[9..13].try_into().unwrap()),
+        4
+    );
+
+    let dup_dc = app2
+        .handle_request(&mut session2, GameRequest::DailyCheckEventRequest { event_no: 1 })
+        .await?;
+    let dup_raw = PacketReader::from_frame(&dup_dc[0])?;
+    assert_eq!(dup_raw.payload[0], 0, "duplicate daily check claim must be rejected after restart");
+
+    Ok(())
+}

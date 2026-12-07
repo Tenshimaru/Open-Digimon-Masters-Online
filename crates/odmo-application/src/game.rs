@@ -684,6 +684,37 @@ pub trait Feature14Repository: Send + Sync {
         limit_key: i32,
         reset_key: &str,
     ) -> anyhow::Result<i32>;
+    async fn add_arena_daily_points(
+        &self,
+        _character_id: u64,
+        _delta: i32,
+    ) -> anyhow::Result<Option<i32>> {
+        Ok(None)
+    }
+    async fn get_arena_daily_points(&self, _character_id: u64) -> anyhow::Result<Option<i32>> {
+        Ok(None)
+    }
+    async fn list_arena_daily_rankings(
+        &self,
+        _limit: i64,
+    ) -> anyhow::Result<Option<Vec<(u64, i32)>>> {
+        Ok(None)
+    }
+    async fn get_daily_check_bitmap(
+        &self,
+        _character_id: u64,
+        _event_id: i32,
+    ) -> anyhow::Result<Option<u64>> {
+        Ok(None)
+    }
+    async fn set_daily_check_bitmap(
+        &self,
+        _character_id: u64,
+        _event_id: i32,
+        _bitmap: u64,
+    ) -> anyhow::Result<bool> {
+        Ok(false)
+    }
 }
 
 pub trait GameRepository:
@@ -3528,7 +3559,7 @@ impl GameApplication {
                     .await
             }
             // ArenaDailyRanking — return the current daily arena state.
-            GameRequest::ArenaDailyRanking => self.handle_arena_daily_ranking(session),
+            GameRequest::ArenaDailyRanking => self.handle_arena_daily_ranking(session).await,
             // ArenaRequestRank — live board for the requested rank type.
             GameRequest::ArenaRequestRank { ranking_type } => {
                 self.handle_arena_request_rank(session, ranking_type).await
@@ -9963,13 +9994,21 @@ impl GameApplication {
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let claimed_days = self
-            .daily_check_claims
-            .read()
-            .expect("daily check claims poisoned")
-            .get(&(character_id, 1))
-            .cloned()
-            .unwrap_or_else(|| vec![0u8; 1]);
+        let claimed_days = if let Some(bitmap) = self
+            .repository
+            .get_daily_check_bitmap(character_id, 1)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        {
+            vec![if (bitmap & 1) != 0 { 1u8 } else { 0u8 }]
+        } else {
+            self.daily_check_claims
+                .read()
+                .expect("daily check claims poisoned")
+                .get(&(character_id, 1))
+                .cloned()
+                .unwrap_or_else(|| vec![0u8; 1])
+        };
         Ok(vec![
             DailyCheckEventInfoPacket {
                 rows: vec![DailyCheckEventInfoRow {
@@ -10002,29 +10041,36 @@ impl GameApplication {
             ]);
         }
 
+        let already_claimed = if let Some(bitmap) = self
+            .repository
+            .get_daily_check_bitmap(character_id, event_no)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
         {
+            (bitmap & 1) != 0
+        } else {
             let claims = self
                 .daily_check_claims
                 .read()
                 .expect("daily check claims poisoned");
-            if claims
+            claims
                 .get(&(character_id, event_no))
                 .and_then(|days| days.first())
                 .copied()
                 .unwrap_or(0)
                 != 0
-            {
-                return Ok(vec![
-                    DailyCheckEventItemResultPacket {
-                        result: 0,
-                        group_id: event_no,
-                        current_day: 1,
-                        next_left_seconds: seconds_until_next_day(),
-                        items: Vec::new(),
-                    }
-                    .encode(),
-                ]);
-            }
+        };
+        if already_claimed {
+            return Ok(vec![
+                DailyCheckEventItemResultPacket {
+                    result: 0,
+                    group_id: event_no,
+                    current_day: 1,
+                    next_left_seconds: seconds_until_next_day(),
+                    items: Vec::new(),
+                }
+                .encode(),
+            ]);
         }
 
         let mut character = self
@@ -10053,10 +10099,17 @@ impl GameApplication {
             .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-        self.daily_check_claims
-            .write()
-            .expect("daily check claims poisoned")
-            .insert((character_id, event_no), vec![1u8]);
+        if !self
+            .repository
+            .set_daily_check_bitmap(character_id, event_no, 1)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        {
+            self.daily_check_claims
+                .write()
+                .expect("daily check claims poisoned")
+                .insert((character_id, event_no), vec![1u8]);
+        }
 
         Ok(vec![
             DailyCheckEventItemResultPacket {
@@ -12860,13 +12913,21 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let current_total = self
-            .arena_daily_points
-            .read()
-            .expect("arena_daily_points poisoned")
-            .get(&character_id)
-            .copied()
-            .unwrap_or(0);
+        let current_total = if let Some(persisted) = self
+            .repository
+            .get_arena_daily_points(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        {
+            persisted
+        } else {
+            self.arena_daily_points
+                .read()
+                .expect("arena_daily_points poisoned")
+                .get(&character_id)
+                .copied()
+                .unwrap_or(0)
+        };
 
         let delta = i32::from(points);
         if delta <= 0 || item_slot < 0 {
@@ -12910,7 +12971,14 @@ impl GameApplication {
             .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-        let new_total = {
+        let new_total = if let Some(persisted) = self
+            .repository
+            .add_arena_daily_points(character_id, delta)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        {
+            persisted
+        } else {
             let mut guard = self
                 .arena_daily_points
                 .write()
@@ -12925,20 +12993,29 @@ impl GameApplication {
         ])
     }
 
-    fn handle_arena_daily_ranking(
+    async fn handle_arena_daily_ranking(
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        let points = session
-            .character_id
-            .and_then(|cid| {
+        let points = if let Some(cid) = session.character_id {
+            if let Some(persisted) = self
+                .repository
+                .get_arena_daily_points(cid)
+                .await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            {
+                persisted
+            } else {
                 self.arena_daily_points
                     .read()
                     .expect("arena_daily_points poisoned")
                     .get(&cid)
                     .copied()
-            })
-            .unwrap_or(0);
+                    .unwrap_or(0)
+            }
+        } else {
+            0
+        };
         let remaining = (seconds_until_next_day() as i64) / 60;
         Ok(vec![
             ArenaRankingDailyLoadPacket {
@@ -12954,7 +13031,20 @@ impl GameApplication {
         session: &GameSession,
         ranking_type: u8,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        let (point, rank) = {
+        let (point, rank) = if let Some(rows) = self
+            .repository
+            .list_arena_daily_rankings(1000)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        {
+            if let Some(cid) = session.character_id {
+                rows.iter()
+                    .position(|(id, _)| *id == cid)
+                    .map_or((0, 0), |idx| (rows[idx].1, (idx + 1) as i32))
+            } else {
+                (0, 0)
+            }
+        } else {
             let guard = self
                 .arena_daily_points
                 .read()
