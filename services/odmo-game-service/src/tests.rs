@@ -1246,3 +1246,109 @@ async fn abrupt_mid_frame_eof_isolates_without_disrupting_sibling_client() -> an
     fixture.assert_cleaned().await?;
     Ok(())
 }
+
+
+#[tokio::test]
+async fn bad_checksum_and_wrong_opcode_handshake_isolate_without_disrupting_sibling_client()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_handles: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let next_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    let loop_app = fixture.app.clone();
+    let loop_broadcast = fixture.broadcast.clone();
+    let loop_session = Arc::new(std::sync::Mutex::new(Some(fixture.session.clone())));
+    let loop_handles = server_handles.clone();
+    let accept_task = tokio::spawn(async move {
+        run_accept_loop(
+            listener,
+            async {
+                let _ = shutdown_rx.await;
+            },
+            move |socket, _peer_addr| {
+                let app = loop_app.clone();
+                let broadcast = loop_broadcast.clone();
+                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut session = if idx == 2 {
+                    loop_session
+                        .lock()
+                        .expect("session lock")
+                        .take()
+                        .expect("healthy session")
+                } else {
+                    odmo_application::game::GameSession::new(320 + idx as i16)
+                };
+                let handle = tokio::spawn(async move {
+                    let _ = serve_client(socket, &app, &mut session, &broadcast).await;
+                });
+                loop_handles.lock().expect("handles lock").push(handle);
+            },
+        )
+        .await
+    });
+
+    // Rogue 1: handshake reply (-2) with corrupted checksum.
+    let mut bad_checksum_hs = [0_u8; 16];
+    bad_checksum_hs[..4].copy_from_slice(&16_u32.to_le_bytes());
+    bad_checksum_hs[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    bad_checksum_hs[12..16].copy_from_slice(&((16_u32 ^ 0x2B4D1A3C) ^ 1).to_le_bytes());
+
+    // Rogue 2: valid-checksum ChannelInfo (1713) sent instead of handshake (-2).
+    let mut wrong_opcode_hs = [0_u8; 10];
+    wrong_opcode_hs[..4].copy_from_slice(&10_u32.to_le_bytes());
+    wrong_opcode_hs[4..6].copy_from_slice(&1713_i16.to_le_bytes());
+    wrong_opcode_hs[6..10].copy_from_slice(&(10_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+    for bad_frame in [bad_checksum_hs.as_slice(), wrong_opcode_hs.as_slice()] {
+        let mut rogue = TcpStream::connect(addr).await?;
+        let mut greeting = [0_u8; 22];
+        rogue.read_exact(&mut greeting).await?;
+        rogue.write_all(bad_frame).await?;
+        rogue.shutdown().await?;
+    }
+
+    // Healthy sibling client completes handshake (-2) + ChannelInfo (1713 -> 1006) cleanly.
+    let mut hs_reply = [0_u8; 16];
+    hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+    hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+    let mut healthy = TcpStream::connect(addr).await?;
+    let mut greeting = [0_u8; 22];
+    healthy.read_exact(&mut greeting).await?;
+    healthy.write_all(&hs_reply).await?;
+    healthy.write_all(&wrong_opcode_hs).await?;
+    let mut reply_reader = FrameReader::default();
+    let reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        reply_reader.read_frame(&mut healthy),
+    )
+    .await
+    .expect("healthy sibling reply timed out")?;
+    assert_eq!(PacketReader::from_frame(&reply)?.packet_type, 1006);
+    healthy.shutdown().await?;
+    drop(healthy);
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), accept_task)
+        .await
+        .expect("accept loop shutdown timed out")??;
+    let handles = std::mem::take(&mut *server_handles.lock().expect("handles lock"));
+    assert_eq!(handles.len(), 3);
+    for handle in handles {
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("server session task timed out")?;
+    }
+
+    let (received, _rejected, _ticks, active) = fixture.broadcast.telemetry.snapshot();
+    assert!(received >= 2);
+    assert_eq!(active, 0);
+    fixture.assert_cleaned().await?;
+    Ok(())
+}
