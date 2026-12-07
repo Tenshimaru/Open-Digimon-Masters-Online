@@ -243,9 +243,16 @@ async fn main() -> anyhow::Result<()> {
     let broadcast = Arc::new(SessionBroadcast::new());
 
     let backend = Arc::new(odmo_persistence::initialize_backend_for(ServiceRole::Game).await?);
-    let app = GameApplication::try_from_persistence(backend.game_persistence(portal_state_dir)?).await?
-        .with_broadcast(broadcast.clone())
-        .with_game_server(game_server_address, game_server_port);
+    let mut app =
+        GameApplication::try_from_persistence(backend.game_persistence(portal_state_dir)?).await?
+            .with_broadcast(broadcast.clone())
+            .with_game_server(game_server_address, game_server_port);
+    if let Ok(map_list_path) = std::env::var("ODMO_MAP_LIST_JSON")
+        && !map_list_path.trim().is_empty()
+    {
+        app = app.with_map_list_json_file(&map_list_path)?;
+        info!(path = %map_list_path, "loaded runtime MapList catalog");
+    }
 
     let maintenance_task = backend.pg_repository().map(|pg| {
         let interval_secs = std::env::var("ODMO_PG_RETENTION_INTERVAL_SECS")

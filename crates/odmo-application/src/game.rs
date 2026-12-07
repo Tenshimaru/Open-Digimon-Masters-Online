@@ -870,6 +870,7 @@ pub struct GameApplication {
     active_session_generations: Arc<RwLock<HashMap<u64, u64>>>,
     game_server_address: String,
     game_server_port: i32,
+    map_list: Option<Arc<std::collections::HashSet<i16>>>,
 }
 
 impl GameApplication {
@@ -941,6 +942,7 @@ impl GameApplication {
             active_session_generations: Arc::new(RwLock::new(HashMap::new())),
             game_server_address: "127.0.0.1".to_string(),
             game_server_port: 7003,
+            map_list: None,
         }
     }
 
@@ -963,6 +965,46 @@ impl GameApplication {
         self.game_server_address = address;
         self.game_server_port = port;
         self
+    }
+
+    /// Attaches an explicit set of valid destination map IDs for runtime map-transition validation.
+    pub fn with_map_list(mut self, map_ids: impl IntoIterator<Item = i16>) -> Self {
+        self.map_list = Some(Arc::new(map_ids.into_iter().collect()));
+        self
+    }
+
+    /// Loads a `map_list.json` catalog exported by `generate_server_asset_catalogs` and attaches
+    /// its map IDs for runtime destination validation.
+    pub fn with_map_list_json_file(
+        self,
+        path: impl AsRef<std::path::Path>,
+    ) -> anyhow::Result<Self> {
+        #[derive(serde::Deserialize)]
+        struct MapListRow {
+            map_id: i16,
+        }
+        let path = path.as_ref();
+        let raw = std::fs::read_to_string(path).map_err(|error| {
+            anyhow::anyhow!("failed reading MapList catalog '{}': {error}", path.display())
+        })?;
+        let rows: Vec<MapListRow> = serde_json::from_str(&raw).map_err(|error| {
+            anyhow::anyhow!("invalid MapList catalog JSON '{}': {error}", path.display())
+        })?;
+        let mut ids = std::collections::HashSet::with_capacity(rows.len());
+        for row in rows {
+            if row.map_id <= 0 {
+                anyhow::bail!("MapList catalog entry has non-positive map_id {}", row.map_id);
+            }
+            ids.insert(row.map_id);
+        }
+        Ok(self.with_map_list(ids))
+    }
+
+    fn is_valid_destination_map(&self, map_id: i16) -> bool {
+        match &self.map_list {
+            Some(valid_maps) => valid_maps.contains(&map_id),
+            None => true,
+        }
     }
 
     /// Broadcast world-boss defeat (`1061`) and global announcement (`16006`) to connected players.
@@ -2675,6 +2717,9 @@ impl GameApplication {
                 if let Some(expected_source_map) = portal.source_map_id()
                     && character.map_id != expected_source_map
                 {
+                    return Ok(Vec::new());
+                }
+                if !self.is_valid_destination_map(portal.destination_map_id) {
                     return Ok(Vec::new());
                 }
 
@@ -6225,6 +6270,9 @@ impl GameApplication {
         else {
             return Ok(Vec::new());
         };
+        if !self.is_valid_destination_map(dest_map_id) {
+            return Ok(Vec::new());
+        }
 
         let updated = self
             .map_departure
@@ -9662,6 +9710,9 @@ impl GameApplication {
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let (dest_map_id, dest_x, dest_y) = (3i16, 19_981i32, 14_501i32);
+        if !self.is_valid_destination_map(dest_map_id) {
+            return Ok(Vec::new());
+        }
         let updated = self
             .map_departure
             .depart(character_id, dest_map_id, dest_x, dest_y)
@@ -26959,5 +27010,54 @@ mod tests {
         );
         let saved = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(saved.inventory_bits, 2_999_999_900);
+    }
+
+    #[tokio::test]
+    async fn map_list_catalog_validates_warp_gate_destinations_without_mutating_invalid_targets() {
+        let dir = unique_test_dir("map-list-validation");
+        std::fs::create_dir_all(&dir).unwrap();
+        let map_list_path = dir.join("map_list.json");
+        std::fs::write(
+            &map_list_path,
+            r#"[{"map_id": 3, "name": "Yokohama Village"}]"#,
+        )
+        .unwrap();
+
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        repo.characters.write().unwrap().get_mut(&100).unwrap().map_id = 3;
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: dir.clone(),
+            },
+            repo.clone(),
+        )
+        .await
+        .with_map_list_json_file(&map_list_path)
+        .unwrap();
+        let mut session = GameSession::new(95);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        // Demo portal 3004 warps from map 3 to map 105, which is NOT in map_list.json -> rejected cleanly.
+        let rejected = app
+            .handle_request(&mut session, GameRequest::WarpGate { portal_id: 3004 })
+            .await
+            .unwrap();
+        assert!(rejected.is_empty());
+        let after_reject = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_reject.map_id, before.map_id);
+        assert_eq!(after_reject.x, before.x);
+        assert_eq!(after_reject.y, before.y);
+
+        // When map_id 105 is present in the loaded MapList, WarpGate succeeds and updates position.
+        let app_valid = app.with_map_list([3, 105]);
+        let allowed = app_valid
+            .handle_request(&mut session, GameRequest::WarpGate { portal_id: 3004 })
+            .await
+            .unwrap();
+        assert_eq!(allowed.len(), 1);
+        let after_valid = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_valid.map_id, 105);
     }
 }
