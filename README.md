@@ -316,6 +316,41 @@ cargo run -p odmo-game-service
 
 When `ODMO_DATABASE_URL` is set, the services run the bundled SQL migrations and prepare the server-owned runtime catalogs automatically at startup. Demo data is opt-in via `ODMO_SEED_DEMO=1`.
 
+#### Runtime catalogs & asset generator
+
+`odmo-game-service` supports loading server-owned JSON catalogs at startup so JSON/offline mode and PostgreSQL mode share the exact same exported artifacts:
+
+- `ODMO_CATALOG_DIR`: optional directory auto-loading `map_list.json`, `portals.json`, and `quests.json` when present (starts cleanly with defaults if the directory does not exist; returns an explicit startup error if any present file is malformed).
+- Individual file overrides: `ODMO_MAP_LIST_JSON`, `ODMO_PORTAL_CATALOG_JSON`, and `ODMO_QUEST_CATALOG_JSON`.
+
+Export and cross-validate catalogs (and optionally upsert into PostgreSQL 16) via `generate_server_asset_catalogs`:
+
+```powershell
+cargo run -p odmo-persistence --bin generate_server_asset_catalogs -- `
+  --map-list-json <path-to-map-list.json> `
+  --map-portal-bin <path-to-MapPortal.bin> `
+  --quest-catalog-json <path-to-quests.json> `
+  --output-dir data/server-assets `
+  --database-url $env:ODMO_DATABASE_URL
+```
+
+(`--portal-catalog-json <path>` is also supported as an alternative to `--map-portal-bin`.)
+
+#### Graceful shutdown & telemetry
+
+All three service binaries (`odmo-account-service`, `odmo-character-service`, and `odmo-game-service`) share uniform lock-free `ServiceTelemetry` counters (`frames_received`, `frames_rejected`, `active_connections`, plus `world_ticks_executed` in `odmo-game-service`), RAII `ActiveConnectionGuard` tracking, and `run_accept_loop` cancellation on `Ctrl+C` (`tokio::signal::ctrl_c`) that stops background tasks, logs final telemetry counters, and drains the PostgreSQL pool cleanly.
+
+#### Verification & release build gates
+
+All changes must pass the zero-warning workspace gate (including native PostgreSQL 16 persistence tests):
+
+```powershell
+$env:RUSTFLAGS = "-D warnings"
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace -- --test-threads=2
+cargo build --release
+```
+
 ### Repository layout
 
 ```text
