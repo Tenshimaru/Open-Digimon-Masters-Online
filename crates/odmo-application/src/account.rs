@@ -110,6 +110,12 @@ impl AccountApplication {
             ]),
             AccountRequest::KeepConnection => Ok(Vec::new()),
             AccountRequest::Login(login) => {
+                if login.username.trim().is_empty() || login.username.len() > 64 {
+                    return Err(AccountFlowError::Login(LoginResponse::UserNotFound));
+                }
+                if login.password.is_empty() || login.password.len() > 128 {
+                    return Err(AccountFlowError::Login(LoginResponse::IncorrectPassword));
+                }
                 let account = self
                     .repository
                     .account_by_username(&login.username)
@@ -153,6 +159,9 @@ impl AccountApplication {
             }
             AccountRequest::SecondaryPasswordRegister { password } => {
                 let account_id = self.require_authenticated(session)?;
+                if password.trim().is_empty() || password.len() > 32 {
+                    return Err(AccountFlowError::SecondaryPasswordRequired);
+                }
                 let account = self.account_by_id(account_id).await?;
                 if account.secondary_password.is_some() {
                     return Err(AccountFlowError::SecondaryPasswordRequired);
@@ -817,5 +826,55 @@ mod tests {
             repo.account_by_id(1).await.unwrap().unwrap().secondary_password.as_deref(),
             Some("1234")
         );
+    }
+
+    #[tokio::test]
+    async fn login_and_secondary_password_reject_empty_or_oversized_inputs() {
+        let app = AccountApplication::new(
+            AccountServiceConfig {
+                character_server: CharacterServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7002,
+                },
+                portal_state_dir: unique_test_dir("account-sec-guards"),
+                use_resource_hash: false,
+            },
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = AccountSession::new(9);
+
+        // Empty or oversized username returns UserNotFound without panicking.
+        for bad_user in [String::new(), "u".repeat(65)] {
+            assert!(matches!(
+                app.handle_request(
+                    &mut session,
+                    AccountRequest::Login(odmo_protocol::account::LoginPayload {
+                        username: bad_user,
+                        password: "123456".to_string(),
+                        cpu: String::new(),
+                        gpu: String::new(),
+                    }),
+                )
+                .await,
+                Err(AccountFlowError::Login(LoginResponse::UserNotFound))
+            ));
+        }
+
+        // Empty or oversized password returns IncorrectPassword.
+        for bad_pw in [String::new(), "p".repeat(129)] {
+            assert!(matches!(
+                app.handle_request(
+                    &mut session,
+                    AccountRequest::Login(odmo_protocol::account::LoginPayload {
+                        username: "demo".to_string(),
+                        password: bad_pw,
+                        cpu: String::new(),
+                        gpu: String::new(),
+                    }),
+                )
+                .await,
+                Err(AccountFlowError::Login(LoginResponse::IncorrectPassword))
+            ));
+        }
     }
 }
