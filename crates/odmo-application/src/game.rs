@@ -4097,8 +4097,31 @@ impl GameApplication {
 
         let effective_premium = character.premium;
 
-        // Reject negative prices, empty orders, or insufficient premium currency.
-        if total_price < 0 || amount == 0 || product_ids.is_empty() || effective_premium < total_price
+        let mut warehouse = character
+            .account_warehouse
+            .clone()
+            .unwrap_or_else(|| odmo_types::InventorySnapshot {
+                bits: 0,
+                size: 49,
+                items: Vec::new(),
+            });
+        let warehouse_cap = usize::from(warehouse.size);
+        let empty_existing = warehouse
+            .items
+            .iter()
+            .take(warehouse_cap)
+            .filter(|it| it.item_id == 0)
+            .count();
+        let expandable = warehouse_cap.saturating_sub(warehouse.items.len());
+        let free_slots = empty_existing + expandable;
+
+        // Reject negative prices, empty/invalid orders, insufficient premium, or full cash warehouse.
+        if total_price < 0
+            || amount == 0
+            || product_ids.is_empty()
+            || product_ids.iter().any(|&id| id <= 0)
+            || effective_premium < total_price
+            || free_slots < product_ids.len()
         {
             return Ok(vec![CashShopBuyResponsePacket {
                 result: 31010, // generic cash shop failure
@@ -4137,20 +4160,11 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         // Deliver purchased items into Cash Warehouse (account_warehouse)
-        let mut warehouse = character
-            .account_warehouse
-            .clone()
-            .unwrap_or_else(|| odmo_types::InventorySnapshot {
-                bits: 0,
-                size: 49,
-                items: Vec::new(),
-            });
-
         for product_id in &product_ids {
             let new_item = odmo_types::ItemRecord::new(*product_id, i32::from(amount));
             if let Some(empty_slot) = warehouse.items.iter().position(|it| it.item_id == 0) {
                 warehouse.items[empty_slot] = new_item;
-            } else if warehouse.items.len() < warehouse.size as usize {
+            } else if warehouse.items.len() < warehouse_cap {
                 warehouse.items.push(new_item);
             }
         }
@@ -27760,6 +27774,199 @@ mod tests {
         assert_eq!(frames.len(), 2);
         let after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after.inventory.bits, before.inventory.bits);
+        assert_eq!(after.inventory.items, before.inventory.items);
+    }
+
+    #[tokio::test]
+    async fn cash_shop_buy_rejects_full_warehouse_and_invalid_product_id_without_charging_premium()
+    {
+        let dir = unique_test_dir("game-cash-shop-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut chars = repo.characters.write().unwrap();
+            let ch = chars.get_mut(&100).unwrap();
+            ch.premium = 500;
+            ch.account_warehouse = Some(odmo_types::InventorySnapshot {
+                bits: 0,
+                size: 2,
+                items: vec![ItemRecord::new(1001, 1), ItemRecord::new(1002, 1)],
+            });
+        }
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(110);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Full warehouse must reject without debiting premium.
+        let full_res = app
+            .handle_request(
+                &mut session,
+                GameRequest::CashShopBuy {
+                    amount: 1,
+                    total_price: 100,
+                    order_id: 1,
+                    product_ids: vec![7001],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(full_res.len(), 1);
+        let after_full = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_full.premium, 500);
+        assert!(after_full.cash_shop_history.is_empty());
+
+        // Free one slot, then send an invalid product_id (0) — must also reject without debiting.
+        {
+            let mut chars = repo.characters.write().unwrap();
+            let ch = chars.get_mut(&100).unwrap();
+            ch.account_warehouse.as_mut().unwrap().items[1] = ItemRecord::default();
+        }
+        let bad_id_res = app
+            .handle_request(
+                &mut session,
+                GameRequest::CashShopBuy {
+                    amount: 1,
+                    total_price: 100,
+                    order_id: 2,
+                    product_ids: vec![0],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_id_res.len(), 1);
+        let after_bad = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_bad.premium, 500);
+        assert!(after_bad.cash_shop_history.is_empty());
+    }
+
+    #[tokio::test]
+    async fn split_item_rejects_zero_over_stack_and_mismatched_dest_without_duping() {
+        let dir = unique_test_dir("game-split-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut chars = repo.characters.write().unwrap();
+            let ch = chars.get_mut(&100).unwrap();
+            ch.inventory.items = vec![
+                ItemRecord::new(5005, 4),
+                ItemRecord::new(6006, 2),
+                ItemRecord::default(),
+            ];
+        }
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(111);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Zero amount, over-stack amount, and mismatched destination item_id must not mutate stacks.
+        for (src, dst, amt) in [(0, 2, 0), (0, 2, 99), (0, 1, 2)] {
+            let _ = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::SplitItem {
+                        origin_slot: src,
+                        destination_slot: dst,
+                        amount: amt,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        let ch = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(ch.inventory.items[0].item_id, 5005);
+        assert_eq!(ch.inventory.items[0].amount, 4);
+        assert_eq!(ch.inventory.items[1].item_id, 6006);
+        assert_eq!(ch.inventory.items[1].amount, 2);
+        assert_eq!(ch.inventory.items[2].item_id, 0);
+    }
+
+    #[tokio::test]
+    async fn retrieve_account_warehouse_rejects_negative_oob_and_full_bag_without_losing_item() {
+        let dir = unique_test_dir("game-aw-retrieve-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut chars = repo.characters.write().unwrap();
+            let ch = chars.get_mut(&100).unwrap();
+            ch.inventory.items = vec![ItemRecord::new(5005, 1)];
+            ch.account_warehouse = Some(odmo_types::InventorySnapshot {
+                bits: 0,
+                size: 4,
+                items: vec![ItemRecord::new(7777, 2)],
+            });
+        }
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(112);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Negative and out-of-bounds slots are no-ops.
+        for bad_slot in [-1i16, 10] {
+            let frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::RetrieveAccountWarehouse {
+                        item_slot: bad_slot,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(frames.is_empty());
+        }
+        // Valid slot with full inventory returns limit-reached packet without erasing warehouse item.
+        let full_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::RetrieveAccountWarehouse { item_slot: 0 },
+            )
+            .await
+            .unwrap();
+        assert_eq!(full_frames.len(), 1);
+        let ch = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(ch.account_warehouse.as_ref().unwrap().items[0].item_id, 7777);
+        assert_eq!(ch.account_warehouse.as_ref().unwrap().items[0].amount, 2);
+        assert_eq!(ch.inventory.items[0].item_id, 5005);
+    }
+
+    #[tokio::test]
+    async fn tamer_shop_buy_rejects_zero_negative_and_missing_listing_without_mutating_state() {
+        let dir = unique_test_dir("game-tamer-shop-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(113);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        for amount in [0i16, -5] {
+            let frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::TamerShopBuy {
+                        item_id: 5005,
+                        amount,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(frames.is_empty());
+        }
+        let missing = app
+            .handle_request(
+                &mut session,
+                GameRequest::TamerShopBuy {
+                    item_id: 999_999,
+                    amount: 1,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.len(), 1);
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory_bits, before.inventory_bits);
         assert_eq!(after.inventory.items, before.inventory.items);
     }
 }
