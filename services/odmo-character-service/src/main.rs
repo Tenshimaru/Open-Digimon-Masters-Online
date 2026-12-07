@@ -550,4 +550,110 @@ mod tests {
         assert_eq!(active, 0, "expected 0 active connections after teardown");
         Ok(())
     }
+
+    #[tokio::test]
+    async fn full_lifecycle_loopback_session_handles_request_and_shuts_down_cleanly()
+    -> anyhow::Result<()> {
+        let test_dir = std::env::temp_dir().join(format!(
+            "odmo-character-lifecycle-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let repo = std::sync::Arc::new(odmo_persistence::JsonRepository::open_or_create(
+            test_dir.join("db.json"),
+        )?);
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7607,
+                },
+                portal_state_dir: test_dir.join("portal"),
+            },
+            repo.clone(),
+            repo,
+        );
+        let session_factory = CharacterSessionFactory::new();
+        let telemetry = std::sync::Arc::new(ServiceTelemetry::default());
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_handle: std::sync::Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+
+        let loop_app = app.clone();
+        let loop_telemetry = telemetry.clone();
+        let loop_handle = server_handle.clone();
+        let accept_task = tokio::spawn(async move {
+            run_accept_loop(
+                listener,
+                async {
+                    let _ = shutdown_rx.await;
+                },
+                move |socket, _addr| {
+                    let app = loop_app.clone();
+                    let telemetry = loop_telemetry.clone();
+                    let mut session = session_factory.create();
+                    session.account_id = Some(1);
+                    let handle = tokio::spawn(async move {
+                        let _ = serve_client(socket, &app, &mut session, &telemetry).await;
+                    });
+                    *loop_handle.lock().expect("handle lock") = Some(handle);
+                },
+            )
+            .await
+        });
+
+        let mut client = TcpStream::connect(addr).await?;
+        let mut greeting = [0_u8; 22];
+        client.read_exact(&mut greeting).await?;
+        assert_eq!(PacketReader::from_frame(&greeting)?.packet_type, -1);
+
+        let mut hs_reply = [0_u8; 16];
+        hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+        hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+        hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+        client.write_all(&hs_reply).await?;
+
+        // Send CheckNameDuplicity (opcode 1302) with modern UTF-8 name "FreshTamer" and verify S2C 1302.
+        let name = b"FreshTamer";
+        let total_len = 10 + 2 + name.len();
+        let mut name_req = Vec::with_capacity(total_len);
+        name_req.extend_from_slice(&(total_len as u32).to_le_bytes());
+        name_req.extend_from_slice(&1302_i16.to_le_bytes());
+        name_req.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        name_req.extend_from_slice(name);
+        name_req.extend_from_slice(&((total_len as u32) ^ 0x2B4D1A3C).to_le_bytes());
+        client.write_all(&name_req).await?;
+
+        let reply_frame =
+            tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut client))
+                .await
+                .expect("S2C AvailableName reply timed out")?;
+        let parsed = PacketReader::from_frame(&reply_frame)?;
+        assert_eq!(parsed.packet_type, 1302);
+
+        client.shutdown().await?;
+        drop(client);
+
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(5), accept_task)
+            .await
+            .expect("accept loop shutdown timed out")??;
+        let handle = server_handle.lock().expect("handle lock").take();
+        if let Some(handle) = handle {
+            tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+                .await
+                .expect("server session task timed out")?;
+        }
+
+        let (received, rejected, active) = telemetry.snapshot();
+        assert!(received >= 2, "expected >= 2 valid frames, got {received}");
+        assert_eq!(rejected, 0);
+        assert_eq!(active, 0);
+        Ok(())
+    }
 }
