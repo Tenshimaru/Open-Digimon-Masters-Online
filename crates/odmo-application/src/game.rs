@@ -453,6 +453,15 @@ pub trait MapDropRepository: Send + Sync {
     async fn spawn_drop(&self, drop: odmo_types::DropSummary) -> anyhow::Result<odmo_types::DropSummary> {
         Ok(drop)
     }
+
+    async fn purge_expired_drops(
+        &self,
+        _map_id: i16,
+        _channel: u8,
+        _now_unix: u64,
+    ) -> anyhow::Result<Vec<odmo_types::DropSummary>> {
+        Ok(Vec::new())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -9647,6 +9656,24 @@ impl GameApplication {
         ])
     }
 
+    /// Despawns expired ground drops on `(map_id, channel)` and emits `UnloadDropsPacket` frames.
+    pub async fn tick_world_drops(
+        &self,
+        map_id: i16,
+        channel: u8,
+        now_unix: u64,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let expired = self
+            .repository
+            .purge_expired_drops(map_id, channel, now_unix)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        Ok(expired
+            .into_iter()
+            .map(|drop| UnloadDropsPacket { drop }.encode())
+            .collect())
+    }
+
     /// Advances world mob respawn timers and leashes pulled mobs back to their spawn origin.
     pub async fn tick_world_mobs(
         &self,
@@ -17557,6 +17584,28 @@ mod tests {
             drop.handler = next_handler;
             entries.push(drop.clone());
             Ok(drop)
+        }
+
+        async fn purge_expired_drops(
+            &self,
+            map_id: i16,
+            channel: u8,
+            now_unix: u64,
+        ) -> anyhow::Result<Vec<odmo_types::DropSummary>> {
+            let mut drops = self.drops_by_map.write().expect("repo poisoned");
+            let Some(entries) = drops.get_mut(&(map_id, channel)) else {
+                return Ok(Vec::new());
+            };
+            let mut expired = Vec::new();
+            entries.retain(|drop| {
+                if drop.expires_at_unix > 0 && drop.expires_at_unix <= now_unix {
+                    expired.push(drop.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            Ok(expired)
         }
     }
 
@@ -25817,5 +25866,109 @@ mod tests {
             mobs_after.iter().find(|m| m.handler == boss_handler).unwrap().current_hp,
             20_000
         );
+    }
+
+    #[tokio::test]
+    async fn world_drops_enforce_owner_window_and_despawn_on_tick() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let now = current_unix_timestamp();
+        {
+            let mut drops = repo.drops_by_map.write().unwrap();
+            let entry = drops.entry((DEFAULT_START_MAP_ID, 0)).or_default();
+            entry.clear();
+            entry.push(DropSummary {
+                id: 7001,
+                map_id: DEFAULT_START_MAP_ID,
+                channel: 0,
+                handler: 49_701,
+                owner_id: 100,
+                owner_handler: 11_000,
+                item_id: 5101,
+                amount: 1,
+                x: DEFAULT_START_X,
+                y: DEFAULT_START_Y,
+                owner_expires_at_unix: now + 30,
+                expires_at_unix: now + 120,
+                bits_drop: false,
+                no_owner: false,
+                collected: false,
+            });
+            entry.push(DropSummary {
+                id: 7002,
+                map_id: DEFAULT_START_MAP_ID,
+                channel: 0,
+                handler: 49_702,
+                owner_id: 100,
+                owner_handler: 11_000,
+                item_id: 5102,
+                amount: 1,
+                x: DEFAULT_START_X,
+                y: DEFAULT_START_Y,
+                owner_expires_at_unix: now.saturating_sub(10),
+                expires_at_unix: now + 120,
+                bits_drop: false,
+                no_owner: false,
+                collected: false,
+            });
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("drop-owner-and-despawn"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut non_owner = GameSession {
+            account_id: Some(2),
+            character_id: Some(200),
+            ..GameSession::new(11)
+        };
+
+        // 1. Non-owner is rejected within the 30s owner-exclusive window.
+        let blocked = app
+            .handle_request(
+                &mut non_owner,
+                GameRequest::LootItem {
+                    drop_handler: 49_701,
+                },
+            )
+            .await
+            .unwrap();
+        let blocked_raw = PacketReader::from_frame(&blocked[0]).unwrap();
+        assert_eq!(
+            blocked_raw.packet_type,
+            odmo_protocol::opcode::game::PICK_ITEM_FAIL
+        );
+
+        // 2. Non-owner can loot once the owner window has expired.
+        let allowed = app
+            .handle_request(
+                &mut non_owner,
+                GameRequest::LootItem {
+                    drop_handler: 49_702,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            allowed
+                .iter()
+                .any(|f| PacketReader::from_frame(f).unwrap().packet_type
+                    == odmo_protocol::opcode::game::LOAD_INVENTORY)
+        );
+
+        // 3. tick_world_drops despawns drop 7001 once expires_at_unix is reached.
+        assert!(
+            app.tick_world_drops(DEFAULT_START_MAP_ID, 0, now + 60)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let despawned = app
+            .tick_world_drops(DEFAULT_START_MAP_ID, 0, now + 120)
+            .await
+            .unwrap();
+        assert_eq!(despawned.len(), 1);
+        assert!(repo.drops_by_map(DEFAULT_START_MAP_ID, 0).await.unwrap().is_empty());
     }
 }
