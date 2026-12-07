@@ -258,4 +258,47 @@ mod tests {
         }
         Ok(())
     }
+
+    #[tokio::test]
+    async fn read_frame_rejects_oversized_and_bad_checksum_while_valid_greeting_succeeds()
+    -> std::io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        // 1. Oversized frame (> MAX_FRAME) is rejected with InvalidData.
+        let bad_client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(addr).await?;
+            stream.write_all(&(16_u32 * 1024 * 1024).to_le_bytes()).await?;
+            Ok::<(), std::io::Error>(())
+        });
+        let (mut server, _) = listener.accept().await?;
+        let err = read_frame(&mut server).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        bad_client.await.unwrap()?;
+
+        // 2. Bad-checksum 16-byte frame is rejected by PacketReader::from_frame.
+        let mut bad_csum = [0_u8; 16];
+        bad_csum[..4].copy_from_slice(&16_u32.to_le_bytes());
+        bad_csum[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+        bad_csum[12..16].copy_from_slice(&(16_u32 ^ 0x0000_DEAD).to_le_bytes());
+        assert!(PacketReader::from_frame(&bad_csum).is_err());
+
+        // 3. Valid 22-byte server greeting (opcode -1) round-trips cleanly over loopback TCP.
+        let mut greeting = [0_u8; 22];
+        greeting[..4].copy_from_slice(&22_u32.to_le_bytes());
+        greeting[4..6].copy_from_slice(&(-1_i16).to_le_bytes());
+        greeting[18..22].copy_from_slice(&(22_u32 ^ 0x2B4D1A3C).to_le_bytes());
+        let good_client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(addr).await?;
+            stream.write_all(&greeting).await?;
+            Ok::<(), std::io::Error>(())
+        });
+        let (mut server2, _) = listener.accept().await?;
+        let frame = read_frame(&mut server2).await?;
+        let parsed = PacketReader::from_frame(&frame).expect("valid greeting frame");
+        assert_eq!(parsed.packet_type, -1);
+        good_client.await.unwrap()?;
+
+        Ok(())
+    }
 }
