@@ -1472,3 +1472,163 @@ fn adversarial_payloads_never_panic_across_account_character_and_game_decoders()
         }
     }
 }
+
+#[test]
+fn phase1_to_4_s2c_packets_satisfy_strict_framing_checksum_and_determinism() {
+    use odmo_protocol::{
+        ArenaRankingDailyLoadPacket, ArenaRankingDailyUpdatePointsPacket, ArenaRankingInfoPacket,
+        DailyCheckEventInfoPacket, DailyCheckEventItemResultPacket, DigimonSkillLevelUpPacket,
+        EncyclopediaReceiveRewardItemPacket, QuestCompletePacket, RecompenseGainPacket,
+        RemoveBuffPacket,
+    };
+
+    let frames: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
+        (
+            "ArenaRankingDailyLoadPacket",
+            ArenaRankingDailyLoadPacket {
+                remaining_minutes: 120,
+                points: 42,
+            }
+            .encode(),
+            ArenaRankingDailyLoadPacket {
+                remaining_minutes: 120,
+                points: 42,
+            }
+            .encode(),
+        ),
+        (
+            "ArenaRankingDailyUpdatePointsPacket",
+            ArenaRankingDailyUpdatePointsPacket { points: 42 }.encode(),
+            ArenaRankingDailyUpdatePointsPacket { points: 42 }.encode(),
+        ),
+        (
+            "ArenaRankingInfoPacket",
+            ArenaRankingInfoPacket {
+                ranking_type: 1,
+                result: 0,
+                status: 0,
+                point: 42,
+                rank: 1,
+                position_delta: 0,
+                rank_position_kind: 0,
+                rank_percent: 0,
+                renew_sec: 0,
+                end_sec: 0,
+                entries: Vec::new(),
+            }
+            .encode(),
+            ArenaRankingInfoPacket {
+                ranking_type: 1,
+                result: 0,
+                status: 0,
+                point: 42,
+                rank: 1,
+                position_delta: 0,
+                rank_position_kind: 0,
+                rank_percent: 0,
+                renew_sec: 0,
+                end_sec: 0,
+                entries: Vec::new(),
+            }
+            .encode(),
+        ),
+        (
+            "DailyCheckEventInfoPacket",
+            DailyCheckEventInfoPacket { rows: Vec::new() }.encode(),
+            DailyCheckEventInfoPacket { rows: Vec::new() }.encode(),
+        ),
+        (
+            "DailyCheckEventItemResultPacket",
+            DailyCheckEventItemResultPacket {
+                result: 1,
+                group_id: 1,
+                current_day: 1,
+                next_left_seconds: 3600,
+                items: Vec::new(),
+            }
+            .encode(),
+            DailyCheckEventItemResultPacket {
+                result: 1,
+                group_id: 1,
+                current_day: 1,
+                next_left_seconds: 3600,
+                items: Vec::new(),
+            }
+            .encode(),
+        ),
+        (
+            "DigimonSkillLevelUpPacket",
+            DigimonSkillLevelUpPacket {
+                result: 0,
+                digimon_type_id: 31_001,
+                evo_unit_idx: 0,
+                skill_idx: 0,
+                remaining_sp: 4,
+                new_level: 2,
+            }
+            .encode(),
+            DigimonSkillLevelUpPacket {
+                result: 0,
+                digimon_type_id: 31_001,
+                evo_unit_idx: 0,
+                skill_idx: 0,
+                remaining_sp: 4,
+                new_level: 2,
+            }
+            .encode(),
+        ),
+        (
+            "EncyclopediaReceiveRewardItemPacket",
+            EncyclopediaReceiveRewardItemPacket {
+                item_id: 97_206,
+                amount: 10,
+            }
+            .encode(),
+            EncyclopediaReceiveRewardItemPacket {
+                item_id: 97_206,
+                amount: 10,
+            }
+            .encode(),
+        ),
+        (
+            "QuestCompletePacket",
+            QuestCompletePacket::success(622, 1_100, Vec::new()).encode(),
+            QuestCompletePacket::success(622, 1_100, Vec::new()).encode(),
+        ),
+        (
+            "RecompenseGainPacket",
+            RecompenseGainPacket { result: 1 }.encode(),
+            RecompenseGainPacket { result: 1 }.encode(),
+        ),
+        (
+            "RemoveBuffPacket",
+            RemoveBuffPacket {
+                handler: 21_000,
+                buff_id: 40_001,
+                amount: 0,
+            }
+            .encode(),
+            RemoveBuffPacket {
+                handler: 21_000,
+                buff_id: 40_001,
+                amount: 0,
+            }
+            .encode(),
+        ),
+    ];
+
+    for (name, first, second) in frames {
+        assert_eq!(first, second, "{name} encoding must be deterministic");
+        assert!(first.len() >= 6, "{name} frame shorter than 6-byte wire minimum");
+        let declared_len = u16::from_le_bytes(first[0..2].try_into().unwrap()) as usize;
+        assert_eq!(declared_len, first.len(), "{name} length header mismatch");
+        let trailing_csum = u16::from_le_bytes(first[first.len() - 2..].try_into().unwrap());
+        assert_eq!(
+            trailing_csum,
+            (declared_len as u16) ^ (CHECKSUM_VALIDATION as u16),
+            "{name} XOR checksum mismatch"
+        );
+        PacketReader::from_frame(&first)
+            .unwrap_or_else(|e| panic!("{name} failed PacketReader::from_frame: {e}"));
+    }
+}
