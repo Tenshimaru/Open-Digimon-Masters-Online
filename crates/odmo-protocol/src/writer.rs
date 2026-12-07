@@ -111,10 +111,10 @@ impl PacketWriter {
 
     pub fn finalize(mut self) -> Vec<u8> {
         self.write_i16(0);
-        let length = self.buffer.len() as u16;
+        let length = u16::try_from(self.buffer.len()).unwrap_or(u16::MAX);
         self.buffer[0..2].copy_from_slice(&length.to_le_bytes());
         let checksum = (length as i16) ^ CHECKSUM_VALIDATION;
-        let checksum_idx = self.buffer.len() - 2;
+        let checksum_idx = self.buffer.len().saturating_sub(2);
         self.buffer[checksum_idx..].copy_from_slice(&checksum.to_le_bytes());
         self.buffer
     }
@@ -156,5 +156,39 @@ mod tests {
         let at_frame = w_at.finalize();
         assert_eq!(at_frame[4], u8::MAX);
         assert_eq!(at_frame[4 + 1 + 255], 0);
+    }
+
+    #[test]
+    fn finalize_saturates_oversized_length_and_reader_rejects_bad_checksums() {
+        // 1. Valid 16-bit frame round-trips through PacketReader::from_frame.
+        let mut w_ok = PacketWriter::new(1001);
+        w_ok.write_u32(0x1234_5678);
+        let ok_frame = w_ok.finalize();
+        let parsed = crate::PacketReader::from_frame(&ok_frame).expect("valid 16-bit frame");
+        assert_eq!(parsed.packet_type, 1001);
+        assert_eq!(parsed.payload, 0x1234_5678u32.to_le_bytes());
+
+        // 2. Corrupted 16-bit checksum is rejected with InvalidChecksum.
+        let mut bad16 = ok_frame.clone();
+        let last = bad16.len() - 1;
+        bad16[last] ^= 0xFF;
+        assert!(matches!(
+            crate::PacketReader::from_frame(&bad16),
+            Err(crate::ProtocolError::InvalidChecksum { .. })
+        ));
+
+        // 3. Corrupted 32-bit checksum is rejected cleanly.
+        let mut bad32 = [0u8; 16];
+        bad32[0..4].copy_from_slice(&16u32.to_le_bytes());
+        bad32[4..6].copy_from_slice(&(-2i16).to_le_bytes());
+        bad32[12..16].copy_from_slice(&(16u32 ^ 0xDEAD_BEEF).to_le_bytes());
+        assert!(crate::PacketReader::from_frame(&bad32).is_err());
+
+        // 4. Oversized (> u16::MAX) PacketWriter::finalize saturates length header to u16::MAX without wrapping.
+        let mut w_huge = PacketWriter::new(1002);
+        w_huge.write_zeroes(usize::from(u16::MAX) + 10);
+        let huge_frame = w_huge.finalize();
+        let header_len = u16::from_le_bytes([huge_frame[0], huge_frame[1]]);
+        assert_eq!(header_len, u16::MAX);
     }
 }
