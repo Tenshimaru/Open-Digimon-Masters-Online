@@ -817,6 +817,7 @@ pub struct GameApplication {
     pending_summons: Arc<RwLock<PendingSummonMap>>,
     pending_macro_answers: Arc<RwLock<HashMap<u64, String>>>,
     daily_check_claims: Arc<RwLock<DailyCheckClaimMap>>,
+    arena_daily_points: Arc<RwLock<HashMap<u64, i32>>>,
     event_queue_members: Arc<RwLock<HashMap<i32, Vec<u64>>>>,
     skill_cooldowns: Arc<RwLock<SkillCooldownMap>>,
     mob_respawn_deadlines: Arc<RwLock<HashMap<MobKey, i64>>>,
@@ -887,6 +888,7 @@ impl GameApplication {
             pending_summons: Arc::new(RwLock::new(HashMap::new())),
             pending_macro_answers: Arc::new(RwLock::new(HashMap::new())),
             daily_check_claims: Arc::new(RwLock::new(HashMap::new())),
+            arena_daily_points: Arc::new(RwLock::new(HashMap::new())),
             event_queue_members: Arc::new(RwLock::new(HashMap::new())),
             skill_cooldowns: Arc::new(RwLock::new(HashMap::new())),
             mob_respawn_deadlines: Arc::new(RwLock::new(HashMap::new())),
@@ -3516,12 +3518,15 @@ impl GameApplication {
             GameRequest::OtherTamerDetailInfo { target_handler } => {
                 self.handle_other_tamer_detail_info(session, target_handler).await
             }
-            // ArenaDailyPoints — add daily arena points and respond with the new total.
+            // ArenaDailyPoints — validate and consume submitted items, then add daily arena points.
             GameRequest::ArenaDailyPoints {
-                item_slot: _,
+                item_slot,
                 points,
-                item_id: _,
-            } => self.handle_arena_daily_points(session, points),
+                item_id,
+            } => {
+                self.handle_arena_daily_points(session, item_slot, points, i32::from(item_id))
+                    .await
+            }
             // ArenaDailyRanking — return the current daily arena state.
             GameRequest::ArenaDailyRanking => self.handle_arena_daily_ranking(session),
             // ArenaRequestRank — live board for the requested rank type.
@@ -12840,32 +12845,105 @@ impl GameApplication {
 
     // ----- Arena slice -----------------------------------------------------------------
 
-    fn handle_arena_daily_points(
+    async fn handle_arena_daily_points(
         &self,
-        _session: &GameSession,
-        added_points: i16,
+        session: &GameSession,
+        item_slot: i16,
+        points: i16,
+        item_id: i32,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        // The arena ranking table is not yet persisted. Echo the requested delta as
-        // the current points total until the backing store is wired in.
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let current_total = self
+            .arena_daily_points
+            .read()
+            .expect("arena_daily_points poisoned")
+            .get(&character_id)
+            .copied()
+            .unwrap_or(0);
+
+        let delta = i32::from(points);
+        if delta <= 0 || item_slot < 0 {
+            return Ok(vec![
+                ArenaRankingDailyUpdatePointsPacket {
+                    points: current_total,
+                }
+                .encode(),
+            ]);
+        }
+
+        let slot_idx = item_slot as usize;
+        let mut inventory = character.inventory.clone();
+        let Some(slot_item) = inventory.items.get_mut(slot_idx) else {
+            return Ok(vec![
+                ArenaRankingDailyUpdatePointsPacket {
+                    points: current_total,
+                }
+                .encode(),
+            ]);
+        };
+
+        if slot_item.item_id <= 0
+            || (item_id > 0 && slot_item.item_id != item_id)
+            || slot_item.amount < delta
+        {
+            return Ok(vec![
+                ArenaRankingDailyUpdatePointsPacket {
+                    points: current_total,
+                }
+                .encode(),
+            ]);
+        }
+
+        slot_item.amount -= delta;
+        if slot_item.amount <= 0 {
+            *slot_item = ItemRecord::default();
+        }
+        self.repository
+            .update_inventory(character_id, inventory)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        let new_total = {
+            let mut guard = self
+                .arena_daily_points
+                .write()
+                .expect("arena_daily_points poisoned");
+            let entry = guard.entry(character_id).or_insert(0);
+            *entry = entry.saturating_add(delta);
+            *entry
+        };
+
         Ok(vec![
-            ArenaRankingDailyUpdatePointsPacket {
-                points: added_points.max(0) as i32,
-            }
-            .encode(),
+            ArenaRankingDailyUpdatePointsPacket { points: new_total }.encode(),
         ])
     }
 
     fn handle_arena_daily_ranking(
         &self,
-        _session: &GameSession,
+        session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        // Without an arena ranking persistence layer we report 0 points and the
-        // remaining minutes until midnight UTC (legacy daily reset boundary).
+        let points = session
+            .character_id
+            .and_then(|cid| {
+                self.arena_daily_points
+                    .read()
+                    .expect("arena_daily_points poisoned")
+                    .get(&cid)
+                    .copied()
+            })
+            .unwrap_or(0);
         let remaining = (seconds_until_next_day() as i64) / 60;
         Ok(vec![
             ArenaRankingDailyLoadPacket {
                 remaining_minutes: remaining,
-                points: 0,
+                points,
             }
             .encode(),
         ])
@@ -12873,19 +12951,37 @@ impl GameApplication {
 
     async fn handle_arena_request_rank(
         &self,
-        _session: &GameSession,
+        session: &GameSession,
         ranking_type: u8,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        // No ranking board is persisted yet, so the reply is a successful but
-        // empty board. The status says the period has closed, which is the only
-        // reading consistent with the zero renew/end timers.
+        let (point, rank) = {
+            let guard = self
+                .arena_daily_points
+                .read()
+                .expect("arena_daily_points poisoned");
+            let my_points = session
+                .character_id
+                .and_then(|cid| guard.get(&cid).copied())
+                .unwrap_or(0);
+            if my_points > 0 {
+                let mut scores: Vec<i32> = guard.values().copied().filter(|&p| p > 0).collect();
+                scores.sort_unstable_by(|a, b| b.cmp(a));
+                let pos = scores
+                    .iter()
+                    .position(|&p| p == my_points)
+                    .map_or(0, |idx| (idx + 1) as i32);
+                (my_points, pos)
+            } else {
+                (0, 0)
+            }
+        };
         Ok(vec![
             ArenaRankingInfoPacket {
                 ranking_type,
                 result: 0,
                 status: RANK_STATUS_END,
-                point: 0,
-                rank: 0,
+                point: point.max(0) as u32,
+                rank: rank.max(0) as u32,
                 position_delta: 0,
                 rank_position_kind: 0,
                 rank_percent: 0,
@@ -26559,5 +26655,130 @@ mod tests {
         assert_eq!(final_ch.inventory.items[0].amount, 10);
         assert_eq!(final_ch.inventory.items[1].item_id, 90_101);
         assert_eq!(final_ch.inventory.items[1].amount, 3);
+    }
+
+    #[tokio::test]
+    async fn arena_daily_points_consumes_items_and_updates_daily_and_rank_boards() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("arena-daily-points"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(93);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let mut inv = odmo_types::InventorySnapshot {
+            bits: 1_000,
+            size: 4,
+            items: vec![ItemRecord::default(); 4],
+        };
+        inv.items[0] = ItemRecord::new(9_101, 5);
+        repo.update_inventory(100, inv).await.unwrap();
+
+        // 1. Reject zero/negative points, empty slot, mismatched item_id, and over-amount.
+        for bad_req in [
+            GameRequest::ArenaDailyPoints {
+                item_slot: 0,
+                points: 0,
+                item_id: 9_101,
+            },
+            GameRequest::ArenaDailyPoints {
+                item_slot: 1,
+                points: 1,
+                item_id: 9_101,
+            },
+            GameRequest::ArenaDailyPoints {
+                item_slot: 0,
+                points: 1,
+                item_id: 9_999,
+            },
+            GameRequest::ArenaDailyPoints {
+                item_slot: 0,
+                points: 10,
+                item_id: 9_101,
+            },
+        ] {
+            let res = app.handle_request(&mut session, bad_req).await.unwrap();
+            assert_eq!(res, vec![ArenaRankingDailyUpdatePointsPacket { points: 0 }.encode()]);
+        }
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].amount,
+            5
+        );
+
+        // 2. Valid submission consumes 3 items and accumulates 3 points.
+        let ok1 = app
+            .handle_request(
+                &mut session,
+                GameRequest::ArenaDailyPoints {
+                    item_slot: 0,
+                    points: 3,
+                    item_id: 9_101,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok1, vec![ArenaRankingDailyUpdatePointsPacket { points: 3 }.encode()]);
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].amount,
+            2
+        );
+
+        // 3. Second submission consumes remaining 2 items (clearing slot) -> total 5 points.
+        let ok2 = app
+            .handle_request(
+                &mut session,
+                GameRequest::ArenaDailyPoints {
+                    item_slot: 0,
+                    points: 2,
+                    item_id: 9_101,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok2, vec![ArenaRankingDailyUpdatePointsPacket { points: 5 }.encode()]);
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].item_id,
+            0
+        );
+
+        // 4. Daily ranking (4130) and RequestRank (16023) reflect the real accumulated score & rank.
+        let daily = app
+            .handle_request(&mut session, GameRequest::ArenaDailyRanking)
+            .await
+            .unwrap();
+        let daily_raw = PacketReader::from_frame(&daily[0]).unwrap();
+        assert_eq!(
+            i32::from_le_bytes(daily_raw.payload[9..13].try_into().unwrap()),
+            5
+        );
+
+        let rank = app
+            .handle_request(&mut session, GameRequest::ArenaRequestRank { ranking_type: 1 })
+            .await
+            .unwrap();
+        assert_eq!(
+            rank,
+            vec![
+                ArenaRankingInfoPacket {
+                    ranking_type: 1,
+                    result: 0,
+                    status: RANK_STATUS_END,
+                    point: 5,
+                    rank: 1,
+                    position_delta: 0,
+                    rank_position_kind: 0,
+                    rank_percent: 0,
+                    renew_sec: 0,
+                    end_sec: 0,
+                    entries: Vec::new(),
+                }
+                .encode()
+            ]
+        );
     }
 }
