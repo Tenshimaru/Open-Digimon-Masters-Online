@@ -762,3 +762,93 @@ async fn eight_concurrent_loopback_clients_handshake_mixed_frames_and_shutdown_c
     assert_eq!(fixture.broadcast.locations.len(), initial_locations);
     Ok(())
 }
+
+#[tokio::test]
+async fn full_lifecycle_authenticated_loopback_session_handles_gameplay_request_and_cleans_up()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_handle: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>> =
+        Arc::new(std::sync::Mutex::new(None));
+
+    let loop_app = fixture.app.clone();
+    let loop_broadcast = fixture.broadcast.clone();
+    let loop_session = Arc::new(std::sync::Mutex::new(Some(fixture.session.clone())));
+    let loop_handle = server_handle.clone();
+    let accept_task = tokio::spawn(async move {
+        run_accept_loop(
+            listener,
+            async {
+                let _ = shutdown_rx.await;
+            },
+            move |socket, _peer_addr| {
+                let app = loop_app.clone();
+                let broadcast = loop_broadcast.clone();
+                let mut session = loop_session
+                    .lock()
+                    .expect("session lock")
+                    .take()
+                    .expect("single session");
+                let handle = tokio::spawn(async move {
+                    let _ = serve_client(socket, &app, &mut session, &broadcast).await;
+                });
+                *loop_handle.lock().expect("handle lock") = Some(handle);
+            },
+        )
+        .await
+    });
+
+    let mut client = TcpStream::connect(addr).await?;
+
+    // 1. Read 22-byte modern server greeting (opcode -1).
+    let mut greeting = [0_u8; 22];
+    client.read_exact(&mut greeting).await?;
+    assert_eq!(PacketReader::from_frame(&greeting)?.packet_type, -1);
+
+    // 2. Send 16-byte client handshake reply (opcode -2).
+    let mut hs_reply = [0_u8; 16];
+    hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+    hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+    client.write_all(&hs_reply).await?;
+
+    // 3. Send authenticated ChannelInfo request (opcode 1713) and verify S2C framed reply.
+    let mut channel_req = [0_u8; 10];
+    channel_req[..4].copy_from_slice(&10_u32.to_le_bytes());
+    channel_req[4..6].copy_from_slice(&1713_i16.to_le_bytes());
+    channel_req[6..10].copy_from_slice(&(10_u32 ^ 0x2B4D1A3C).to_le_bytes());
+    client.write_all(&channel_req).await?;
+
+    let mut reply_reader = FrameReader::default();
+    let reply_frame =
+        tokio::time::timeout(Duration::from_secs(5), reply_reader.read_frame(&mut client))
+            .await
+            .expect("S2C ChannelInfo reply timed out")?;
+    let parsed_reply = PacketReader::from_frame(&reply_frame)?;
+    assert_eq!(parsed_reply.packet_type, 1006);
+
+    // 4. Clean disconnect + graceful accept-loop shutdown + telemetry & state verification.
+    client.shutdown().await?;
+    drop(client);
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), accept_task)
+        .await
+        .expect("accept loop shutdown timed out")??;
+    let handle = server_handle.lock().expect("handle lock").take();
+    if let Some(handle) = handle {
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("server session task timed out")?;
+    }
+
+    let (received, rejected, _ticks, active) = fixture.broadcast.telemetry.snapshot();
+    assert!(received >= 2, "expected >= 2 valid frames, got {received}");
+    assert_eq!(rejected, 0, "expected 0 rejected frames");
+    assert_eq!(active, 0, "expected 0 active connections after disconnect");
+    fixture.assert_cleaned().await?;
+    Ok(())
+}
