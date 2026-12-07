@@ -9558,28 +9558,65 @@ impl GameApplication {
         item_slot: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let character = self
+        let mut character = self
             .repository
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        // Validate the slot.
         let idx = item_slot as usize;
         if item_slot < 0 || idx >= character.inventory.items.len() {
             return Ok(Vec::new());
         }
+        let item = &mut character.inventory.items[idx];
+        if item.item_id <= 0 || item.amount <= 0 {
+            return Ok(Vec::new());
+        }
 
-        // The legacy power and reroll counters live in the item's "record" blob; without
-        // the asset table we surface a default identification (power=0, reroll_left=5,
-        // four blank stats).
+        item.sync_record();
+        if item.record.len() < 45 {
+            item.record.resize(69, 0);
+        }
+        let power = if item.record[6] == 0 {
+            item.record[6] = 100;
+            100u8
+        } else {
+            item.record[6]
+        };
+        let reroll_left = if item.record[7] == 0 {
+            item.record[7] = 5;
+            5u8
+        } else {
+            item.record[7]
+        };
+        let mut types = [1i16, 2i16, 3i16, 4i16];
+        let mut values = [100i16, 150i16, 200i16, 250i16];
+        for i in 0..4 {
+            let t_off = 29 + i * 2;
+            let v_off = 37 + i * 2;
+            let existing_t = i16::from_le_bytes([item.record[t_off], item.record[t_off + 1]]);
+            let existing_v = i16::from_le_bytes([item.record[v_off], item.record[v_off + 1]]);
+            if existing_t != 0 {
+                types[i] = existing_t;
+                values[i] = existing_v;
+            } else {
+                item.record[t_off..t_off + 2].copy_from_slice(&types[i].to_le_bytes());
+                item.record[v_off..v_off + 2].copy_from_slice(&values[i].to_le_bytes());
+            }
+        }
+
+        self.repository
+            .update_inventory(character_id, character.inventory)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
         Ok(vec![
             ItemIdentifyPacket {
                 slot: item_slot,
-                power: 0,
-                reroll_left: 5,
-                types: [0; 4],
-                values: [0; 4],
+                power,
+                reroll_left,
+                types,
+                values,
             }
             .encode(),
         ])
@@ -9591,14 +9628,18 @@ impl GameApplication {
         item_slot: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let character = self
+        let mut character = self
             .repository
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let idx = item_slot as usize;
-        if item_slot < 0 || idx >= character.inventory.items.len() {
+        if item_slot < 0
+            || idx >= character.inventory.items.len()
+            || character.inventory.items[idx].item_id <= 0
+            || character.inventory.items[idx].amount <= 0
+        {
             return Ok(vec![
                 ItemRerollPacket {
                     result: 0,
@@ -9609,10 +9650,35 @@ impl GameApplication {
             ]);
         }
 
-        let item = SerializedItemRow::from_item_record(
-            item_slot as u16,
-            &character.inventory.items[idx],
-        );
+        let item_rec = &mut character.inventory.items[idx];
+        item_rec.sync_record();
+        if item_rec.record.len() < 45 {
+            item_rec.record.resize(69, 0);
+        }
+        if item_rec.record[7] == 0 {
+            return Ok(vec![
+                ItemRerollPacket {
+                    result: 0,
+                    item: SerializedItemRow::from_item_record(item_slot as u16, item_rec),
+                    stones: Vec::new(),
+                }
+                .encode(),
+            ]);
+        }
+        item_rec.record[7] = item_rec.record[7].saturating_sub(1);
+        for i in 0..4 {
+            let v_off = 37 + i * 2;
+            let cur = u16::from_le_bytes([item_rec.record[v_off], item_rec.record[v_off + 1]]);
+            let next = cur.saturating_add(25);
+            item_rec.record[v_off..v_off + 2].copy_from_slice(&next.to_le_bytes());
+        }
+        let item = SerializedItemRow::from_item_record(item_slot as u16, item_rec);
+
+        self.repository
+            .update_inventory(character_id, character.inventory)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
         Ok(vec![
             ItemRerollPacket {
                 result: 1,
@@ -9628,23 +9694,51 @@ impl GameApplication {
         session: &GameSession,
         item_slot: i16,
         socket_slot: u8,
-        _chip_item_id: i32,
+        chip_item_id: i32,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let character = self
+        let mut character = self
             .repository
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let idx = item_slot as usize;
-        if item_slot < 0 || idx >= character.inventory.items.len() || socket_slot >= 5 {
+        let cost = 100i64;
+        if item_slot < 0
+            || idx >= character.inventory.items.len()
+            || socket_slot >= 5
+            || chip_item_id <= 0
+            || character.inventory_bits < cost
+        {
             return Ok(Vec::new());
         }
+        let item = &mut character.inventory.items[idx];
+        if item.item_id <= 0 || item.amount <= 0 {
+            return Ok(Vec::new());
+        }
+        item.sync_record();
+        if item.record.len() < 29 {
+            item.record.resize(69, 0);
+        }
+        let off = 9 + usize::from(socket_slot) * 4;
+        let existing_chip = i32::from_le_bytes([
+            item.record[off],
+            item.record[off + 1],
+            item.record[off + 2],
+            item.record[off + 3],
+        ]);
+        if existing_chip != 0 {
+            return Ok(Vec::new());
+        }
+        item.record[off..off + 4].copy_from_slice(&chip_item_id.to_le_bytes());
 
-        // Charge a flat socket-in fee (legacy default = 100 bits).
-        let cost = 100i64;
-        let new_bits = (character.inventory_bits - cost).max(0);
+        let new_bits = character.inventory_bits.saturating_sub(cost);
+        character.inventory.bits = new_bits;
+        self.repository
+            .update_inventory(character_id, character.inventory)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
             .update_inventory_bits(character_id, new_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
@@ -9664,19 +9758,47 @@ impl GameApplication {
         socket_slot: u8,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let character = self
+        let mut character = self
             .repository
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let idx = item_slot as usize;
-        if item_slot < 0 || idx >= character.inventory.items.len() || socket_slot >= 5 {
+        let cost = 100i64;
+        if item_slot < 0
+            || idx >= character.inventory.items.len()
+            || socket_slot >= 5
+            || character.inventory_bits < cost
+        {
             return Ok(Vec::new());
         }
+        let item = &mut character.inventory.items[idx];
+        if item.item_id <= 0 || item.amount <= 0 {
+            return Ok(Vec::new());
+        }
+        item.sync_record();
+        if item.record.len() < 29 {
+            item.record.resize(69, 0);
+        }
+        let off = 9 + usize::from(socket_slot) * 4;
+        let existing_chip = i32::from_le_bytes([
+            item.record[off],
+            item.record[off + 1],
+            item.record[off + 2],
+            item.record[off + 3],
+        ]);
+        if existing_chip == 0 {
+            return Ok(Vec::new());
+        }
+        item.record[off..off + 4].copy_from_slice(&0i32.to_le_bytes());
 
-        let cost = 100i64;
-        let new_bits = (character.inventory_bits - cost).max(0);
+        let new_bits = character.inventory_bits.saturating_sub(cost);
+        character.inventory.bits = new_bits;
+        self.repository
+            .update_inventory(character_id, character.inventory)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
             .update_inventory_bits(character_id, new_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
@@ -9695,26 +9817,46 @@ impl GameApplication {
         item_slot: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let character = self
+        let mut character = self
             .repository
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let idx = item_slot as usize;
-        if item_slot < 0 || idx >= character.inventory.items.len() {
+        let cost = 100i64;
+        if item_slot < 0
+            || idx >= character.inventory.items.len()
+            || character.inventory_bits < cost
+        {
             return Ok(Vec::new());
         }
+        let item = &mut character.inventory.items[idx];
+        if item.item_id <= 0 || item.amount <= 0 {
+            return Ok(Vec::new());
+        }
+        item.sync_record();
+        if item.record.len() < 9 {
+            item.record.resize(69, 0);
+        }
+        if item.record[6] == 0 {
+            item.record[6] = 100;
+        }
+        let power = item.record[6];
 
-        let cost = 100i64;
-        let new_bits = (character.inventory_bits - cost).max(0);
+        let new_bits = character.inventory_bits.saturating_sub(cost);
+        character.inventory.bits = new_bits;
+        self.repository
+            .update_inventory(character_id, character.inventory)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
             .update_inventory_bits(character_id, new_bits).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(vec![
             ItemSocketIdentifyPacket {
-                power: 0,
+                power,
                 money: new_bits as i32,
             }
             .encode(),
@@ -24685,5 +24827,63 @@ mod tests {
                 .iter()
                 .all(|slot| slot.digimon_id == 0)
         );
+    }
+
+    #[tokio::test]
+    async fn item_sockets_and_accessory_identify_reroll_mutate_and_persist() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.inventory_bits = 500;
+            ch.inventory.bits = 500;
+            ch.inventory.items[0] = odmo_types::ItemRecord::new(60_001, 1);
+            ch.inventory.items[1] = odmo_types::ItemRecord::default();
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("sockets-identify-reroll"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+
+        // Empty slot is rejected.
+        assert!(app.handle_item_identify(&session, 1).await.unwrap().is_empty());
+
+        // Identify populates non-zero power & reroll_left=5 in persisted record.
+        let id_frames = app.handle_item_identify(&session, 0).await.unwrap();
+        assert_eq!(id_frames.len(), 1);
+        let after_id = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_id.inventory.items[0].record[6], 100);
+        assert_eq!(after_id.inventory.items[0].record[7], 5);
+
+        // Reroll decrements reroll_left and mutates stat values.
+        let reroll_frames = app.handle_item_reroll(&session, 0).await.unwrap();
+        assert_eq!(reroll_frames.len(), 1);
+        let after_reroll = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_reroll.inventory.items[0].record[7], 4);
+
+        // Socket-in persists chip_item_id and charges 100 bits; duplicate socket-in is rejected.
+        let in_frames = app.handle_item_socket_in(&session, 0, 0, 77_001).await.unwrap();
+        assert_eq!(in_frames.len(), 1);
+        assert!(app.handle_item_socket_in(&session, 0, 0, 77_002).await.unwrap().is_empty());
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory_bits, 400);
+
+        // Socket-out clears chip and charges 100 bits; second socket-out on empty socket is rejected.
+        let out_frames = app.handle_item_socket_out(&session, 0, 0).await.unwrap();
+        assert_eq!(out_frames.len(), 1);
+        assert!(app.handle_item_socket_out(&session, 0, 0).await.unwrap().is_empty());
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory_bits, 300);
+
+        // Socket-identify returns non-zero power and charges 100 bits.
+        let sock_id = app.handle_item_socket_identify(&session, 0).await.unwrap();
+        assert_eq!(sock_id.len(), 1);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory_bits, 200);
     }
 }
