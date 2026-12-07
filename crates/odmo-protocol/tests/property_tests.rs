@@ -1422,3 +1422,53 @@ fn malformed_frames_and_oversized_reads_reject_without_panicking() {
         Err(ProtocolError::UnexpectedEof)
     ));
 }
+
+#[test]
+fn adversarial_payloads_never_panic_across_account_character_and_game_decoders() {
+    use odmo_protocol::{AccountRequest, CharacterRequest};
+
+    let adversarial_payloads: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        vec![0xFF],
+        vec![0xFF, 0xFF],
+        vec![0xFF, 0xFF, 0xFF, 0xFF],
+        vec![0x04, 0x00, 0xFF, 0xFE, 0xFD, 0xFC],
+        vec![0x01, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01],
+        vec![0xFF; 32],
+    ];
+
+    let account_opcodes: &[i16] = &[-2, 1701, 1702, 1703, 3301, 9801, 9804, 9806];
+    let character_opcodes: &[i16] = &[-2, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1703];
+    let game_opcodes: &[i16] = &[
+        -2, 1001, 1006, 1013, 1018, 1028, 1037, 1038, 1041, 1051, 1055, 1057, 1104, 1327, 1501,
+        1502, 1503, 1506, 1709, 2101, 2129, 2302, 2401, 2404, 3136, 3137, 3227, 3235, 3249, 3404,
+        3923, 4130, 4131, 11002, 11004, 16002, 16023, 60001_u16 as i16,
+    ];
+
+    for payload in &adversarial_payloads {
+        for &op in account_opcodes {
+            let pkt = RawPacket {
+                length: (payload.len() + 10) as u16,
+                packet_type: op,
+                payload: payload.clone(),
+            };
+            let _ = AccountRequest::try_from(pkt);
+        }
+        for &op in character_opcodes {
+            let pkt = RawPacket {
+                length: (payload.len() + 10) as u16,
+                packet_type: op,
+                payload: payload.clone(),
+            };
+            let _ = CharacterRequest::try_from(pkt);
+        }
+        for &op in game_opcodes {
+            let pkt = RawPacket {
+                length: (payload.len() + 10) as u16,
+                packet_type: op,
+                payload: payload.clone(),
+            };
+            let _ = GameRequest::try_from(pkt);
+        }
+    }
+}
