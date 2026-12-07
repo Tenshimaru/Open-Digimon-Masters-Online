@@ -383,8 +383,10 @@ fn parse_cooltimes(path: &Path) -> Result<HashMap<u16, i32>> {
             continue;
         }
 
-        let group_id = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as u16;
-        let seconds = f32::from_le_bytes(bytes[9..13].try_into().unwrap());
+        let raw_group_id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let group_id = u16::try_from(raw_group_id)
+            .with_context(|| format!("cooltime group_id {raw_group_id} exceeds u16::MAX"))?;
+        let seconds = f32::from_le_bytes([bytes[9], bytes[10], bytes[11], bytes[12]]);
         groups.insert(group_id, seconds.round() as i32);
     }
 
@@ -684,23 +686,29 @@ impl<'a> CursorReader<'a> {
     }
 
     fn read_u16(&mut self) -> Result<u16> {
-        let end = self.offset + 2;
+        let end = self
+            .offset
+            .checked_add(2)
+            .context("offset overflow reading u16")?;
         let slice = self
             .bytes
             .get(self.offset..end)
             .context("unexpected EOF reading u16")?;
         self.offset = end;
-        Ok(u16::from_le_bytes(slice.try_into().unwrap()))
+        Ok(u16::from_le_bytes([slice[0], slice[1]]))
     }
 
     fn read_u32(&mut self) -> Result<u32> {
-        let end = self.offset + 4;
+        let end = self
+            .offset
+            .checked_add(4)
+            .context("offset overflow reading u32")?;
         let slice = self
             .bytes
             .get(self.offset..end)
             .context("unexpected EOF reading u32")?;
         self.offset = end;
-        Ok(u32::from_le_bytes(slice.try_into().unwrap()))
+        Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
     }
 
     fn read_f32(&mut self) -> Result<f32> {
@@ -1613,5 +1621,19 @@ mod tests {
         unknown.extend_from_slice(&encode_portal_bin_record(105999, 105, false, 999, 0, 0));
         let portals = parse_map_portal_bin(&unknown).unwrap();
         assert!(validate_portals_against_map_list(&portals, &maps).is_err());
+    }
+
+    #[test]
+    fn cursor_reader_checked_reads_reject_truncated_buffers() {
+        let mut r16 = CursorReader::new(&[0x34]);
+        assert!(r16.read_u16().is_err());
+
+        let mut r32 = CursorReader::new(&[0x12, 0x34, 0x56]);
+        assert!(r32.read_u32().is_err());
+
+        let mut ok = CursorReader::new(&[0x34, 0x12, 0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(ok.read_u16().unwrap(), 0x1234);
+        assert_eq!(ok.read_u32().unwrap(), 0x1234_5678);
+        assert!(ok.read_u16().is_err());
     }
 }
