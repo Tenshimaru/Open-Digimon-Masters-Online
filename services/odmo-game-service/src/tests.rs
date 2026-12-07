@@ -334,3 +334,29 @@ async fn cancelled_partial_reads_preserve_frame_bytes() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn world_tick_scheduler_ticks_active_maps_and_shuts_down_cleanly() -> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    fixture.broadcast.locations.insert(100, (fixture.map_id, fixture.channel));
+    assert_eq!(
+        fixture.broadcast.active_map_channels(),
+        vec![(fixture.map_id, fixture.channel)]
+    );
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let handle = spawn_world_tick_task(
+        fixture.app.clone(),
+        Arc::new(fixture.broadcast.clone()),
+        Duration::from_millis(20),
+        shutdown_rx,
+    );
+
+    // Allow multiple periodic ticks to execute against the active map/channel without panicking.
+    tokio::time::sleep(Duration::from_millis(65)).await;
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("world tick task should shut down promptly")?;
+    Ok(())
+}
