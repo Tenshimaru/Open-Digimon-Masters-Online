@@ -871,6 +871,8 @@ pub struct GameApplication {
     game_server_address: String,
     game_server_port: i32,
     map_list: Option<Arc<std::collections::HashSet<i16>>>,
+    portal_catalog: Option<Arc<HashMap<i32, PortalDefinition>>>,
+    quest_catalog: Option<Arc<HashMap<i32, QuestCatalogReward>>>,
 }
 
 impl GameApplication {
@@ -943,6 +945,8 @@ impl GameApplication {
             game_server_address: "127.0.0.1".to_string(),
             game_server_port: 7003,
             map_list: None,
+            portal_catalog: None,
+            quest_catalog: None,
         }
     }
 
@@ -1005,6 +1009,110 @@ impl GameApplication {
             Some(valid_maps) => valid_maps.contains(&map_id),
             None => true,
         }
+    }
+
+    /// Loads a `portals.json` catalog exported by `generate_server_asset_catalogs` and attaches
+    /// its portal definitions for runtime lookup parity across JSON and PG backends.
+    pub fn with_portal_catalog_json_file(
+        mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> anyhow::Result<Self> {
+        #[derive(serde::Deserialize)]
+        struct PortalRow {
+            id: i32,
+            #[serde(default)]
+            is_local: bool,
+            destination_map_id: i16,
+            destination_x: i32,
+            destination_y: i32,
+        }
+        let path = path.as_ref();
+        let raw = std::fs::read_to_string(path).map_err(|error| {
+            anyhow::anyhow!("failed reading portal catalog '{}': {error}", path.display())
+        })?;
+        let rows: Vec<PortalRow> = serde_json::from_str(&raw).map_err(|error| {
+            anyhow::anyhow!("invalid portal catalog JSON '{}': {error}", path.display())
+        })?;
+        let mut map = HashMap::with_capacity(rows.len());
+        for row in rows {
+            if row.id <= 0 {
+                anyhow::bail!("portal catalog entry has non-positive id {}", row.id);
+            }
+            if row.destination_map_id <= 0 {
+                anyhow::bail!(
+                    "portal catalog entry {} has non-positive destination_map_id {}",
+                    row.id,
+                    row.destination_map_id
+                );
+            }
+            map.insert(
+                row.id,
+                PortalDefinition {
+                    id: row.id,
+                    is_local: row.is_local,
+                    destination_map_id: row.destination_map_id,
+                    destination_x: row.destination_x,
+                    destination_y: row.destination_y,
+                },
+            );
+        }
+        self.portal_catalog = Some(Arc::new(map));
+        Ok(self)
+    }
+
+    /// Loads a `quests.json` catalog exported by `generate_server_asset_catalogs` and attaches
+    /// its quest rewards for runtime lookup parity across JSON and PG backends.
+    pub fn with_quest_catalog_json_file(
+        mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> anyhow::Result<Self> {
+        #[derive(serde::Deserialize)]
+        struct QuestRewardItemRow {
+            item_id: i32,
+            amount: i32,
+        }
+        #[derive(serde::Deserialize)]
+        struct QuestRow {
+            quest_id: i32,
+            #[serde(default)]
+            reward_exp: i64,
+            #[serde(default)]
+            reward_bits: i64,
+            #[serde(default)]
+            reward_items: Vec<QuestRewardItemRow>,
+        }
+        let path = path.as_ref();
+        let raw = std::fs::read_to_string(path).map_err(|error| {
+            anyhow::anyhow!("failed reading quest catalog '{}': {error}", path.display())
+        })?;
+        let rows: Vec<QuestRow> = serde_json::from_str(&raw).map_err(|error| {
+            anyhow::anyhow!("invalid quest catalog JSON '{}': {error}", path.display())
+        })?;
+        let mut map = HashMap::with_capacity(rows.len());
+        for row in rows {
+            if row.quest_id <= 0 {
+                anyhow::bail!(
+                    "quest catalog entry has non-positive quest_id {}",
+                    row.quest_id
+                );
+            }
+            let items = row
+                .reward_items
+                .into_iter()
+                .filter(|item| item.item_id > 0 && item.amount > 0)
+                .map(|item| (item.item_id, item.amount))
+                .collect();
+            map.insert(
+                row.quest_id,
+                QuestCatalogReward {
+                    exp: row.reward_exp.max(0),
+                    bits: row.reward_bits.max(0),
+                    items,
+                },
+            );
+        }
+        self.quest_catalog = Some(Arc::new(map));
+        Ok(self)
     }
 
     /// Broadcast world-boss defeat (`1061`) and global announcement (`16006`) to connected players.
@@ -2706,13 +2814,21 @@ impl GameApplication {
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-                let portal = self
-                    .repository
-                    .portal_by_id(portal_id).await
-                    .map_err(|error| GameFlowError::Storage(error.to_string()))?
-                    .ok_or(GameFlowError::Storage(format!(
-                        "portal {portal_id} not found"
-                    )))?;
+                let portal = match self
+                    .portal_catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.get(&portal_id).cloned())
+                {
+                    Some(portal) => portal,
+                    None => self
+                        .repository
+                        .portal_by_id(portal_id)
+                        .await
+                        .map_err(|error| GameFlowError::Storage(error.to_string()))?
+                        .ok_or(GameFlowError::Storage(format!(
+                            "portal {portal_id} not found"
+                        )))?,
+                };
 
                 if let Some(expected_source_map) = portal.source_map_id()
                     && character.map_id != expected_source_map
@@ -8385,11 +8501,18 @@ impl GameApplication {
         {
             return Ok(vec![QuestCompletePacket::failure(1, qid_u16).encode()]);
         }
-        let db_reward = self
-            .repository
-            .quest_catalog_reward(i32::from(quest_id))
-            .await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let db_reward = match self
+            .quest_catalog
+            .as_ref()
+            .and_then(|catalog| catalog.get(&i32::from(quest_id)).cloned())
+        {
+            Some(reward) => Some(reward),
+            None => self
+                .repository
+                .quest_catalog_reward(i32::from(quest_id))
+                .await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?,
+        };
         let fallback_reward = if db_reward.is_none() {
             quest_reward_spec(quest_id)
         } else {
@@ -27059,5 +27182,68 @@ mod tests {
         assert_eq!(allowed.len(), 1);
         let after_valid = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after_valid.map_id, 105);
+    }
+
+    #[tokio::test]
+    async fn runtime_portal_and_quest_json_catalogs_populate_lookups_and_reject_malformed_files() {
+        let dir = unique_test_dir("runtime-portal-quest-catalogs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let portals_path = dir.join("portals.json");
+        let quests_path = dir.join("quests.json");
+        std::fs::write(
+            &portals_path,
+            r#"[{"id": 3099, "is_local": false, "destination_map_id": 105, "destination_x": 12345, "destination_y": 23456}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &quests_path,
+            r#"[{"quest_id": 4999, "reward_exp": 250, "reward_bits": 777, "reward_items": [{"item_id": 9101, "amount": 2}]}]"#,
+        )
+        .unwrap();
+
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        repo.characters.write().unwrap().get_mut(&100).unwrap().map_id = 3;
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: dir.clone(),
+            },
+            repo.clone(),
+        )
+        .await
+        .with_portal_catalog_json_file(&portals_path)
+        .unwrap()
+        .with_quest_catalog_json_file(&quests_path)
+        .unwrap();
+
+        let mut session = GameSession::new(96);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Portal 3099 is not in the demo repository; it is served directly from portals.json.
+        let warp_frames = app
+            .handle_request(&mut session, GameRequest::WarpGate { portal_id: 3099 })
+            .await
+            .unwrap();
+        assert_eq!(warp_frames.len(), 1);
+        let after_warp = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_warp.map_id, 105);
+        assert_eq!(after_warp.x, 12345);
+        assert_eq!(after_warp.y, 23456);
+
+        // Missing and malformed catalog files fail cleanly with descriptive errors.
+        let missing_err = app
+            .clone()
+            .with_portal_catalog_json_file(dir.join("does_not_exist.json"))
+            .err()
+            .expect("missing portals.json must fail");
+        assert!(missing_err.to_string().contains("failed reading portal catalog"));
+
+        let bad_quests_path = dir.join("bad_quests.json");
+        std::fs::write(&bad_quests_path, r#"[{"quest_id": 0, "reward_exp": 10}]"#).unwrap();
+        let bad_err = app
+            .with_quest_catalog_json_file(&bad_quests_path)
+            .err()
+            .expect("non-positive quest_id must fail");
+        assert!(bad_err.to_string().contains("non-positive quest_id"));
     }
 }

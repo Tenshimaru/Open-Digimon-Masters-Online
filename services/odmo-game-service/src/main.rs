@@ -253,6 +253,18 @@ async fn main() -> anyhow::Result<()> {
         app = app.with_map_list_json_file(&map_list_path)?;
         info!(path = %map_list_path, "loaded runtime MapList catalog");
     }
+    if let Ok(portal_catalog_path) = std::env::var("ODMO_PORTAL_CATALOG_JSON")
+        && !portal_catalog_path.trim().is_empty()
+    {
+        app = app.with_portal_catalog_json_file(&portal_catalog_path)?;
+        info!(path = %portal_catalog_path, "loaded runtime portal catalog");
+    }
+    if let Ok(quest_catalog_path) = std::env::var("ODMO_QUEST_CATALOG_JSON")
+        && !quest_catalog_path.trim().is_empty()
+    {
+        app = app.with_quest_catalog_json_file(&quest_catalog_path)?;
+        info!(path = %quest_catalog_path, "loaded runtime quest catalog");
+    }
 
     let maintenance_task = backend.pg_repository().map(|pg| {
         let interval_secs = std::env::var("ODMO_PG_RETENTION_INTERVAL_SECS")
