@@ -1221,4 +1221,95 @@ mod tests {
         assert_eq!(active, 0);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn graceful_shutdown_under_active_idle_connections_terminates_cleanly()
+    -> anyhow::Result<()> {
+        let test_dir = std::env::temp_dir().join(format!(
+            "odmo-character-idle-shutdown-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let repo = std::sync::Arc::new(odmo_persistence::JsonRepository::open_or_create(
+            test_dir.join("db.json"),
+        )?);
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7607,
+                },
+                portal_state_dir: test_dir.join("portal"),
+            },
+            repo.clone(),
+            repo,
+        );
+        let session_factory = CharacterSessionFactory::new();
+        let telemetry = std::sync::Arc::new(ServiceTelemetry::default());
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_handles: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let loop_app = app.clone();
+        let loop_telemetry = telemetry.clone();
+        let loop_handles = server_handles.clone();
+        let accept_task = tokio::spawn(async move {
+            run_accept_loop(
+                listener,
+                async {
+                    let _ = shutdown_rx.await;
+                },
+                move |socket, _addr| {
+                    let app = loop_app.clone();
+                    let telemetry = loop_telemetry.clone();
+                    let mut session = session_factory.create();
+                    let handle = tokio::spawn(async move {
+                        let _ = serve_client(socket, &app, &mut session, &telemetry).await;
+                    });
+                    loop_handles.lock().expect("handles lock").push(handle);
+                },
+            )
+            .await
+        });
+
+        let mut hs_reply = [0_u8; 16];
+        hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+        hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+        hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+        // 3 clients complete handshake and stay open/idle.
+        let mut idle_clients = Vec::with_capacity(3);
+        for _ in 0..3 {
+            let mut client = TcpStream::connect(addr).await?;
+            let mut greeting = [0_u8; 22];
+            client.read_exact(&mut greeting).await?;
+            client.write_all(&hs_reply).await?;
+            idle_clients.push(client);
+        }
+
+        // Trigger graceful shutdown while all 3 idle sockets remain open.
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(5), accept_task)
+            .await
+            .expect("accept loop hung under idle connections")??;
+
+        // Disconnect all idle clients and verify session tasks & active_connections drain cleanly.
+        drop(idle_clients);
+        let handles = std::mem::take(&mut *server_handles.lock().expect("handles lock"));
+        assert_eq!(handles.len(), 3);
+        for handle in handles {
+            tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+                .await
+                .expect("server session task timed out")?;
+        }
+
+        let (_received, _rejected, active) = telemetry.snapshot();
+        assert_eq!(active, 0);
+        Ok(())
+    }
 }
