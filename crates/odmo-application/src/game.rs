@@ -763,6 +763,7 @@ impl PartyRecruitRegistry {
 }
 
 type PendingSummonMap = HashMap<u64, (i16, i32, i32)>;
+type DailyCheckClaimMap = HashMap<(u64, i32), Vec<u8>>;
 
 #[derive(Clone)]
 pub struct GameApplication {
@@ -776,6 +777,8 @@ pub struct GameApplication {
     trade_runtime: Arc<RwLock<TradeRuntimeState>>,
     pending_summons: Arc<RwLock<PendingSummonMap>>,
     pending_macro_answers: Arc<RwLock<HashMap<u64, String>>>,
+    daily_check_claims: Arc<RwLock<DailyCheckClaimMap>>,
+    event_queue_members: Arc<RwLock<HashMap<i32, Vec<u64>>>>,
     game_server_address: String,
     game_server_port: i32,
 }
@@ -839,6 +842,8 @@ impl GameApplication {
             trade_runtime: Arc::new(RwLock::new(TradeRuntimeState::default())),
             pending_summons: Arc::new(RwLock::new(HashMap::new())),
             pending_macro_answers: Arc::new(RwLock::new(HashMap::new())),
+            daily_check_claims: Arc::new(RwLock::new(HashMap::new())),
+            event_queue_members: Arc::new(RwLock::new(HashMap::new())),
             game_server_address: "127.0.0.1".to_string(),
             game_server_port: 7003,
         }
@@ -3483,33 +3488,16 @@ impl GameApplication {
             // BurningEvent - the modern client sends this as an empty ping and
             // registers no reader for 3132, so there is nothing to answer.
             GameRequest::BurningEvent => Ok(Vec::new()),
-            // DailyCheckEvent — return the daily-check info table.
-            GameRequest::DailyCheckEvent => Ok(vec![
-                DailyCheckEventInfoPacket {
-                    rows: vec![DailyCheckEventInfoRow {
-                        group_id: 1,
-                        current_day: 1,
-                        next_left_seconds: seconds_until_next_day(),
-                        claimed_days: vec![0u8; 1],
-                    }],
-                }
-                .encode(),
-            ]),
-            // DailyCheckEventRequest — claim today's reward.
-            GameRequest::DailyCheckEventRequest { event_no } => Ok(vec![
-                DailyCheckEventItemResultPacket {
-                    result: 1,
-                    group_id: event_no,
-                    current_day: 1,
-                    next_left_seconds: seconds_until_next_day(),
-                    items: Vec::new(),
-                }
-                .encode(),
-            ]),
-            // JoinEventQueue — register the character in the event queue. The legacy
-            // event server is not yet ported; we acknowledge silently (the modern
-            // client polls separately for queue status).
-            GameRequest::JoinEventQueue { event_id: _ } => Ok(Vec::new()),
+            // DailyCheckEvent — return the per-character daily-check info table.
+            GameRequest::DailyCheckEvent => self.handle_daily_check_load(session).await,
+            // DailyCheckEventRequest — claim today's reward once and grant the reward item.
+            GameRequest::DailyCheckEventRequest { event_no } => {
+                self.handle_daily_check_claim(session, event_no).await
+            }
+            // JoinEventQueue — register the character in the event queue without duplicates.
+            GameRequest::JoinEventQueue { event_id } => {
+                self.handle_event_queue_join(session, event_id).await
+            }
             // RegionUnlock — persist the unlocked region in the character's map_region
             // bitmap and broadcast the new map availability to peers in the same channel.
             GameRequest::RegionUnlock { region_idx } => {
@@ -9615,6 +9603,143 @@ impl GameApplication {
             }
             .encode(),
         ])
+    }
+
+    async fn handle_daily_check_load(
+        &self,
+        session: &GameSession,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let claimed_days = self
+            .daily_check_claims
+            .read()
+            .expect("daily check claims poisoned")
+            .get(&(character_id, 1))
+            .cloned()
+            .unwrap_or_else(|| vec![0u8; 1]);
+        Ok(vec![
+            DailyCheckEventInfoPacket {
+                rows: vec![DailyCheckEventInfoRow {
+                    group_id: 1,
+                    current_day: 1,
+                    next_left_seconds: seconds_until_next_day(),
+                    claimed_days,
+                }],
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_daily_check_claim(
+        &self,
+        session: &GameSession,
+        event_no: i32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        if event_no <= 0 {
+            return Ok(vec![
+                DailyCheckEventItemResultPacket {
+                    result: 0,
+                    group_id: event_no,
+                    current_day: 1,
+                    next_left_seconds: seconds_until_next_day(),
+                    items: Vec::new(),
+                }
+                .encode(),
+            ]);
+        }
+
+        {
+            let claims = self
+                .daily_check_claims
+                .read()
+                .expect("daily check claims poisoned");
+            if claims
+                .get(&(character_id, event_no))
+                .and_then(|days| days.first())
+                .copied()
+                .unwrap_or(0)
+                != 0
+            {
+                return Ok(vec![
+                    DailyCheckEventItemResultPacket {
+                        result: 0,
+                        group_id: event_no,
+                        current_day: 1,
+                        next_left_seconds: seconds_until_next_day(),
+                        items: Vec::new(),
+                    }
+                    .encode(),
+                ]);
+            }
+        }
+
+        let mut character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let reward_item_id = 66_001i32;
+        if !add_stackable_inventory_item(&mut character.inventory, reward_item_id, 1) {
+            return Ok(vec![
+                DailyCheckEventItemResultPacket {
+                    result: 0,
+                    group_id: event_no,
+                    current_day: 1,
+                    next_left_seconds: seconds_until_next_day(),
+                    items: Vec::new(),
+                }
+                .encode(),
+            ]);
+        }
+
+        self.repository
+            .update_inventory(character_id, character.inventory.clone())
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        self.daily_check_claims
+            .write()
+            .expect("daily check claims poisoned")
+            .insert((character_id, event_no), vec![1u8]);
+
+        Ok(vec![
+            DailyCheckEventItemResultPacket {
+                result: 1,
+                group_id: event_no,
+                current_day: 1,
+                next_left_seconds: seconds_until_next_day(),
+                items: Vec::new(),
+            }
+            .encode(),
+            LoadInventoryPacket {
+                inventory: character.inventory,
+                inventory_type: InventoryType::Inventory,
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_event_queue_join(
+        &self,
+        session: &GameSession,
+        event_id: i32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        if event_id <= 0 {
+            return Ok(Vec::new());
+        }
+        let mut queues = self
+            .event_queue_members
+            .write()
+            .expect("event queue poisoned");
+        let members = queues.entry(event_id).or_default();
+        if !members.contains(&character_id) {
+            members.push(character_id);
+        }
+        Ok(Vec::new())
     }
 
     async fn handle_rare_machine_open(
@@ -25244,5 +25369,64 @@ mod tests {
             .unwrap();
         assert_eq!(accept_frames.len(), 1);
         assert_eq!(repo.character_by_id(200).await.unwrap().unwrap().map_id, 3);
+    }
+
+    #[tokio::test]
+    async fn daily_check_tracks_claims_grants_item_and_rejects_duplicate_claim() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("daily-check-and-event-queue"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+
+        // First claim succeeds (result=1) and grants reward item 66001.
+        let first = app
+            .handle_request(
+                &mut session,
+                GameRequest::DailyCheckEventRequest { event_no: 1 },
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.len(), 2);
+        let first_raw = PacketReader::from_frame(&first[0]).unwrap();
+        let mut first_reader = PacketReader::new(first_raw.payload);
+        assert_eq!(first_reader.read_u32().unwrap(), 1);
+
+        // Second claim for same event_no is rejected (result=0) without extra item grant.
+        let second = app
+            .handle_request(
+                &mut session,
+                GameRequest::DailyCheckEventRequest { event_no: 1 },
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.len(), 1);
+        let second_raw = PacketReader::from_frame(&second[0]).unwrap();
+        let mut second_reader = PacketReader::new(second_raw.payload);
+        assert_eq!(second_reader.read_u32().unwrap(), 0);
+
+        // Event queue join deduplicates character membership.
+        app.handle_request(&mut session, GameRequest::JoinEventQueue { event_id: 7 })
+            .await
+            .unwrap();
+        app.handle_request(&mut session, GameRequest::JoinEventQueue { event_id: 7 })
+            .await
+            .unwrap();
+        assert_eq!(
+            app.event_queue_members
+                .read()
+                .unwrap()
+                .get(&7)
+                .map(Vec::len),
+            Some(1)
+        );
     }
 }
