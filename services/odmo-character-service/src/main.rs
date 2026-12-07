@@ -1312,4 +1312,139 @@ mod tests {
         assert_eq!(active, 0);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn two_client_partial_disconnect_preserves_remaining_session() -> anyhow::Result<()> {
+        let test_dir = std::env::temp_dir().join(format!(
+            "odmo-character-partial-dc-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let repo = std::sync::Arc::new(odmo_persistence::JsonRepository::open_or_create(
+            test_dir.join("db.json"),
+        )?);
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7607,
+                },
+                portal_state_dir: test_dir.join("portal"),
+            },
+            repo.clone(),
+            repo,
+        );
+        let session_factory = CharacterSessionFactory::new();
+        let telemetry = std::sync::Arc::new(ServiceTelemetry::default());
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_handles: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let loop_app = app.clone();
+        let loop_telemetry = telemetry.clone();
+        let loop_handles = server_handles.clone();
+        let accept_task = tokio::spawn(async move {
+            run_accept_loop(
+                listener,
+                async {
+                    let _ = shutdown_rx.await;
+                },
+                move |socket, _addr| {
+                    let app = loop_app.clone();
+                    let telemetry = loop_telemetry.clone();
+                    let mut session = session_factory.create();
+                    session.account_id = Some(1);
+                    let handle = tokio::spawn(async move {
+                        let _ = serve_client(socket, &app, &mut session, &telemetry).await;
+                    });
+                    loop_handles.lock().expect("handles lock").push(handle);
+                },
+            )
+            .await
+        });
+
+        let mut hs_reply = [0_u8; 16];
+        hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+        hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+        hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+        let name = b"SafeTamer";
+        let total_len = 10 + 2 + name.len();
+        let mut name_req = Vec::with_capacity(total_len);
+        name_req.extend_from_slice(&(total_len as u32).to_le_bytes());
+        name_req.extend_from_slice(&1302_i16.to_le_bytes());
+        name_req.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        name_req.extend_from_slice(name);
+        name_req.extend_from_slice(&((total_len as u32) ^ 0x2B4D1A3C).to_le_bytes());
+
+        let mut client1 = TcpStream::connect(addr).await?;
+        let mut greeting1 = [0_u8; 22];
+        client1.read_exact(&mut greeting1).await?;
+        client1.write_all(&hs_reply).await?;
+        client1.write_all(&name_req).await?;
+        let reply1 =
+            tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut client1))
+                .await
+                .expect("client1 initial reply timed out")?;
+        assert_eq!(PacketReader::from_frame(&reply1)?.packet_type, 1302);
+
+        let mut client2 = TcpStream::connect(addr).await?;
+        let mut greeting2 = [0_u8; 22];
+        client2.read_exact(&mut greeting2).await?;
+        client2.write_all(&hs_reply).await?;
+        client2.write_all(&name_req).await?;
+        let reply2 =
+            tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut client2))
+                .await
+                .expect("client2 initial reply timed out")?;
+        assert_eq!(PacketReader::from_frame(&reply2)?.packet_type, 1302);
+
+        let (_, _, active_both) = telemetry.snapshot();
+        assert_eq!(active_both, 2);
+
+        client1.shutdown().await?;
+        drop(client1);
+        let handle1 = {
+            let mut guard = server_handles.lock().expect("handles lock");
+            assert_eq!(guard.len(), 2);
+            guard.remove(0)
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), handle1)
+            .await
+            .expect("client1 session task timed out")?;
+        let (_, _, active_after_first) = telemetry.snapshot();
+        assert_eq!(active_after_first, 1);
+
+        client2.write_all(&name_req).await?;
+        let reply2_again =
+            tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut client2))
+                .await
+                .expect("client2 follow-up reply timed out")?;
+        assert_eq!(PacketReader::from_frame(&reply2_again)?.packet_type, 1302);
+
+        client2.shutdown().await?;
+        drop(client2);
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(5), accept_task)
+            .await
+            .expect("accept loop shutdown timed out")??;
+        let remaining = std::mem::take(&mut *server_handles.lock().expect("handles lock"));
+        assert_eq!(remaining.len(), 1);
+        for handle in remaining {
+            tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+                .await
+                .expect("client2 session task timed out")?;
+        }
+
+        let (received, rejected, active_final) = telemetry.snapshot();
+        assert!(received >= 5, "expected >= 5 valid frames, got {received}");
+        assert_eq!(rejected, 0);
+        assert_eq!(active_final, 0);
+        Ok(())
+    }
 }
