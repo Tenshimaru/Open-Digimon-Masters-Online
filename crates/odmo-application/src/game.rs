@@ -764,6 +764,7 @@ impl PartyRecruitRegistry {
 
 type PendingSummonMap = HashMap<u64, (i16, i32, i32)>;
 type DailyCheckClaimMap = HashMap<(u64, i32), Vec<u8>>;
+type SkillCooldownMap = HashMap<(u64, i32), i32>;
 
 #[derive(Clone)]
 pub struct GameApplication {
@@ -779,6 +780,7 @@ pub struct GameApplication {
     pending_macro_answers: Arc<RwLock<HashMap<u64, String>>>,
     daily_check_claims: Arc<RwLock<DailyCheckClaimMap>>,
     event_queue_members: Arc<RwLock<HashMap<i32, Vec<u64>>>>,
+    skill_cooldowns: Arc<RwLock<SkillCooldownMap>>,
     game_server_address: String,
     game_server_port: i32,
 }
@@ -844,6 +846,7 @@ impl GameApplication {
             pending_macro_answers: Arc::new(RwLock::new(HashMap::new())),
             daily_check_claims: Arc::new(RwLock::new(HashMap::new())),
             event_queue_members: Arc::new(RwLock::new(HashMap::new())),
+            skill_cooldowns: Arc::new(RwLock::new(HashMap::new())),
             game_server_address: "127.0.0.1".to_string(),
             game_server_port: 7003,
         }
@@ -1095,12 +1098,13 @@ impl GameApplication {
                     );
                 }
 
-                // Send skill cooldowns for partner digimon (empty until skill system is implemented)
+                // Send active skill cooldowns for the character's partner digimon.
+                let now_unix = current_unix_timestamp() as i32;
                 responses.push(
                     SkillUpdateCooldownPacket {
                         handler: character.partner_handler as i32,
                         current_type: character.partner_model,
-                        cooldowns: vec![],
+                        cooldowns: self.active_skill_cooldowns(character_id, now_unix),
                     }
                     .encode(),
                 );
@@ -6158,7 +6162,19 @@ impl GameApplication {
         }
 
         const TAMER_SKILL_DS_COST: i32 = 10;
+        const TAMER_SKILL_COOLDOWN_SECS: i32 = 5;
         if character.current_ds < TAMER_SKILL_DS_COST {
+            return Ok(Vec::new());
+        }
+        let now_unix = current_unix_timestamp() as i32;
+        let skill_key = (character_id, skill_idx as i32);
+        if self
+            .skill_cooldowns
+            .read()
+            .expect("skill cooldowns poisoned")
+            .get(&skill_key)
+            .is_some_and(|&end_ts| end_ts > now_unix)
+        {
             return Ok(Vec::new());
         }
 
@@ -6187,6 +6203,10 @@ impl GameApplication {
             )
             .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        self.skill_cooldowns
+            .write()
+            .expect("skill cooldowns poisoned")
+            .insert(skill_key, now_unix.saturating_add(TAMER_SKILL_COOLDOWN_SECS));
 
         let packet = TamerSkillSuccessPacket {
             index: skill_idx,
@@ -9603,6 +9623,91 @@ impl GameApplication {
             }
             .encode(),
         ])
+    }
+
+    /// Returns active `(skill_id, end_timestamp)` cooldown pairs for `character_id`.
+    pub fn active_skill_cooldowns(&self, character_id: u64, now_unix: i32) -> Vec<(i32, i32)> {
+        let mut entries: Vec<(i32, i32)> = self
+            .skill_cooldowns
+            .read()
+            .expect("skill cooldowns poisoned")
+            .iter()
+            .filter(|&(&(cid, _), &end_ts)| cid == character_id && end_ts > now_unix)
+            .map(|(&(_, skill_id), &end_ts)| (skill_id, end_ts))
+            .collect();
+        entries.sort_unstable_by_key(|&(skill_id, _)| skill_id);
+        entries
+    }
+
+    /// Advances active buff timers and applies capped passive HP/DS regeneration for an alive character.
+    pub async fn tick_character_buffs_and_regen(
+        &self,
+        character_id: u64,
+        elapsed_seconds: i32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        if elapsed_seconds <= 0 {
+            return Ok(Vec::new());
+        }
+        let mut character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let mut packets = Vec::new();
+        let mut expired_buffs = Vec::new();
+        let mut remaining_buffs = Vec::with_capacity(character.active_buffs.len());
+        let mut buffs_changed = false;
+        for mut buff in character.active_buffs.clone() {
+            if buff.remaining_seconds > 0 {
+                buff.remaining_seconds = buff.remaining_seconds.saturating_sub(elapsed_seconds);
+                buffs_changed = true;
+                if buff.remaining_seconds <= 0 {
+                    expired_buffs.push(buff.buff_id);
+                    continue;
+                }
+            }
+            remaining_buffs.push(buff);
+        }
+        if buffs_changed {
+            character.active_buffs = remaining_buffs.clone();
+            self.repository
+                .update_active_buffs(character_id, remaining_buffs)
+                .await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        }
+        if !expired_buffs.is_empty() {
+            packets.push(
+                odmo_protocol::BuffClearPacket {
+                    target: character.general_handler,
+                    buffs: expired_buffs,
+                }
+                .encode(),
+            );
+        }
+
+        if character.current_hp > 0 {
+            let regen = elapsed_seconds.saturating_mul(5);
+            let next_hp = character.current_hp.saturating_add(regen).min(character.hp);
+            let next_ds = character.current_ds.saturating_add(regen).min(character.ds);
+            if next_hp != character.current_hp || next_ds != character.current_ds {
+                character.current_hp = next_hp;
+                character.current_ds = next_ds;
+                self.repository
+                    .update_tamer_resources(
+                        character_id,
+                        next_hp,
+                        next_ds,
+                        character.current_xgauge,
+                    )
+                    .await
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                packets.push(UpdateStatusPacket { character }.encode());
+            }
+        }
+
+        Ok(packets)
     }
 
     async fn handle_daily_check_load(
@@ -17046,6 +17151,18 @@ mod tests {
             let mut characters = self.characters.write().expect("repo poisoned");
             if let Some(character) = characters.get_mut(&character_id) {
                 character.seal_list = seal_list;
+            }
+            Ok(())
+        }
+
+        async fn update_active_buffs(
+            &self,
+            character_id: u64,
+            buffs: Vec<odmo_types::ActiveBuffSnapshot>,
+        ) -> anyhow::Result<()> {
+            let mut characters = self.characters.write().expect("repo poisoned");
+            if let Some(character) = characters.get_mut(&character_id) {
+                character.active_buffs = buffs;
             }
             Ok(())
         }
@@ -25428,5 +25545,86 @@ mod tests {
                 .map(Vec::len),
             Some(1)
         );
+    }
+
+    #[tokio::test]
+    async fn skill_cooldowns_buff_expiry_and_passive_regen_enforce_limits() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.hp = 200;
+            ch.current_hp = 190;
+            ch.ds = 100;
+            ch.current_ds = 95;
+            ch.active_buffs = vec![
+                odmo_types::ActiveBuffSnapshot {
+                    buff_id: 501,
+                    buff_class: 0,
+                    skill_id: 1,
+                    remaining_seconds: 10,
+                },
+                odmo_types::ActiveBuffSnapshot {
+                    buff_id: 502,
+                    buff_class: 0,
+                    skill_id: 2,
+                    remaining_seconds: 60,
+                },
+            ];
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("cooldowns-buffs-regen"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+
+        // 1. Casting skill 9 succeeds and sets an active cooldown; immediate recast is rejected.
+        let first_cast = app
+            .handle_request(
+                &mut session,
+                GameRequest::TamerSkillRequest {
+                    skill_idx: 9,
+                    target_uid: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(first_cast.len(), 2);
+        let second_cast = app
+            .handle_request(
+                &mut session,
+                GameRequest::TamerSkillRequest {
+                    skill_idx: 9,
+                    target_uid: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(second_cast.is_empty());
+        assert_eq!(
+            app.active_skill_cooldowns(100, current_unix_timestamp() as i32)
+                .len(),
+            1
+        );
+
+        // 2. Ticking 15 seconds expires buff 501 (4002), retains buff 502, and caps HP/DS regen at max.
+        let tick_frames = app.tick_character_buffs_and_regen(100, 15).await.unwrap();
+        assert_eq!(tick_frames.len(), 2);
+        assert_eq!(
+            PacketReader::from_frame(&tick_frames[0]).unwrap().packet_type,
+            4002
+        );
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.active_buffs.len(), 1);
+        assert_eq!(after.active_buffs[0].buff_id, 502);
+        assert_eq!(after.current_hp, 200);
+        assert_eq!(after.current_ds, 100);
     }
 }
