@@ -21,6 +21,8 @@ struct Config {
     digimon_pack_source: Option<DigimonPackSource>,
     item_str_xml: Option<PathBuf>,
     cooltime_xml: Option<PathBuf>,
+    portal_catalog_json: Option<PathBuf>,
+    quest_catalog_json: Option<PathBuf>,
     output_dir: PathBuf,
     database_url: Option<String>,
 }
@@ -196,6 +198,8 @@ fn parse_args() -> Result<Config> {
     let mut pack_toolkit_dir = None;
     let mut item_str_xml = None;
     let mut cooltime_xml = None;
+    let mut portal_catalog_json = None;
+    let mut quest_catalog_json = None;
     let mut allow_noncanonical_reverse_inputs = false;
     let mut output_dir = PathBuf::from("data/server-assets");
     let mut database_url = None;
@@ -215,6 +219,12 @@ fn parse_args() -> Result<Config> {
             }
             "--item-str-xml" => item_str_xml = Some(PathBuf::from(expect_value(&mut args, &arg)?)),
             "--cooltime-xml" => cooltime_xml = Some(PathBuf::from(expect_value(&mut args, &arg)?)),
+            "--portal-catalog-json" => {
+                portal_catalog_json = Some(PathBuf::from(expect_value(&mut args, &arg)?))
+            }
+            "--quest-catalog-json" => {
+                quest_catalog_json = Some(PathBuf::from(expect_value(&mut args, &arg)?))
+            }
             "--allow-noncanonical-reverse-inputs" => allow_noncanonical_reverse_inputs = true,
             "--output-dir" => output_dir = PathBuf::from(expect_value(&mut args, &arg)?),
             "--database-url" => database_url = Some(expect_value(&mut args, &arg)?),
@@ -235,9 +245,14 @@ fn parse_args() -> Result<Config> {
         _ => bail!("--modern-pack-dir and --pack-toolkit-dir must be provided together"),
     };
 
-    if evolution_json.is_none() && item_csv.is_none() && digimon_pack_source.is_none() {
+    if evolution_json.is_none()
+        && item_csv.is_none()
+        && digimon_pack_source.is_none()
+        && portal_catalog_json.is_none()
+        && quest_catalog_json.is_none()
+    {
         bail!(
-            "provide at least one data source: --evolution-json, --item-csv, or (--modern-pack-dir + --pack-toolkit-dir)"
+            "provide at least one data source: --evolution-json, --item-csv, --portal-catalog-json, --quest-catalog-json, or (--modern-pack-dir + --pack-toolkit-dir)"
         );
     }
 
@@ -255,6 +270,8 @@ fn parse_args() -> Result<Config> {
         digimon_pack_source,
         item_str_xml,
         cooltime_xml,
+        portal_catalog_json,
+        quest_catalog_json,
         output_dir,
         database_url,
     })
@@ -1170,6 +1187,22 @@ async fn main() -> Result<()> {
         None => None,
     };
 
+    let portal_catalog = match &config.portal_catalog_json {
+        Some(path) => Some(load_and_export_portal_catalog(
+            path,
+            &config.output_dir.join("portals.json"),
+        )?),
+        None => None,
+    };
+
+    let quest_catalog = match &config.quest_catalog_json {
+        Some(path) => Some(load_and_export_quest_catalog(
+            path,
+            &config.output_dir.join("quests.json"),
+        )?),
+        None => None,
+    };
+
     if let Some(database_url) = &config.database_url {
         sync_postgres(
             database_url,
@@ -1178,6 +1211,17 @@ async fn main() -> Result<()> {
             digimon_assets.as_deref(),
         )
         .await?;
+        if portal_catalog.is_some() || quest_catalog.is_some() {
+            let pool = PgPool::connect(database_url).await?;
+            let pg = odmo_persistence::pg::PgRepository::new(pool);
+            pg.migrate().await?;
+            if let Some(portals) = &portal_catalog {
+                pg.upsert_portals(portals).await?;
+            }
+            if let Some(quests) = &quest_catalog {
+                pg.upsert_quest_catalog(quests).await?;
+            }
+        }
     }
 
     let evolution_count = evolution_assets.as_ref().map_or(0, Vec::len);
@@ -1206,4 +1250,76 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn load_and_export_portal_catalog(
+    input_path: &Path,
+    output_path: &Path,
+) -> Result<Vec<odmo_persistence::pg::PortalCatalogEntry>> {
+    let raw = fs::read_to_string(input_path)
+        .with_context(|| format!("failed reading portal catalog {}", input_path.display()))?;
+    let parsed = odmo_persistence::pg::parse_portal_catalog_json(&raw)?;
+    write_json(output_path, &parsed)?;
+    Ok(parsed)
+}
+
+fn load_and_export_quest_catalog(
+    input_path: &Path,
+    output_path: &Path,
+) -> Result<Vec<odmo_persistence::pg::QuestCatalogEntry>> {
+    let raw = fs::read_to_string(input_path)
+        .with_context(|| format!("failed reading quest catalog {}", input_path.display()))?;
+    let parsed = odmo_persistence::pg::parse_quest_catalog_json(&raw)?;
+    write_json(output_path, &parsed)?;
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portal_and_quest_catalog_cli_export_normalizes_and_round_trips() -> Result<()> {
+        let dir = env::temp_dir().join(format!(
+            "odmo-catalog-cli-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let portal_in = dir.join("portals_in.json");
+        let portal_out = dir.join("portals_out.json");
+        fs::write(
+            &portal_in,
+            r#"[
+                {"id": 105001, "source_map_id": 105, "destination_map_id": 3, "destination_x": 19000, "destination_y": 21000},
+                {"id": 30001,  "source_map_id": 3,   "destination_map_id": 105, "destination_x": 14000, "destination_y": 15000}
+            ]"#,
+        )?;
+        let portals = load_and_export_portal_catalog(&portal_in, &portal_out)?;
+        assert_eq!(portals.len(), 2);
+        assert_eq!(portals[0].id, 30001);
+        assert_eq!(portals[1].id, 105001);
+        assert!(portal_out.exists());
+
+        let quest_in = dir.join("quests_in.json");
+        let quest_out = dir.join("quests_out.json");
+        fs::write(
+            &quest_in,
+            r#"[
+                {"quest_id": 4024, "reward_exp": 200, "reward_bits": 0, "reward_items": [{"item_id": 129094, "amount": 30}]},
+                {"quest_id": 622,  "reward_exp": 150, "reward_bits": 100, "reward_items": [{"item_id": 90101, "amount": 5}]}
+            ]"#,
+        )?;
+        let quests = load_and_export_quest_catalog(&quest_in, &quest_out)?;
+        assert_eq!(quests.len(), 2);
+        assert_eq!(quests[0].quest_id, 622);
+        assert_eq!(quests[1].quest_id, 4024);
+        assert!(quest_out.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
