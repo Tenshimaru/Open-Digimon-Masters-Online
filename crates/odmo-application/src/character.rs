@@ -520,13 +520,10 @@ impl CharacterApplication {
             } => {
                 let account_id = self.require_authorized(session)?;
 
-                let valid_name = |name: &str| {
-                    let trimmed = name.trim();
-                    !trimmed.is_empty()
-                        && trimmed.chars().count() <= 24
-                        && !trimmed.chars().any(|c| c.is_control())
-                };
-                if slot >= 4 || !valid_name(&tamer_name) || !valid_name(&partner_name) {
+                if slot >= 4
+                    || !is_valid_character_name(&tamer_name)
+                    || !is_valid_character_name(&partner_name)
+                {
                     return Ok(vec![
                         CharacterCreationFailedPacket {
                             result: CharacterCreationFailure::Generic,
@@ -666,10 +663,14 @@ impl CharacterApplication {
                 Ok(vec![ConnectGameServerPacket.encode()])
             }
             CharacterRequest::CheckNameDuplicity { name } => {
-                let available = self
-                    .repository
-                    .is_name_available(&name).await
-                    .map_err(|error| CharacterFlowError::Storage(error.to_string()))?;
+                let available = if !is_valid_character_name(&name) {
+                    false
+                } else {
+                    self.repository
+                        .is_name_available(&name)
+                        .await
+                        .map_err(|error| CharacterFlowError::Storage(error.to_string()))?
+                };
                 Ok(vec![AvailableNamePacket { available }.encode()])
             }
         }
@@ -719,6 +720,13 @@ impl CharacterApplication {
     fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, CharacterState> {
         self.state.write().expect("character state poisoned")
     }
+}
+
+fn is_valid_character_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 24
+        && !trimmed.chars().any(|c| c.is_control())
 }
 
 #[derive(Debug)]
@@ -1716,5 +1724,223 @@ mod tests {
             repo.list_characters_by_account(1).await.unwrap().len(),
             before_count
         );
+    }
+
+    #[tokio::test]
+    async fn check_name_duplicity_rejects_empty_oversized_and_control_char_names() {
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: odmo_types::GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7003,
+                },
+                portal_state_dir: unique_test_dir("char-check-name"),
+            },
+            Arc::new(InMemoryCharacterRepository::demo()),
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = CharacterSession::new(20);
+
+        for invalid in [
+            String::new(),
+            "   ".to_string(),
+            "A".repeat(25),
+            "Bad\nName".to_string(),
+        ] {
+            let res = app
+                .handle_request(
+                    &mut session,
+                    CharacterRequest::CheckNameDuplicity { name: invalid },
+                )
+                .await
+                .unwrap();
+            assert_eq!(res, vec![AvailableNamePacket { available: false }.encode()]);
+        }
+
+        let valid = app
+            .handle_request(
+                &mut session,
+                CharacterRequest::CheckNameDuplicity {
+                    name: "FreshTamer".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(valid, vec![AvailableNamePacket { available: true }.encode()]);
+    }
+
+    #[tokio::test]
+    async fn get_character_position_rejects_missing_slot_without_issuing_game_ticket() {
+        let portal_state_dir = unique_test_dir("char-pos-missing");
+        let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("portal bridge");
+        bridge
+            .store_transfer_ticket(&odmo_types::TransferTicket {
+                token: TEST_ACCESS_CODE.to_string(),
+                account_id: 1,
+                server_id: 1,
+            })
+            .await
+            .expect("ticket should be stored");
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: odmo_types::GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7003,
+                },
+                portal_state_dir,
+            },
+            Arc::new(InMemoryCharacterRepository::demo()),
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = CharacterSession::new(21);
+        app.handle_request(
+            &mut session,
+            CharacterRequest::RequestCharacters {
+                account_id: 1,
+                access_code: TEST_ACCESS_CODE,
+            },
+        )
+        .await
+        .expect("authorize session");
+
+        let err = app
+            .handle_request(&mut session, CharacterRequest::GetCharacterPosition { slot: 3 })
+            .await
+            .expect_err("empty slot must return CharacterNotFound");
+        assert!(matches!(err, CharacterFlowError::CharacterNotFound(3)));
+        assert_eq!(session.selected_character_id, None);
+        assert_eq!(bridge.consume_game_session_ticket(1).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn request_characters_rejects_missing_ticket_and_wrong_access_code() {
+        let portal_state_dir = unique_test_dir("char-auth-reject");
+        let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("portal bridge");
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: odmo_types::GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7003,
+                },
+                portal_state_dir,
+            },
+            Arc::new(InMemoryCharacterRepository::demo()),
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = CharacterSession::new(22);
+
+        let missing = app
+            .handle_request(
+                &mut session,
+                CharacterRequest::RequestCharacters {
+                    account_id: 1,
+                    access_code: TEST_ACCESS_CODE,
+                },
+            )
+            .await
+            .expect_err("missing ticket must fail");
+        assert!(matches!(missing, CharacterFlowError::MissingTransferTicket(1)));
+        assert_eq!(session.account_id, None);
+
+        bridge
+            .store_transfer_ticket(&odmo_types::TransferTicket {
+                token: TEST_ACCESS_CODE.to_string(),
+                account_id: 1,
+                server_id: 1,
+            })
+            .await
+            .expect("ticket should be stored");
+        let wrong_code = app
+            .handle_request(
+                &mut session,
+                CharacterRequest::RequestCharacters {
+                    account_id: 1,
+                    access_code: TEST_ACCESS_CODE.wrapping_add(1),
+                },
+            )
+            .await
+            .expect_err("wrong access code must fail");
+        assert!(matches!(
+            wrong_code,
+            CharacterFlowError::Unauthenticated | CharacterFlowError::MissingTransferTicket(1)
+        ));
+        assert_eq!(session.account_id, None);
+    }
+
+    #[tokio::test]
+    async fn create_character_rejects_fifth_character_when_all_four_slots_occupied() {
+        let portal_state_dir = unique_test_dir("char-full-slots");
+        let bridge = PortalBridge::from_json(portal_state_dir.clone()).expect("portal bridge");
+        bridge
+            .store_transfer_ticket(&odmo_types::TransferTicket {
+                token: TEST_ACCESS_CODE.to_string(),
+                account_id: 1,
+                server_id: 1,
+            })
+            .await
+            .expect("ticket should be stored");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: odmo_types::GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7003,
+                },
+                portal_state_dir,
+            },
+            repo.clone(),
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = CharacterSession::new(23);
+        app.handle_request(
+            &mut session,
+            CharacterRequest::RequestCharacters {
+                account_id: 1,
+                access_code: TEST_ACCESS_CODE,
+            },
+        )
+        .await
+        .expect("authorize session");
+
+        // Demo repo starts with 1 character in slot 0; fill slots 1, 2, 3.
+        for slot in 1_u8..4 {
+            app.handle_request(
+                &mut session,
+                CharacterRequest::CreateCharacter {
+                    slot,
+                    tamer_model: 80001,
+                    tamer_name: format!("SlotTamer{slot}"),
+                    partner_model: 31001,
+                    partner_name: "Agumon".to_string(),
+                },
+            )
+            .await
+            .expect("creating within 4-slot cap should succeed");
+        }
+        assert_eq!(repo.list_characters_by_account(1).await.unwrap().len(), 4);
+
+        let fifth = app
+            .handle_request(
+                &mut session,
+                CharacterRequest::CreateCharacter {
+                    slot: 0,
+                    tamer_model: 80001,
+                    tamer_name: "OverflowTamer".to_string(),
+                    partner_model: 31001,
+                    partner_name: "Agumon".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fifth,
+            vec![
+                CharacterCreationFailedPacket {
+                    result: CharacterCreationFailure::Generic,
+                }
+                .encode()
+            ]
+        );
+        assert_eq!(repo.list_characters_by_account(1).await.unwrap().len(), 4);
     }
 }
