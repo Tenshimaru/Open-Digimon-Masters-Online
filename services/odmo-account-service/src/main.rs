@@ -183,10 +183,17 @@ async fn serve_client(
 }
 
 fn ensure_modern_frame(frame: &[u8]) -> Vec<u8> {
-    if frame.len() >= 10 {
-        let u32_len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
+    if frame.len() >= 10
+        && let (Some(len_bytes), Some(csum_bytes)) = (
+            frame.get(0..4).and_then(|s| <[u8; 4]>::try_from(s).ok()),
+            frame
+                .get(frame.len() - 4..)
+                .and_then(|s| <[u8; 4]>::try_from(s).ok()),
+        )
+    {
+        let u32_len = u32::from_le_bytes(len_bytes) as usize;
         if u32_len == frame.len() {
-            let checksum = u32::from_le_bytes(frame[frame.len() - 4..].try_into().unwrap());
+            let checksum = u32::from_le_bytes(csum_bytes);
             if checksum == (u32_len as u32) ^ 0x2B4D1A3C_u32 {
                 return frame.to_vec();
             }
