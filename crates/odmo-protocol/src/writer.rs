@@ -78,12 +78,16 @@ impl PacketWriter {
     }
 
     /// Write a modern variable-length string: `[u16 byte-length][UTF-8 bytes]`, no
-    /// terminator. The byte length is capped at 512 to match the client's read bound.
+    /// terminator. The byte length is capped at 512 on a valid UTF-8 character boundary
+    /// to match the client's read bound without splitting multi-byte codepoints.
     pub fn write_modern_utf8_string(&mut self, value: &str) {
-        let bytes = value.as_bytes();
-        let len = bytes.len().min(512);
+        let len = if value.len() <= 512 {
+            value.len()
+        } else {
+            value.floor_char_boundary(512)
+        };
         self.write_u16(len as u16);
-        self.buffer.extend_from_slice(&bytes[..len]);
+        self.buffer.extend_from_slice(&value.as_bytes()[..len]);
     }
 
     /// Write a length-prefixed UTF-16LE string: `[u8 code-unit count][units...][u16 0]`.
@@ -190,5 +194,55 @@ mod tests {
         let huge_frame = w_huge.finalize();
         let header_len = u16::from_le_bytes([huge_frame[0], huge_frame[1]]);
         assert_eq!(header_len, u16::MAX);
+    }
+
+    #[test]
+    fn modern_utf8_string_codec_preserves_multibyte_boundaries_and_rejects_overbound_lengths() {
+        // 1. Empty string encodes as [0x00, 0x00] and decodes to "".
+        let mut w_empty = PacketWriter::new(100);
+        w_empty.write_modern_utf8_string("");
+        let empty_frame = w_empty.finalize();
+        assert_eq!(&empty_frame[4..6], &[0x00, 0x00]);
+        let mut r_empty = crate::PacketReader::new(empty_frame[4..6].to_vec());
+        assert_eq!(r_empty.read_modern_utf8_string().unwrap(), "");
+
+        // 2. Exact 512-byte ASCII string round-trips intact.
+        let exact = "x".repeat(512);
+        let mut w_exact = PacketWriter::new(101);
+        w_exact.write_modern_utf8_string(&exact);
+        let exact_frame = w_exact.finalize();
+        let mut r_exact = crate::PacketReader::new(exact_frame[4..exact_frame.len() - 2].to_vec());
+        assert_eq!(r_exact.read_modern_utf8_string().unwrap(), exact);
+
+        // 3. Multi-byte UTF-8 (3-byte CJK / 4-byte emoji) spanning byte 512 truncates on a valid char boundary.
+        for ch in ['\u{AC00}', '\u{1F525}'] {
+            let repeated: String = std::iter::repeat_n(ch, 200).collect();
+            let mut w = PacketWriter::new(102);
+            w.write_modern_utf8_string(&repeated);
+            let frame = w.finalize();
+            let payload = &frame[4..frame.len() - 2];
+            let wire_len = u16::from_le_bytes([payload[0], payload[1]]) as usize;
+            assert!(wire_len <= 512);
+            assert!(
+                std::str::from_utf8(&payload[2..2 + wire_len]).is_ok(),
+                "truncated wire bytes must remain valid UTF-8"
+            );
+            let mut r = crate::PacketReader::new(payload.to_vec());
+            let decoded = r.read_modern_utf8_string().unwrap();
+            assert_eq!(decoded.len(), wire_len);
+            assert!(decoded.chars().all(|c| c == ch));
+        }
+
+        // 4. Truncated wire payload and >512 length prefix fail cleanly.
+        let mut r_short = crate::PacketReader::new(vec![0x0A, 0x00, b'a', b'b']);
+        assert!(matches!(
+            r_short.read_modern_utf8_string(),
+            Err(crate::ProtocolError::UnexpectedEof)
+        ));
+        let mut r_over = crate::PacketReader::new(513u16.to_le_bytes().to_vec());
+        assert!(matches!(
+            r_over.read_modern_utf8_string(),
+            Err(crate::ProtocolError::InvalidTextLength(513))
+        ));
     }
 }
