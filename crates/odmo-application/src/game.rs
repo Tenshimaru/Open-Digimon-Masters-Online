@@ -214,11 +214,34 @@ fn combat_hp_rate(current: i32, max: i32) -> u8 {
     ((i64::from(current) * 255) / i64::from(max)).clamp(1, 255) as u8
 }
 
+const MAX_CHARACTER_LEVEL: u8 = 140;
+const DEFAULT_MAX_EVO_SKILL_LEVEL: u8 = 25;
+const MAX_MEMORY_SKILL_LEVEL: i32 = 15;
+
+/// Progressive non-linear EXP threshold required to advance from `level` to `level + 1`.
+fn exp_required_for_level(level: u8) -> i64 {
+    let lv = i64::from(level.max(1));
+    150 * lv + 50 * lv * lv
+}
+
+/// Progressive mob kill EXP rewards `(tamer_exp, partner_exp, skill_exp)`.
+fn mob_kill_exp_rewards(mob_level: u8) -> (i64, i64, u32) {
+    let lv = i64::from(mob_level.max(1));
+    let tamer_gain = (25 * lv + 5 * lv * lv).max(50);
+    let partner_gain = (50 * lv + 10 * lv * lv).max(100);
+    let skill_exp_gain = ((5 * lv + lv * lv) as u32).max(10);
+    (tamer_gain, partner_gain, skill_exp_gain)
+}
+
 fn apply_level_gain(mut level: u8, mut exp: i64, gain: i64) -> (u8, i64, bool) {
-    exp = exp.saturating_add(gain.max(0));
+    level = level.clamp(1, MAX_CHARACTER_LEVEL);
+    if level >= MAX_CHARACTER_LEVEL {
+        return (MAX_CHARACTER_LEVEL, 0, false);
+    }
+    exp = exp.max(0).saturating_add(gain.max(0));
     let mut leveled_up = false;
-    while level < 120 {
-        let needed = i64::from(level.max(1)) * 200;
+    while level < MAX_CHARACTER_LEVEL {
+        let needed = exp_required_for_level(level);
         if exp < needed {
             break;
         }
@@ -226,7 +249,10 @@ fn apply_level_gain(mut level: u8, mut exp: i64, gain: i64) -> (u8, i64, bool) {
         level = level.saturating_add(1);
         leveled_up = true;
     }
-    (level.max(1), exp.max(0), leveled_up)
+    if level >= MAX_CHARACTER_LEVEL {
+        exp = 0;
+    }
+    (level, exp.max(0), leveled_up)
 }
 
 /// Enchant rows for the partner-detail grid in the fixed render order
@@ -6008,12 +6034,10 @@ impl GameApplication {
                 .get(skill_idx as usize)
                 .copied()
                 .filter(|&max| max > 0)
-                .unwrap_or(u8::MAX);
-            if *level < cap {
+                .unwrap_or(DEFAULT_MAX_EVO_SKILL_LEVEL);
+            if *level < cap && evo.skill_points > 0 {
                 *level = level.saturating_add(1);
-                if evo.skill_points > 0 {
-                    evo.skill_points -= 1;
-                }
+                evo.skill_points -= 1;
                 let new_level = *level;
                 let remaining_sp = evo.skill_points;
                 let digimon_type_id = active.digimon_type as u32;
@@ -6040,7 +6064,10 @@ impl GameApplication {
         }
 
         let mut memory_skills = character.partner_memory_skills;
-        let slot = (skill_idx as usize).min(memory_skills.len() - 1);
+        let slot = skill_idx as usize;
+        if slot >= memory_skills.len() || memory_skills[slot] >= MAX_MEMORY_SKILL_LEVEL {
+            return Ok(Vec::new());
+        }
         memory_skills[slot] = memory_skills[slot].saturating_add(1);
         self.repository
             .update_partner_memory_skills(character_id, memory_skills).await
@@ -7472,9 +7499,7 @@ impl GameApplication {
             session_packets.push(battle_off.clone());
             broadcast_packets.push(battle_off);
 
-            let tamer_gain = (i64::from(mob.level.max(1)) * 25).max(50);
-            let partner_gain = (i64::from(mob.level.max(1)) * 50).max(100);
-            let skill_exp_gain = (u32::from(mob.level.max(1)) * 5).max(10);
+            let (tamer_gain, partner_gain, skill_exp_gain) = mob_kill_exp_rewards(mob.level);
 
             let (new_tamer_level, new_tamer_exp, tamer_leveled) =
                 apply_level_gain(character.level, character.current_experience, tamer_gain);
@@ -21584,6 +21609,14 @@ mod tests {
                 .partner_memory_skills[0],
             0
         );
+        // Seed available evolution skill points before testing SkillLevelUp.
+        let seeded_ch = repo.character_by_id(100).await.unwrap().unwrap();
+        let mut seeded_slots = seeded_ch.partner_slots;
+        seeded_slots[0].evolutions[0].skill_points = 5;
+        repo.update_partner_roster(100, seeded_ch.partner_current_slot, seeded_slots)
+            .await
+            .expect("seed skill points");
+
         app.handle_request(
             &mut session,
             GameRequest::SkillLevelUp {
@@ -26086,6 +26119,131 @@ mod tests {
                 .unwrap()
                 .listing_id_for_member(100)
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn exp_curve_and_skill_level_up_enforce_progressive_scaling_and_caps() {
+        // Progressive non-linear EXP thresholds strictly accelerate with level.
+        let lv1_req = exp_required_for_level(1);
+        let lv10_req = exp_required_for_level(10);
+        let lv50_req = exp_required_for_level(50);
+        assert_eq!(lv1_req, 200);
+        assert!(lv10_req > lv1_req * 10);
+        assert!(lv50_req > lv10_req * 10);
+
+        // Level gain advances through multiple levels and caps cleanly at MAX_CHARACTER_LEVEL.
+        let (lv, rem, leveled) = apply_level_gain(1, 0, lv1_req + exp_required_for_level(2) + 42);
+        assert_eq!((lv, rem, leveled), (3, 42, true));
+        let (capped_lv, capped_exp, capped_leveled) =
+            apply_level_gain(MAX_CHARACTER_LEVEL, 0, 10_000_000);
+        assert_eq!((capped_lv, capped_exp, capped_leveled), (MAX_CHARACTER_LEVEL, 0, false));
+
+        // Mob kill EXP rewards scale progressively with mob level.
+        let (t1, p1, s1) = mob_kill_exp_rewards(1);
+        let (t20, p20, s20) = mob_kill_exp_rewards(20);
+        assert!(t20 > t1 * 20 && p20 > p1 * 20 && s20 > s1 * 20);
+
+        // SkillLevelUp requires available skill points and enforces memory-skill bounds/cap.
+        let (app, repo, _broadcast) = build_combat_app().await;
+        let mut session = seed_session_with_mob(50_004, 100_000, 100_000);
+        let seeded_ch = repo.character_by_id(100).await.unwrap().unwrap();
+        let mut seeded_slots = seeded_ch.partner_slots;
+        seeded_slots[0].evolutions[0].skill_points = 5;
+        repo.update_partner_roster(100, seeded_ch.partner_current_slot, seeded_slots)
+            .await
+            .expect("seed skill points");
+
+        // Drain all 5 initial skill points on evo 0, skill 0.
+        for expected_sp in (0..5u8).rev() {
+            let frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::SkillLevelUp {
+                        uid: 21_000,
+                        evo_unit_idx: 0,
+                        skill_idx: 0,
+                    },
+                )
+                .await
+                .expect("skill level up");
+            assert_eq!(frames.len(), 1);
+            let ch = repo.character_by_id(100).await.unwrap().unwrap();
+            assert_eq!(ch.partner_slots[0].evolutions[0].skill_points, expected_sp);
+        }
+
+        // Next attempt with 0 skill points must be rejected (no packet, level unchanged).
+        let level_before = repo
+            .character_by_id(100)
+            .await
+            .unwrap()
+            .unwrap()
+            .partner_slots[0]
+            .evolutions[0]
+            .skill_levels[0];
+        let rejected = app
+            .handle_request(
+                &mut session,
+                GameRequest::SkillLevelUp {
+                    uid: 21_000,
+                    evo_unit_idx: 0,
+                    skill_idx: 0,
+                },
+            )
+            .await
+            .expect("zero sp rejected");
+        assert!(rejected.is_empty());
+        assert_eq!(
+            repo.character_by_id(100)
+                .await
+                .unwrap()
+                .unwrap()
+                .partner_slots[0]
+                .evolutions[0]
+                .skill_levels[0],
+            level_before
+        );
+
+        // Out-of-range memory skill index is rejected without panicking or clobbering slots.
+        app.handle_request(
+            &mut session,
+            GameRequest::SkillLevelUp {
+                uid: 21_000,
+                evo_unit_idx: 9,
+                skill_idx: 99,
+            },
+        )
+        .await
+        .expect("oob memory skill ignored");
+        assert_eq!(
+            repo.character_by_id(100)
+                .await
+                .unwrap()
+                .unwrap()
+                .partner_memory_skills,
+            [0; 4]
+        );
+
+        // Memory skill caps at MAX_MEMORY_SKILL_LEVEL.
+        for _ in 0..(MAX_MEMORY_SKILL_LEVEL + 3) {
+            app.handle_request(
+                &mut session,
+                GameRequest::SkillLevelUp {
+                    uid: 21_000,
+                    evo_unit_idx: 9,
+                    skill_idx: 0,
+                },
+            )
+            .await
+            .expect("memory skill level up");
+        }
+        assert_eq!(
+            repo.character_by_id(100)
+                .await
+                .unwrap()
+                .unwrap()
+                .partner_memory_skills[0],
+            MAX_MEMORY_SKILL_LEVEL
         );
     }
 }
