@@ -42,6 +42,56 @@ impl SessionBroadcast {
         self.senders.remove(&character_id);
         self.locations.remove(&character_id);
     }
+
+    fn active_map_channels(&self) -> Vec<(i16, u8)> {
+        let mut seen = std::collections::HashSet::new();
+        for entry in self.locations.iter() {
+            seen.insert(*entry.value());
+        }
+        seen.into_iter().collect()
+    }
+}
+
+fn spawn_world_tick_task(
+    app: GameApplication,
+    broadcast: Arc<SessionBroadcast>,
+    interval: Duration,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Skip the immediate startup tick so boot stays quiet.
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    let map_channels = broadcast.active_map_channels();
+                    if map_channels.is_empty() {
+                        continue;
+                    }
+                    let now_unix_u64 = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|duration| duration.as_secs())
+                        .unwrap_or(0);
+                    let now_unix_i64 = i64::try_from(now_unix_u64).unwrap_or(i64::MAX);
+                    for (map_id, channel) in map_channels {
+                        if let Err(error) = app.tick_world_mobs(map_id, channel, now_unix_i64).await {
+                            warn!(map_id, channel, "world mob tick failed: {error}");
+                        }
+                        if let Err(error) = app.tick_world_drops(map_id, channel, now_unix_u64).await {
+                            warn!(map_id, channel, "world drop tick failed: {error}");
+                        }
+                    }
+                }
+            }
+        }
+    })
 }
 
 impl odmo_application::BroadcastSink for SessionBroadcast {
@@ -193,6 +243,23 @@ async fn main() -> anyhow::Result<()> {
         })
     });
 
+    let world_tick_interval_secs = std::env::var("ODMO_WORLD_TICK_INTERVAL_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(5);
+    let (world_tick_shutdown_tx, world_tick_shutdown_rx) = tokio::sync::watch::channel(false);
+    let world_tick_task = if world_tick_interval_secs > 0 {
+        Some(spawn_world_tick_task(
+            app.clone(),
+            broadcast.clone(),
+            Duration::from_secs(world_tick_interval_secs),
+            world_tick_shutdown_rx,
+        ))
+    } else {
+        info!("world tick scheduler disabled (ODMO_WORLD_TICK_INTERVAL_SECS=0)");
+        None
+    };
+
     let session_factory = GameSessionFactory::new();
     let listener = TcpListener::bind(&bind)
         .await
@@ -224,6 +291,10 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    let _ = world_tick_shutdown_tx.send(true);
+    if let Some(handle) = world_tick_task {
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+    }
     if let Some(handle) = maintenance_task {
         handle.abort();
     }
