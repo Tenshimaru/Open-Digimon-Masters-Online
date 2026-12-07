@@ -55,6 +55,93 @@ impl PgRepository {
         tx.commit().await?;
         Ok(portals.len())
     }
+
+    /// Atomically upserts a batch of quest catalog definitions into PostgreSQL.
+    pub async fn upsert_quest_catalog(&self, quests: &[QuestCatalogEntry]) -> anyhow::Result<usize> {
+        let mut tx = self.pool().begin().await?;
+        for quest in quests {
+            let items_json = serde_json::to_value(&quest.reward_items)?;
+            sqlx::query(
+                "INSERT INTO quest_catalog (quest_id, reward_exp, reward_bits, reward_items, updated_at)
+                 VALUES ($1, $2, $3, $4, NOW())
+                 ON CONFLICT (quest_id)
+                 DO UPDATE SET reward_exp = EXCLUDED.reward_exp,
+                               reward_bits = EXCLUDED.reward_bits,
+                               reward_items = EXCLUDED.reward_items,
+                               updated_at = NOW()",
+            )
+            .bind(quest.quest_id)
+            .bind(quest.reward_exp.max(0))
+            .bind(quest.reward_bits.max(0))
+            .bind(items_json)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(quests.len())
+    }
+
+    /// Loads a single quest catalog definition by `quest_id`.
+    pub async fn quest_catalog_by_id(
+        &self,
+        quest_id: i32,
+    ) -> anyhow::Result<Option<QuestCatalogEntry>> {
+        let row: Option<(i32, i64, i64, serde_json::Value)> = sqlx::query_as(
+            "SELECT quest_id, reward_exp, reward_bits, reward_items
+             FROM quest_catalog
+             WHERE quest_id = $1",
+        )
+        .bind(quest_id)
+        .fetch_optional(self.pool())
+        .await?;
+        match row {
+            Some((quest_id, reward_exp, reward_bits, items_val)) => {
+                let reward_items: Vec<QuestRewardItemEntry> = serde_json::from_value(items_val)?;
+                Ok(Some(QuestCatalogEntry {
+                    quest_id,
+                    reward_exp,
+                    reward_bits,
+                    reward_items,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestRewardItemEntry {
+    pub item_id: i32,
+    pub amount: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestCatalogEntry {
+    pub quest_id: i32,
+    #[serde(default)]
+    pub reward_exp: i64,
+    #[serde(default)]
+    pub reward_bits: i64,
+    #[serde(default)]
+    pub reward_items: Vec<QuestRewardItemEntry>,
+}
+
+/// Parses a JSON array of quest catalog entries, rejecting non-positive `quest_id`
+/// values and returning entries in deterministic ascending `quest_id` order.
+pub fn parse_quest_catalog_json(json: &str) -> anyhow::Result<Vec<QuestCatalogEntry>> {
+    let mut entries: Vec<QuestCatalogEntry> = serde_json::from_str(json)
+        .map_err(|error| anyhow::anyhow!("invalid quest catalog JSON: {error}"))?;
+    for entry in &entries {
+        if entry.quest_id <= 0 {
+            anyhow::bail!("quest catalog entry has non-positive quest_id {}", entry.quest_id);
+        }
+        if entry.reward_exp < 0 || entry.reward_bits < 0 {
+            anyhow::bail!("quest catalog entry {} has negative reward", entry.quest_id);
+        }
+    }
+    entries.sort_by_key(|entry| entry.quest_id);
+    entries.dedup_by_key(|entry| entry.quest_id);
+    Ok(entries)
 }
 
 struct PortalRow {
