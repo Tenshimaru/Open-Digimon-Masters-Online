@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -18,10 +19,30 @@ use odmo_protocol::{GameRequest, PacketReader};
 #[cfg(test)]
 mod tests;
 
+#[derive(Default)]
+struct ServiceTelemetry {
+    frames_received: AtomicU64,
+    frames_rejected: AtomicU64,
+    world_ticks_executed: AtomicU64,
+    active_connections: AtomicU64,
+}
+
+impl ServiceTelemetry {
+    fn snapshot(&self) -> (u64, u64, u64, u64) {
+        (
+            self.frames_received.load(Ordering::Relaxed),
+            self.frames_rejected.load(Ordering::Relaxed),
+            self.world_ticks_executed.load(Ordering::Relaxed),
+            self.active_connections.load(Ordering::Relaxed),
+        )
+    }
+}
+
 #[derive(Clone)]
 struct SessionBroadcast {
     senders: Arc<DashMap<u64, mpsc::Sender<Vec<u8>>>>,
     locations: Arc<DashMap<u64, (i16, u8)>>,
+    telemetry: Arc<ServiceTelemetry>,
 }
 
 impl SessionBroadcast {
@@ -29,6 +50,7 @@ impl SessionBroadcast {
         Self {
             senders: Arc::new(DashMap::new()),
             locations: Arc::new(DashMap::new()),
+            telemetry: Arc::new(ServiceTelemetry::default()),
         }
     }
 
@@ -71,6 +93,7 @@ fn spawn_world_tick_task(
                     }
                 }
                 _ = ticker.tick() => {
+                    broadcast.telemetry.world_ticks_executed.fetch_add(1, Ordering::Relaxed);
                     let map_channels = broadcast.active_map_channels();
                     if map_channels.is_empty() {
                         continue;
@@ -299,6 +322,16 @@ async fn main() -> anyhow::Result<()> {
         handle.abort();
     }
     let drained_sessions = broadcast.senders.len();
+    let (frames_received, frames_rejected, world_ticks_executed, active_connections) =
+        broadcast.telemetry.snapshot();
+    info!(
+        drained_sessions,
+        frames_received,
+        frames_rejected,
+        world_ticks_executed,
+        active_connections,
+        "game service telemetry summary on shutdown"
+    );
     broadcast.senders.clear();
     broadcast.locations.clear();
     if let Some(pg) = backend.pg_repository() {
@@ -322,7 +355,14 @@ async fn serve_client(
     session: &mut odmo_application::game::GameSession,
     broadcast: &SessionBroadcast,
 ) -> anyhow::Result<()> {
+    broadcast.telemetry.active_connections.fetch_add(1, Ordering::Relaxed);
     let result = run_client(socket, app, session, broadcast).await;
+    broadcast.telemetry.active_connections.fetch_sub(1, Ordering::Relaxed);
+    if result.is_err() {
+        broadcast.telemetry.frames_rejected.fetch_add(1, Ordering::Relaxed);
+    } else {
+        broadcast.telemetry.frames_received.fetch_add(1, Ordering::Relaxed);
+    }
     if let Some(character_id) = session.character_id {
         broadcast.unregister(character_id);
     }
