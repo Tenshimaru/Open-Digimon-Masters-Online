@@ -3673,7 +3673,7 @@ impl MixedWidthNoticePacket {
 /// u2; {u8; u4; u2}; {u8; u4; u2}}}.
 ///
 /// No dump or fork name is bound to this opcode: the reader is wire-derived
-/// (sub_D24AC0). The read side passes the second wide value through tick math
+/// (client skill-cooldown parser). The read side passes the second wide value through tick math
 /// and the word before it through a float scale, so those stay raw here. The
 /// 144-byte block and the fixed 28-byte rows are consumed whole by the reader's
 /// 18-slot table and keep their wire order; the two 14-byte tails narrow to
@@ -4706,7 +4706,7 @@ impl DungeonClearSuccessContributionPacket {
 /// Wire-only wide block — opcode 16066: {u4 x5; u1 gate; u2 short}.
 ///
 /// No dump or fork name is bound to the opcode: the reader is wire-derived
-/// (sub_D23B60). The read side turns the gate's 1 into a pushed sentinel and
+/// (client preset-gate parser). The read side turns the gate's 1 into a pushed sentinel and
 /// widens the short into the same record, so both stay raw here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FiveWordFlagBlockPacket {
@@ -6212,7 +6212,7 @@ impl PresetDataSavePacket {
     }
 }
 
-/// One save slot trait (`nsPreset::stTraits` reader sub_D19210): {u1 flag;
+/// One save slot trait (`nsPreset::stTraits` wire record): {u1 flag;
 /// u2 word; u4 value}.
 ///
 /// Seven wire bytes with no padding, so a reader that word-aligned the rows
@@ -6224,7 +6224,7 @@ pub struct PresetTraitRow {
     pub value: u32,
 }
 
-/// One equip change (`nsPreset::stEquipChange` reader sub_D18170): {u2 word;
+/// One equip change (`nsPreset::stEquipChange` wire record): {u2 word;
 /// u4; u4; u4; u1 flag}.
 ///
 /// Fifteen wire bytes; the trailing flag follows three dwords, so a reader
@@ -6238,7 +6238,7 @@ pub struct PresetEquipChangeRow {
     pub tail_flag: u8,
 }
 
-/// A preset slot record (`nsPreset` record reader sub_D18F60, shared by the
+/// A preset slot record (`nsPreset` wire record, shared by the
 /// init and sync lists and by the slot-open row): {u1; u1; u1; u4; name
 /// text; trait list}.
 ///
@@ -6352,7 +6352,7 @@ impl PresetSlotSyncPacket {
 /// The opened slot record closes with its own trait run before the process
 /// result begins, so the run count belongs to the record, not to the packet.
 /// The fork has no reader for this reply; the shape comes from the dump
-/// parser sub_D17430 alone.
+/// client preset parser alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetSlotOpenPacket {
     pub result: u8,
