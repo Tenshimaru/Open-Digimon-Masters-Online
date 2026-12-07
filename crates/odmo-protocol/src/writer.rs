@@ -63,8 +63,9 @@ impl PacketWriter {
 
     pub fn write_string(&mut self, value: &str) {
         let bytes = value.as_bytes();
-        self.write_u8(bytes.len() as u8);
-        self.buffer.extend_from_slice(bytes);
+        let len = bytes.len().min(usize::from(u8::MAX));
+        self.write_u8(len as u8);
+        self.buffer.extend_from_slice(&bytes[..len]);
         self.write_u8(0);
     }
 
@@ -88,7 +89,7 @@ impl PacketWriter {
     /// Write a length-prefixed UTF-16LE string: `[u8 code-unit count][units...][u16 0]`.
     /// This is the wide analogue of `write_string`, used for variable-length names.
     pub fn write_wide_string(&mut self, value: &str) {
-        let units: Vec<u16> = value.encode_utf16().collect();
+        let units: Vec<u16> = value.encode_utf16().take(usize::from(u8::MAX)).collect();
         self.write_u8(units.len() as u8);
         for unit in units {
             self.write_u16(unit);
@@ -98,9 +99,10 @@ impl PacketWriter {
 
     pub fn write_string_at(&mut self, value: &str, pos: usize) {
         let bytes = value.as_bytes();
-        self.buffer[pos] = bytes.len() as u8;
-        self.buffer[pos + 1..pos + 1 + bytes.len()].copy_from_slice(bytes);
-        self.buffer[pos + 1 + bytes.len()] = 0;
+        let len = bytes.len().min(usize::from(u8::MAX));
+        self.buffer[pos] = len as u8;
+        self.buffer[pos + 1..pos + 1 + len].copy_from_slice(&bytes[..len]);
+        self.buffer[pos + 1 + len] = 0;
     }
 
     pub fn write_zeroes(&mut self, count: usize) {
@@ -115,5 +117,44 @@ impl PacketWriter {
         let checksum_idx = self.buffer.len() - 2;
         self.buffer[checksum_idx..].copy_from_slice(&checksum.to_le_bytes());
         self.buffer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writer_string_helpers_cap_length_prefix_without_u8_or_u16_wrap() {
+        let huge = "A".repeat(600);
+
+        let mut w_str = PacketWriter::new(100);
+        w_str.write_string(&huge);
+        let frame = w_str.finalize();
+        // Header (4) + len (1) + 255 bytes + NUL (1) + checksum (2) = 263
+        assert_eq!(frame[4], u8::MAX);
+        assert_eq!(frame.len(), 4 + 1 + 255 + 1 + 2);
+        assert_eq!(frame[4 + 1 + 255], 0);
+
+        let mut w_wide = PacketWriter::new(101);
+        w_wide.write_wide_string(&huge);
+        let wide_frame = w_wide.finalize();
+        // Header (4) + len (1) + 255*2 bytes + NUL (2) + checksum (2) = 519
+        assert_eq!(wide_frame[4], u8::MAX);
+        assert_eq!(wide_frame.len(), 4 + 1 + 255 * 2 + 2 + 2);
+
+        let mut w_mod = PacketWriter::new(102);
+        w_mod.write_modern_utf8_string(&huge);
+        let mod_frame = w_mod.finalize();
+        let mod_len = u16::from_le_bytes([mod_frame[4], mod_frame[5]]);
+        assert_eq!(mod_len, 512);
+        assert_eq!(mod_frame.len(), 4 + 2 + 512 + 2);
+
+        let mut w_at = PacketWriter::new(103);
+        w_at.write_zeroes(257);
+        w_at.write_string_at(&huge, 4);
+        let at_frame = w_at.finalize();
+        assert_eq!(at_frame[4], u8::MAX);
+        assert_eq!(at_frame[4 + 1 + 255], 0);
     }
 }
