@@ -2246,3 +2246,46 @@ async fn pg_trade_rollback_conservation_and_concurrent_guild_save_stress() -> an
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_migrations_are_idempotent_and_check_constraints_reject_invalid_writes()
+-> anyhow::Result<()> {
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. Re-running all 11 SQLx migrations on an already-migrated DB must be a clean no-op.
+    repo.migrate().await?;
+
+    // 2. CHECK constraint on character_arena_daily_points.points >= 0 must reject negative values.
+    let neg_points = sqlx::query(
+        "INSERT INTO character_arena_daily_points (character_id, points) VALUES (100, -1)",
+    )
+    .execute(repo.pool())
+    .await;
+    assert!(neg_points.is_err(), "negative arena daily points must violate CHECK constraint");
+
+    // 3. CHECK constraints on quest_catalog (quest_id > 0, reward_exp >= 0, reward_bits >= 0).
+    let zero_quest = sqlx::query(
+        "INSERT INTO quest_catalog (quest_id, reward_exp, reward_bits) VALUES (0, 100, 100)",
+    )
+    .execute(repo.pool())
+    .await;
+    assert!(zero_quest.is_err(), "quest_id = 0 must violate CHECK constraint");
+
+    let neg_exp = sqlx::query(
+        "INSERT INTO quest_catalog (quest_id, reward_exp, reward_bits) VALUES (9999, -50, 100)",
+    )
+    .execute(repo.pool())
+    .await;
+    assert!(neg_exp.is_err(), "negative reward_exp must violate CHECK constraint");
+
+    let neg_bits = sqlx::query(
+        "INSERT INTO quest_catalog (quest_id, reward_exp, reward_bits) VALUES (9998, 50, -10)",
+    )
+    .execute(repo.pool())
+    .await;
+    assert!(neg_bits.is_err(), "negative reward_bits must violate CHECK constraint");
+
+    Ok(())
+}
