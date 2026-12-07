@@ -22,15 +22,17 @@ impl PacketReader {
 
         // Check for 32-bit framed header (u32 LE length, u32 LE checksum with 0x2B4D1A3C).
         if frame.len() >= 10 {
-            let u32_len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
-            if u32_len == frame.len() {
-                let checksum = u32::from_le_bytes(frame[frame.len() - 4..].try_into().unwrap());
+            let n = frame.len();
+            let u32_len = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
+            if u32_len == n {
+                let checksum =
+                    u32::from_le_bytes([frame[n - 4], frame[n - 3], frame[n - 2], frame[n - 1]]);
                 let expected = (u32_len as u32) ^ 0x2B4D1A3C_u32;
                 if checksum == expected {
-                    let packet_type = i16::from_le_bytes(frame[4..6].try_into().unwrap());
-                    let payload = frame[6..frame.len() - 4].to_vec();
+                    let packet_type = i16::from_le_bytes([frame[4], frame[5]]);
+                    let payload = frame[6..n - 4].to_vec();
                     return Ok(RawPacket {
-                        length: frame.len() as u16,
+                        length: u16::try_from(n).unwrap_or(u16::MAX),
                         packet_type,
                         payload,
                     });
@@ -154,10 +156,8 @@ impl PacketReader {
     }
 
     pub fn remaining_len(&self) -> usize {
-        self.cursor
-            .get_ref()
-            .len()
-            .saturating_sub(self.cursor.position() as usize)
+        usize::try_from(self.cursor.position())
+            .map_or(0, |pos| self.cursor.get_ref().len().saturating_sub(pos))
     }
 
     pub fn read_string(&mut self) -> Result<String, ProtocolError> {
@@ -211,5 +211,71 @@ impl PacketReader {
             out.push(byte);
         }
         Ok(String::from_utf8_lossy(&out).to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_rejects_truncated_oversized_odd_utf16_and_near_eof_inputs_without_panicking() {
+        // 1. Truncated frames (<6 bytes) and length-mismatch frames.
+        for short in [&[][..], &[0, 0, 0][..], &[5, 0, 1, 0, 0][..]] {
+            assert!(matches!(
+                PacketReader::from_frame(short),
+                Err(ProtocolError::PacketTooShort)
+            ));
+        }
+
+        // 2. Oversized u8::MAX length prefix in read_string and read_wide_string on short buffer.
+        let mut r_str = PacketReader::new(vec![u8::MAX, b'A', b'B']);
+        assert!(matches!(
+            r_str.read_string(),
+            Err(ProtocolError::UnexpectedEof)
+        ));
+
+        let mut r_wide = PacketReader::new(vec![u8::MAX, 0x41, 0x00]);
+        assert!(matches!(
+            r_wide.read_wide_string(),
+            Err(ProtocolError::UnexpectedEof)
+        ));
+
+        // 3. Odd-byte UTF-16LE tail in read_wide_string (declares 2 code units = 4B + 2B NUL, only 3B present).
+        let mut r_odd = PacketReader::new(vec![2, 0x41, 0x00, 0x42]);
+        assert!(matches!(
+            r_odd.read_wide_string(),
+            Err(ProtocolError::UnexpectedEof)
+        ));
+
+        // 4. Oversized u16::MAX and 513 lengths in read_modern_utf8_string.
+        for bad_len in [513u16, u16::MAX] {
+            let mut r_mod = PacketReader::new(bad_len.to_le_bytes().to_vec());
+            assert!(matches!(
+                r_mod.read_modern_utf8_string(),
+                Err(ProtocolError::InvalidTextLength(n)) if n == usize::from(bad_len)
+            ));
+        }
+
+        // 5. Near-end-of-buffer reads, unterminated zstring, and seek(u64::MAX).
+        let mut r_eof = PacketReader::new(vec![1, 2, 3]);
+        assert!(matches!(
+            r_eof.read_u32(),
+            Err(ProtocolError::UnexpectedEof)
+        ));
+        assert!(matches!(
+            r_eof.read_bytes(4),
+            Err(ProtocolError::UnexpectedEof)
+        ));
+        assert!(matches!(
+            r_eof.read_zstring(),
+            Err(ProtocolError::UnexpectedEof)
+        ));
+        r_eof.seek(u64::MAX).unwrap();
+        assert_eq!(r_eof.remaining_len(), 0);
+        assert!(matches!(
+            r_eof.read_u8(),
+            Err(ProtocolError::UnexpectedEof)
+        ));
     }
 }
