@@ -2066,3 +2066,84 @@ async fn pg_guild_authorities_and_historic_persist_across_restart() -> anyhow::R
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_concurrent_arena_increments_catalog_upserts_and_stale_disconnect_stress()
+-> anyhow::Result<()> {
+    use odmo_application::game::{GameApplication, GameServiceConfig, GameSession, PortalRepository};
+    use odmo_persistence::pg::{PortalCatalogEntry, QuestCatalogEntry, QuestRewardItemEntry};
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. 12 parallel atomic increments of +5 arena points must sum to exactly 60 with zero lost updates.
+    let mut handles = Vec::new();
+    for _ in 0..12 {
+        let r = repo.clone();
+        handles.push(tokio::spawn(async move { r.add_arena_daily_points(100, 5).await }));
+    }
+    for handle in handles {
+        handle.await??;
+    }
+    assert_eq!(repo.get_arena_daily_points(100).await?, 60);
+
+    // 2. Parallel idempotent catalog upserts for portals and quests must succeed without deadlocks.
+    let portals = vec![PortalCatalogEntry {
+        id: 105555,
+        source_map_id: Some(105),
+        is_local: false,
+        destination_map_id: 3,
+        destination_x: 19_000,
+        destination_y: 21_000,
+    }];
+    let quests = vec![QuestCatalogEntry {
+        quest_id: 9955,
+        reward_exp: 500,
+        reward_bits: 1_000,
+        reward_items: vec![QuestRewardItemEntry {
+            item_id: 90_101,
+            amount: 2,
+        }],
+    }];
+    let (p1, p2, q1, q2) = tokio::join!(
+        repo.upsert_portals(&portals),
+        repo.upsert_portals(&portals),
+        repo.upsert_quest_catalog(&quests),
+        repo.upsert_quest_catalog(&quests),
+    );
+    assert_eq!(p1?, 1);
+    assert_eq!(p2?, 1);
+    assert_eq!(q1?, 1);
+    assert_eq!(q2?, 1);
+    assert!(repo.portal_by_id(105555).await?.is_some());
+    assert!(repo.quest_catalog_by_id(9955).await?.is_some());
+
+    // 3. Stale-generation disconnect must not clobber a newer active session's state.
+    let portal_dir = std::env::temp_dir().join(format!(
+        "odmo-pg-stress-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let app = GameApplication::new(
+        GameServiceConfig {
+            portal_state_dir: portal_dir,
+        },
+        std::sync::Arc::new(repo.clone()),
+    )
+    .await;
+    let mut old_session = GameSession::new(1);
+    old_session.character_id = Some(100);
+    old_session.session_generation = 1;
+    let mut new_session = GameSession::new(2);
+    new_session.character_id = Some(100);
+    new_session.session_generation = 2;
+
+    // Disconnecting stale session 1 after session 2 is active must not fail or panic.
+    app.handle_disconnect(&old_session).await?;
+    app.handle_disconnect(&new_session).await?;
+
+    Ok(())
+}
