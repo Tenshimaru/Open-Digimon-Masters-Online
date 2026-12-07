@@ -1168,3 +1168,54 @@ pub(crate) fn compute_catalog_sha256(parts: &[&[u8]]) -> String {
     }
     hex
 }
+
+#[cfg(test)]
+mod migration_tests {
+    use std::path::PathBuf;
+
+    #[test]
+    fn migrations_are_monotonically_numbered_non_empty_and_use_idempotent_ddl() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .expect("migrations directory must exist")
+            .filter_map(|entry| {
+                let name = entry.ok()?.file_name().to_string_lossy().into_owned();
+                name.ends_with(".sql").then_some(name)
+            })
+            .collect();
+        files.sort();
+        assert!(
+            files.len() >= 11,
+            "expected at least 11 SQL migrations, found {}",
+            files.len()
+        );
+
+        for (idx, file_name) in files.iter().enumerate() {
+            let expected_prefix = format!("{:03}_", idx + 1);
+            assert!(
+                file_name.starts_with(&expected_prefix),
+                "migration '{file_name}' must start with monotonic prefix '{expected_prefix}'"
+            );
+            let content = std::fs::read_to_string(dir.join(file_name))
+                .expect("migration file must be readable UTF-8");
+            assert!(
+                !content.trim().is_empty(),
+                "migration '{file_name}' must not be empty"
+            );
+
+            for (line_no, raw_line) in content.lines().enumerate() {
+                let code = raw_line.split("--").next().unwrap_or("").trim();
+                let upper = code.to_ascii_uppercase();
+                for keyword in ["CREATE TABLE ", "CREATE INDEX ", "CREATE UNIQUE INDEX "] {
+                    if upper.starts_with(keyword) {
+                        assert!(
+                            upper.contains("IF NOT EXISTS"),
+                            "non-idempotent DDL in {file_name}:{}: {code}",
+                            line_no + 1
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
