@@ -8277,10 +8277,19 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let qid_u16 = quest_id.max(0) as u16;
-        if quest_id <= 0 || is_quest_completed(&character.quest_progress, i32::from(quest_id)) {
+        let is_accepted = character
+            .quest_progress
+            .in_progress
+            .iter()
+            .any(|q| q.quest_id == quest_id);
+        if quest_id <= 0
+            || !is_accepted
+            || is_quest_completed(&character.quest_progress, i32::from(quest_id))
+        {
             return Ok(vec![QuestCompletePacket::failure(1, qid_u16).encode()]);
         }
         let reward = quest_reward_spec(quest_id);
+        let reward_exp = quest_exp_reward(quest_id);
         let item_assets = self
             .repository
             .item_assets().await
@@ -8321,9 +8330,62 @@ impl GameApplication {
             .update_quest_progress(character_id, progress).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-        Ok(vec![
+        let mut packets = vec![
             QuestCompletePacket::success(qid_u16, new_bits, reward_rows).encode(),
-        ])
+        ];
+
+        if reward_exp > 0 {
+            let (new_tamer_level, new_tamer_exp, tamer_leveled) =
+                apply_level_gain(character.level, character.current_experience, reward_exp);
+            let (new_partner_level, new_partner_exp, partner_leveled) = apply_level_gain(
+                character.partner_level,
+                character.partner_current_experience,
+                reward_exp,
+            );
+            self.repository
+                .update_character_experience(
+                    character_id,
+                    new_tamer_level,
+                    new_tamer_exp,
+                    new_partner_level,
+                    new_partner_exp,
+                )
+                .await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+            packets.push(
+                ReceiveExpPacket {
+                    tamer_bonus_x100: 0,
+                    tamer_base_x100: reward_exp.saturating_mul(100),
+                    tamer_total_x100: new_tamer_exp.saturating_mul(100),
+                    partner_handle: character.partner_handler,
+                    partner_bonus_x100: 0,
+                    partner_base_x100: reward_exp.saturating_mul(100),
+                    partner_total_x100: new_partner_exp.saturating_mul(100),
+                    skill_exp: 0,
+                }
+                .encode(),
+            );
+            if tamer_leveled {
+                packets.push(
+                    LevelUpPacket {
+                        handler: character.general_handler,
+                        level: new_tamer_level,
+                    }
+                    .encode(),
+                );
+            }
+            if partner_leveled {
+                packets.push(
+                    LevelUpPacket {
+                        handler: character.partner_handler,
+                        level: new_partner_level,
+                    }
+                    .encode(),
+                );
+            }
+        }
+
+        Ok(packets)
     }
 
     async fn handle_quest_give_up(
@@ -15768,6 +15830,17 @@ fn quest_apply_items(quest_id: i16) -> &'static [(i32, i32)] {
         4021 => &[(70259, 1), (70260, 1)],
         4046 => &[(80907, 1)],
         _ => &[],
+    }
+}
+
+fn quest_exp_reward(quest_id: i16) -> i64 {
+    match quest_id {
+        622 => 150,
+        675 => 300,
+        4020..=4024 => 200,
+        4034 | 4036 | 4046 | 4047 | 4050..=4054 => 350,
+        4404..=4409 => 500,
+        _ => 0,
     }
 }
 
@@ -24509,6 +24582,11 @@ mod tests {
         session.character_id = Some(100);
         session.account_id = Some(1);
 
+        // Accept the quest before delivering it.
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 1001 })
+            .await
+            .expect("quest accept should succeed");
+
         // First completion succeeds and records the completed bit.
         let first = app
             .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 1001 })
@@ -26245,5 +26323,85 @@ mod tests {
                 .partner_memory_skills[0],
             MAX_MEMORY_SKILL_LEVEL
         );
+    }
+
+    #[tokio::test]
+    async fn quest_deliver_enforces_acceptance_inventory_space_and_catalog_rewards() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("quest-deliver-catalog"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(91);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // 1. Delivering an unaccepted quest must fail with code 1 and mutate nothing.
+        let unaccepted = app
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 622 })
+            .await
+            .expect("unaccepted quest deliver");
+        assert_eq!(unaccepted, vec![QuestCompletePacket::failure(1, 622).encode()]);
+        assert!(!is_quest_completed(
+            &repo.character_by_id(100).await.unwrap().unwrap().quest_progress,
+            622
+        ));
+
+        // 2. Accept quest 622 (catalog reward: 100 bits, 150 EXP, item 90101 x5).
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 622 })
+            .await
+            .expect("accept quest 622");
+
+        // 3. Fill inventory completely so reward item cannot fit -> failure code 2, quest stays in_progress.
+        let full_inventory = odmo_types::InventorySnapshot {
+            bits: 1_000,
+            size: 1,
+            items: vec![ItemRecord::new(5101, 1)],
+        };
+        repo.update_inventory(100, full_inventory).await.unwrap();
+        repo.update_inventory_bits(100, 1_000).await.unwrap();
+
+        let full_res = app
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 622 })
+            .await
+            .expect("full inventory quest deliver");
+        assert_eq!(full_res, vec![QuestCompletePacket::failure(2, 622).encode()]);
+        let after_full = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_full.inventory_bits, 1_000);
+        assert!(after_full.quest_progress.in_progress.iter().any(|q| q.quest_id == 622));
+
+        // 4. Free an inventory slot and deliver -> grants bits (100), item (90101 x5), and EXP (150).
+        let open_inventory = odmo_types::InventorySnapshot {
+            bits: 1_000,
+            size: 4,
+            items: vec![ItemRecord::default(); 4],
+        };
+        repo.update_inventory(100, open_inventory).await.unwrap();
+        let exp_before = repo
+            .character_by_id(100)
+            .await
+            .unwrap()
+            .unwrap()
+            .current_experience;
+
+        let ok_res = app
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 622 })
+            .await
+            .expect("deliver quest 622");
+        assert!(ok_res.len() >= 2, "expected QuestCompletePacket + ReceiveExpPacket");
+        let complete_raw = PacketReader::from_frame(&ok_res[0]).unwrap();
+        assert_eq!(complete_raw.packet_type, 11_004);
+        let exp_raw = PacketReader::from_frame(&ok_res[1]).unwrap();
+        assert_eq!(exp_raw.packet_type, 1_018);
+
+        let after_ok = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_ok.inventory_bits, 1_100);
+        assert_eq!(after_ok.inventory.items[0].item_id, 90_101);
+        assert_eq!(after_ok.inventory.items[0].amount, 5);
+        assert!(after_ok.current_experience > exp_before || after_ok.level > 1);
+        assert!(is_quest_completed(&after_ok.quest_progress, 622));
     }
 }
