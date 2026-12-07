@@ -24,6 +24,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, PgPool};
 
 pub use portal_bridge::PgPortalStore;
+pub use portal_repo::{PortalCatalogEntry, parse_portal_catalog_json};
 
 use self::convert::{access_level_to_i16, u32_to_i32, u64_to_i64};
 
