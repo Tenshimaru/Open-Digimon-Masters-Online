@@ -1836,3 +1836,43 @@ async fn pg_game_app_persists_arena_points_and_daily_check_across_restart() -> a
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_portal_catalog_json_import_and_idempotent_upsert_round_trip() -> anyhow::Result<()> {
+    use odmo_application::game::PortalRepository;
+    use odmo_persistence::pg::parse_portal_catalog_json;
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+
+    let catalog_json = r#"[
+        {"id": 105099, "source_map_id": 105, "is_local": false, "destination_map_id": 3, "destination_x": 19000, "destination_y": 21000},
+        {"id": 30099,  "source_map_id": 3,   "is_local": false, "destination_map_id": 105, "destination_x": 14000, "destination_y": 15000}
+    ]"#;
+    let parsed = parse_portal_catalog_json(catalog_json)?;
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].id, 30099);
+    assert_eq!(parsed[1].id, 105099);
+
+    let upserted = repo.upsert_portals(&parsed).await?;
+    assert_eq!(upserted, 2);
+
+    let p1 = repo.portal_by_id(105099).await?.expect("portal 105099");
+    assert_eq!(p1.destination_map_id, 3);
+    assert_eq!((p1.destination_x, p1.destination_y), (19000, 21000));
+
+    // Re-importing with updated coordinates updates idempotently in place.
+    let updated_json = r#"[
+        {"id": 105099, "source_map_id": 105, "is_local": true, "destination_map_id": 3, "destination_x": 19500, "destination_y": 21500}
+    ]"#;
+    let updated = parse_portal_catalog_json(updated_json)?;
+    assert_eq!(repo.upsert_portals(&updated).await?, 1);
+    let p1_after = repo.portal_by_id(105099).await?.expect("portal 105099 updated");
+    assert!(p1_after.is_local);
+    assert_eq!((p1_after.destination_x, p1_after.destination_y), (19500, 21500));
+
+    // Non-positive portal IDs are rejected by the parser.
+    assert!(parse_portal_catalog_json(r#"[{"id": 0, "destination_map_id": 3, "destination_x": 0, "destination_y": 0}]"#).is_err());
+
+    Ok(())
+}
