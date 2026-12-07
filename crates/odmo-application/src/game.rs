@@ -6100,6 +6100,15 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
+        if skill_idx == 0 || character.current_hp <= 0 {
+            return Ok(Vec::new());
+        }
+
+        const TAMER_SKILL_DS_COST: i32 = 10;
+        if character.current_ds < TAMER_SKILL_DS_COST {
+            return Ok(Vec::new());
+        }
+
         let valid_target = target_uid == 0
             || matches_tamer_target_handler(&character, target_uid)
             || matches_target_handler(character.partner_handler, target_uid)
@@ -6115,6 +6124,17 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
+        let new_ds = character.current_ds.saturating_sub(TAMER_SKILL_DS_COST);
+        self.repository
+            .update_tamer_resources(
+                character_id,
+                character.current_hp,
+                new_ds,
+                character.current_xgauge,
+            )
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
         let packet = TamerSkillSuccessPacket {
             index: skill_idx,
             arg: target_uid,
@@ -6128,7 +6148,12 @@ impl GameApplication {
                 &packet,
             );
         }
-        Ok(vec![packet])
+        let mut updated = character;
+        updated.current_ds = new_ds;
+        Ok(vec![
+            packet,
+            UpdateStatusPacket { character: updated }.encode(),
+        ])
     }
 
     async fn handle_transcendence_receive_exp(
@@ -8518,17 +8543,12 @@ impl GameApplication {
             return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 2 }.encode()]);
         }
 
-        let digimon_id = if raw.len() >= 5 {
-            u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]])
-        } else {
-            character.partner_model.max(1) as u32
-        };
-        let item_id = if raw.len() >= 9 {
-            u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]])
-        } else {
-            0
-        };
-        if digimon_id == 0 {
+        if raw.len() < 9 {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
+        }
+        let digimon_id = u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]);
+        let item_id = u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]]);
+        if digimon_id == 0 || item_id == 0 {
             return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
         }
 
@@ -11944,11 +11964,48 @@ impl GameApplication {
             packet.stats[4] = character.at;
             packet.stats[5] = character.de;
             packet.stats[6] = character.ms;
+            packet.stats[7] = character.hp;
+            packet.stats[8] = character.ds;
+            packet.stats[9] = i32::from(character.current_title);
+            packet.field_238 = character.model;
+            let to_detail_items = |items: &[odmo_types::DigiviceItemSnapshot]| {
+                items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.item_id > 0 && item.amount > 0)
+                    .map(|(idx, item)| odmo_protocol::game::DetailItemRecord {
+                        item_id: item.item_id as u32,
+                        slot: idx as u16,
+                        stack: item.amount.clamp(1, u16::MAX as i32) as u16,
+                        flags: [0; 4],
+                        serial: 0,
+                        bound: 0,
+                        durability: 0,
+                        grade: 0,
+                        sockets: [0; 16],
+                        enchant: [0; 16],
+                        expire_low: 0,
+                        expire_high: 0,
+                        extra_a: 0,
+                        extra_b: 0,
+                        tag_a: 0,
+                        tag_b: 0,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            packet.equipment[0] = to_detail_items(&character.digivice.chipsets);
+            packet.equipment[1] = to_detail_items(&character.digivice.tamer_skills);
             // Embedded partner block.
             packet.digimon.model = character.partner_model as u32;
             packet.digimon.name = character.partner_name.clone();
             packet.digimon.skills = other_tamer_detail_skills(&character);
             packet.digimon.enchants = other_tamer_detail_enchants(&character);
+            packet.attributes[0] = i32::from(character.partner_level);
+            packet.attributes[1] = character.partner_hp;
+            packet.attributes[2] = character.partner_ds;
+            packet.attributes[3] = character.partner_at;
+            packet.attributes[4] = character.partner_de;
+            packet.attributes[5] = i32::from(character.partner_size);
             packet
         } else {
             OtherTamerDetailInfoPacket::empty(target_handler)
@@ -24497,5 +24554,136 @@ mod tests {
                 amount
             );
         }
+    }
+
+    #[tokio::test]
+    async fn other_tamer_detail_info_and_tamer_skill_use_populate_and_validate_state() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.current_hp = 100;
+            ch.current_ds = 25;
+            ch.digivice.chipsets.push(odmo_types::DigiviceItemSnapshot {
+                item_id: 50_001,
+                amount: 1,
+                ..Default::default()
+            });
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("detail-info-and-tamer-skill"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+        let handler = repo.character_by_id(100).await.unwrap().unwrap().general_handler;
+
+        // 1. OtherTamerDetailInfo (40001) encodes populated equipment & attributes.
+        let detail_frames = app
+            .handle_other_tamer_detail_info(&session, handler)
+            .await
+            .unwrap();
+        assert_eq!(detail_frames.len(), 1);
+        let detail_raw = PacketReader::from_frame(&detail_frames[0]).unwrap();
+        assert_eq!(
+            detail_raw.packet_type,
+            odmo_protocol::opcode::game::OTHER_TAMER_DETAIL_INFO
+        );
+        assert!(detail_raw.payload.len() > 200);
+
+        // 2. TamerSkillRequest (1328) rejects skill_idx == 0 and deducts DS on valid cast.
+        let zero_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::TamerSkillRequest {
+                    skill_idx: 0,
+                    target_uid: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(zero_frames.is_empty());
+
+        let ok_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::TamerSkillRequest {
+                    skill_idx: 7,
+                    target_uid: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_frames.len(), 2);
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().current_ds,
+            15
+        );
+
+        // Insufficient DS rejects without mutating DS further.
+        repo.update_tamer_resources(100, 100, 5, 0).await.unwrap();
+        let low_ds_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::TamerSkillRequest {
+                    skill_idx: 7,
+                    target_uid: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(low_ds_frames.is_empty());
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().current_ds,
+            5
+        );
+    }
+
+    #[tokio::test]
+    async fn digimon_facilitation_rejects_short_or_empty_payload_with_error_3228() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("facilitation-error-3228"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+
+        // Short payload [slot=0, item_slot=0] or zero digimon_id/item_id must return 3228 only.
+        for bad_raw in [vec![0u8, 0u8], vec![0u8; 9]] {
+            let frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::DigimonFacilitation { raw: bad_raw },
+                )
+                .await
+                .unwrap();
+            assert_eq!(frames.len(), 1);
+            let raw = PacketReader::from_frame(&frames[0]).unwrap();
+            assert_eq!(
+                raw.packet_type,
+                odmo_protocol::opcode::game::DIGIMON_INCUBATER_ERROR
+            );
+        }
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert!(
+            after
+                .hatch_state
+                .incubator_slots
+                .iter()
+                .all(|slot| slot.digimon_id == 0)
+        );
     }
 }
