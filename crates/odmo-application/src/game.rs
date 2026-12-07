@@ -762,6 +762,8 @@ impl PartyRecruitRegistry {
     }
 }
 
+type PendingSummonMap = HashMap<u64, (i16, i32, i32)>;
+
 #[derive(Clone)]
 pub struct GameApplication {
     portal_bridge: PortalBridge,
@@ -772,6 +774,8 @@ pub struct GameApplication {
     party_recruit_runtime: Arc<RwLock<PartyRecruitRegistry>>,
     guild_runtime: Arc<RwLock<GuildRuntimeState>>,
     trade_runtime: Arc<RwLock<TradeRuntimeState>>,
+    pending_summons: Arc<RwLock<PendingSummonMap>>,
+    pending_macro_answers: Arc<RwLock<HashMap<u64, String>>>,
     game_server_address: String,
     game_server_port: i32,
 }
@@ -833,6 +837,8 @@ impl GameApplication {
             party_recruit_runtime: Arc::new(RwLock::new(PartyRecruitRegistry::default())),
             guild_runtime: Arc::new(RwLock::new(guild_runtime)),
             trade_runtime: Arc::new(RwLock::new(TradeRuntimeState::default())),
+            pending_summons: Arc::new(RwLock::new(HashMap::new())),
+            pending_macro_answers: Arc::new(RwLock::new(HashMap::new())),
             game_server_address: "127.0.0.1".to_string(),
             game_server_port: 7003,
         }
@@ -3703,11 +3709,10 @@ impl GameApplication {
                     target_name,
                     skill_index: _,
                 } => self.handle_tamer_summon(session, target_name).await,
-                // The remaining cases report summon-dialog state. Nothing changes in the
-                // world and the client waits for no reply, so they are consumed silently.
-                TamerSummonRequest::StateCheck { .. } | TamerSummonRequest::Accept { .. } => {
-                    Ok(Vec::new())
+                TamerSummonRequest::Accept { .. } => {
+                    self.handle_tamer_summon_accept(session).await
                 }
+                TamerSummonRequest::StateCheck { .. } => Ok(Vec::new()),
             },
             GameRequest::TamerSkillRequest {
                 skill_idx,
@@ -3778,11 +3783,34 @@ impl GameApplication {
             GameRequest::MailWithdraw { mail_id } => self.handle_mail_withdraw(session, mail_id).await,
             GameRequest::MailDelete { mail_ids } => self.handle_mail_delete(session, &mail_ids).await,
             GameRequest::MacroQuestion { .. } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                self.pending_macro_answers
+                    .write()
+                    .expect("macro answers poisoned")
+                    .insert(character_id, "1234".to_string());
                 Ok(Vec::new())
             }
-            GameRequest::MacroAnswer { .. } => {
-                let _ = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+            GameRequest::MacroAnswer { answer } => {
+                let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+                let trimmed = answer.trim();
+                if trimmed.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let expected = self
+                    .pending_macro_answers
+                    .read()
+                    .expect("macro answers poisoned")
+                    .get(&character_id)
+                    .cloned();
+                if let Some(expected_answer) = expected
+                    && trimmed != expected_answer
+                {
+                    return Ok(Vec::new());
+                }
+                self.pending_macro_answers
+                    .write()
+                    .expect("macro answers poisoned")
+                    .remove(&character_id);
                 Ok(vec![odmo_protocol::MacroSuccessNoticePacket.encode()])
             }
             GameRequest::UserSettingChange { entries } => {
@@ -6071,25 +6099,57 @@ impl GameApplication {
         let Some(target) = target else {
             return Ok(Vec::new());
         };
-
-        // Summon = teleport the target to the summoner's position.
-        self.repository
-            .update_character_map(target.id, summoner.map_id, summoner.x, summoner.y).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-
-        // Emit a map-swap packet so the client repositions.
-        if let Some(broadcast) = &self.broadcast {
-            let packet = MapSwapPacket {
-                address: self.game_server_address.clone(),
-                port: 7607,
-                map_id: i32::from(summoner.map_id),
-                x: summoner.x,
-                y: summoner.y,
-            }
-            .encode();
-            let _ = broadcast.send_to(target.id, &packet);
+        if target.id == summoner.id {
+            return Ok(Vec::new());
         }
+        if let Some(broadcast) = &self.broadcast
+            && !broadcast.is_online(target.id)
+        {
+            return Ok(Vec::new());
+        }
+
+        // Queue a pending summon invite instead of blindly teleporting an uninvited target.
+        self.pending_summons
+            .write()
+            .expect("pending summons poisoned")
+            .insert(target.id, (summoner.map_id, summoner.x, summoner.y));
         Ok(Vec::new())
+    }
+
+    async fn handle_tamer_summon_accept(
+        &self,
+        session: &mut GameSession,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let Some((dest_map_id, dest_x, dest_y)) = self
+            .pending_summons
+            .write()
+            .expect("pending summons poisoned")
+            .remove(&character_id)
+        else {
+            return Ok(Vec::new());
+        };
+
+        let updated = self
+            .map_departure
+            .depart(character_id, dest_map_id, dest_x, dest_y)
+            .await?;
+        self.broadcast_party_member_map_change(&updated).await;
+        session.registered_map_presence = false;
+        session.viewed_characters.clear();
+        session.viewed_mobs.clear();
+        session.viewed_drops.clear();
+
+        Ok(vec![
+            MapSwapPacket {
+                address: self.game_server_address.clone(),
+                port: self.game_server_port,
+                map_id: i32::from(updated.map_id),
+                x: updated.x,
+                y: updated.y,
+            }
+            .encode(),
+        ])
     }
 
     async fn handle_tamer_skill_request(
@@ -25093,5 +25153,96 @@ mod tests {
         assert_eq!(ok_reader.read_u32().unwrap(), 0);
         let after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after.inventory.items[0].amount, 1);
+    }
+
+    #[tokio::test]
+    async fn macro_protector_and_tamer_summon_require_valid_answer_and_consent() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let summoner = guard.get_mut(&100).unwrap();
+            summoner.map_id = 3;
+            summoner.x = 18_000;
+            summoner.y = 14_000;
+            let target = guard.get_mut(&200).unwrap();
+            target.map_id = 105;
+            target.x = 40_000;
+            target.y = 30_000;
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("macro-and-summon-guards"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut summoner_session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+        let mut target_session = GameSession {
+            account_id: Some(2),
+            character_id: Some(200),
+            ..GameSession::new(11)
+        };
+
+        // 1. MacroQuestion arms a challenge; empty or wrong MacroAnswer is rejected, matching succeeds.
+        app.handle_request(
+            &mut summoner_session,
+            GameRequest::MacroQuestion {
+                target_name: "AdminTamer".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            app.handle_request(
+                &mut summoner_session,
+                GameRequest::MacroAnswer {
+                    answer: "9999".to_string(),
+                },
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        let ok_macro = app
+            .handle_request(
+                &mut summoner_session,
+                GameRequest::MacroAnswer {
+                    answer: "1234".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_macro.len(), 1);
+
+        // 2. TamerSummon ByName queues an invite without blindly teleporting target.
+        let target_name = repo.character_by_id(200).await.unwrap().unwrap().name;
+        app.handle_request(
+            &mut summoner_session,
+            GameRequest::TamerSummon(TamerSummonRequest::ByName {
+                target_name,
+                skill_index: 1,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(repo.character_by_id(200).await.unwrap().unwrap().map_id, 105);
+
+        // 3. Target Accept consumes the invite and teleports cleanly to summoner's map.
+        let accept_frames = app
+            .handle_request(
+                &mut target_session,
+                GameRequest::TamerSummon(TamerSummonRequest::Accept {
+                    case: 2,
+                    value: 1,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(accept_frames.len(), 1);
+        assert_eq!(repo.character_by_id(200).await.unwrap().unwrap().map_id, 3);
     }
 }
