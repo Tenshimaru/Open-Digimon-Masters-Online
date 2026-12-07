@@ -517,12 +517,24 @@ async fn service_telemetry_tracks_ticks_frames_and_connection_lifecycle() -> any
     let _ = shutdown_tx.send(true);
     tokio::time::timeout(Duration::from_secs(2), tick_handle).await??;
 
-    // Run one valid loopback client through serve_client to verify connection + frame counters.
+    // Run one loopback client sending 1 valid frame + 1 bad-checksum frame.
     let (server, mut client) = socket_pair().await?;
     let mut session = odmo_application::game::GameSession::new(77);
+    let mut valid_hs = [0_u8; 16];
+    valid_hs[..4].copy_from_slice(&16_u32.to_le_bytes());
+    valid_hs[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    valid_hs[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+    let mut bad_csum = [0_u8; 16];
+    bad_csum[..4].copy_from_slice(&16_u32.to_le_bytes());
+    bad_csum[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    bad_csum[12..16].copy_from_slice(&(16_u32 ^ 0x0000_DEAD).to_le_bytes());
+
     let peer = async move {
         let mut greeting = [0_u8; 22];
         client.read_exact(&mut greeting).await?;
+        client.write_all(&valid_hs).await?;
+        client.write_all(&bad_csum).await?;
         client.shutdown().await?;
         Ok::<_, anyhow::Error>(())
     };
@@ -536,9 +548,10 @@ async fn service_telemetry_tracks_ticks_frames_and_connection_lifecycle() -> any
     peer_res?;
     srv_res?;
 
-    let (received, _rejected, ticks, active) = fixture.broadcast.telemetry.snapshot();
+    let (received, rejected, ticks, active) = fixture.broadcast.telemetry.snapshot();
     assert!(ticks >= 1, "expected at least one world tick recorded");
-    assert_eq!(received, 1);
+    assert!(received >= 1, "expected at least one valid frame received");
+    assert!(rejected >= 1, "expected bad-checksum frame to be counted as rejected");
     assert_eq!(active, 0, "active_connections must return to 0 after disconnect");
     Ok(())
 }

@@ -28,6 +28,21 @@ struct ServiceTelemetry {
 }
 
 impl ServiceTelemetry {
+    fn track_connection(self: &Arc<Self>) -> ActiveConnectionGuard {
+        self.active_connections.fetch_add(1, Ordering::Relaxed);
+        ActiveConnectionGuard {
+            telemetry: Arc::clone(self),
+        }
+    }
+
+    fn record_frame_received(&self) {
+        self.frames_received.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_frame_rejected(&self) {
+        self.frames_rejected.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn snapshot(&self) -> (u64, u64, u64, u64) {
         (
             self.frames_received.load(Ordering::Relaxed),
@@ -35,6 +50,18 @@ impl ServiceTelemetry {
             self.world_ticks_executed.load(Ordering::Relaxed),
             self.active_connections.load(Ordering::Relaxed),
         )
+    }
+}
+
+struct ActiveConnectionGuard {
+    telemetry: Arc<ServiceTelemetry>,
+}
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        self.telemetry
+            .active_connections
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -355,14 +382,8 @@ async fn serve_client(
     session: &mut odmo_application::game::GameSession,
     broadcast: &SessionBroadcast,
 ) -> anyhow::Result<()> {
-    broadcast.telemetry.active_connections.fetch_add(1, Ordering::Relaxed);
+    let _conn_guard = broadcast.telemetry.track_connection();
     let result = run_client(socket, app, session, broadcast).await;
-    broadcast.telemetry.active_connections.fetch_sub(1, Ordering::Relaxed);
-    if result.is_err() {
-        broadcast.telemetry.frames_rejected.fetch_add(1, Ordering::Relaxed);
-    } else {
-        broadcast.telemetry.frames_received.fetch_add(1, Ordering::Relaxed);
-    }
     if let Some(character_id) = session.character_id {
         broadcast.unregister(character_id);
     }
@@ -446,8 +467,12 @@ async fn run_client(
         };
 
         let raw = match PacketReader::from_frame(&frame) {
-            Ok(packet) => packet,
+            Ok(packet) => {
+                broadcast.telemetry.record_frame_received();
+                packet
+            }
             Err(error) => {
+                broadcast.telemetry.record_frame_rejected();
                 warn!("dropping invalid game packet: {error}");
                 continue;
             }
