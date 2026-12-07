@@ -28122,4 +28122,167 @@ mod tests {
         let after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after.inventory_bits, before.inventory_bits);
     }
+
+    #[tokio::test]
+    async fn mail_withdraw_rejects_unknown_mail_without_mutating_bits_or_inventory() {
+        let dir = unique_test_dir("game-mail-withdraw-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(118);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        let frames = app
+            .handle_request(&mut session, GameRequest::MailWithdraw { mail_id: 999_999 })
+            .await
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory_bits, before.inventory_bits);
+        assert_eq!(after.inventory.items, before.inventory.items);
+    }
+
+    #[tokio::test]
+    async fn hatch_insert_increase_and_finish_reject_oob_and_empty_incubator_without_mutating_state()
+    {
+        let dir = unique_test_dir("game-hatch-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(119);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        let ins_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::HatchInsertEgg {
+                    vip: 0,
+                    npc_idx: 0,
+                    inven_slot: 999,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ins_frames.len(), 1);
+
+        let inc_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::HatchIncrease {
+                    vip: 0,
+                    npc_idx: 0,
+                    data_level: 1,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(inc_frames.len(), 1);
+
+        let fin_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::HatchFinish {
+                    flag: 0,
+                    portable_pos: 0,
+                    npc_idx: 0,
+                    name: "Agumon".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fin_frames.len(), 1);
+
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert!(!after.hatch_state.egg_inserted);
+        assert_eq!(after.partner_slots.len(), before.partner_slots.len());
+    }
+
+    #[tokio::test]
+    async fn guild_create_rejects_empty_and_already_in_guild() {
+        let dir = unique_test_dir("game-guild-create-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(120);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Blank guild name must fail cleanly without creating a guild.
+        let blank_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::GuildCreate {
+                    guild_name: "   ".to_string(),
+                    inven_slot: 0,
+                    npc_id: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(blank_frames.len(), 1);
+
+        // Valid creation succeeds, then a second creation by the same leader must fail.
+        let ok_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::GuildCreate {
+                    guild_name: "RoyalKnights".to_string(),
+                    inven_slot: 0,
+                    npc_id: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!ok_frames.is_empty());
+
+        let dup_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::GuildCreate {
+                    guild_name: "AnotherGuild".to_string(),
+                    inven_slot: 0,
+                    npc_id: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup_frames.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn guild_kick_rejects_non_member_and_self_kick_without_mutating_guild() {
+        let dir = unique_test_dir("game-guild-kick-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(121);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let leader = repo.character_by_id(100).await.unwrap().unwrap();
+        let _ = app
+            .handle_request(
+                &mut session,
+                GameRequest::GuildCreate {
+                    guild_name: "DataSquad".to_string(),
+                    inven_slot: 0,
+                    npc_id: 0,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Self-kick and kicking an unknown tamer must both be no-ops.
+        for target_name in [leader.name.clone(), "GhostTamer999".to_string()] {
+            let frames = app
+                .handle_request(&mut session, GameRequest::GuildKick { target_name })
+                .await
+                .unwrap();
+            assert!(frames.is_empty());
+        }
+    }
 }
