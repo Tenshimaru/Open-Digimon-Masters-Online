@@ -1970,3 +1970,109 @@ async fn empty_payload_for_payload_opcode_isolates_without_disrupting_sibling_cl
     fixture.assert_cleaned().await?;
     Ok(())
 }
+
+
+#[tokio::test]
+async fn valid_frame_followed_by_bad_checksum_isolates_without_disrupting_sibling_client()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_handles: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let next_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    let loop_app = fixture.app.clone();
+    let loop_broadcast = fixture.broadcast.clone();
+    let base_session = fixture.session.clone();
+    let loop_handles = server_handles.clone();
+    let accept_task = tokio::spawn(async move {
+        run_accept_loop(
+            listener,
+            async {
+                let _ = shutdown_rx.await;
+            },
+            move |socket, _peer_addr| {
+                let app = loop_app.clone();
+                let broadcast = loop_broadcast.clone();
+                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut session = base_session.clone();
+                session.handshake_seed = 600 + idx as i16;
+                let handle = tokio::spawn(async move {
+                    let _ = serve_client(socket, &app, &mut session, &broadcast).await;
+                });
+                loop_handles.lock().expect("handles lock").push(handle);
+            },
+        )
+        .await
+    });
+
+    let mut hs_reply = [0_u8; 16];
+    hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+    hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+    let mut channel_req = [0_u8; 10];
+    channel_req[..4].copy_from_slice(&10_u32.to_le_bytes());
+    channel_req[4..6].copy_from_slice(&1713_i16.to_le_bytes());
+    channel_req[6..10].copy_from_slice(&(10_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+    let mut bad_trailing = channel_req;
+    bad_trailing[6..10].copy_from_slice(&((10_u32 ^ 0x2B4D1A3C) ^ 1).to_le_bytes());
+
+    let mut coalesced = Vec::with_capacity(20);
+    coalesced.extend_from_slice(&channel_req);
+    coalesced.extend_from_slice(&bad_trailing);
+
+    let mut rogue = TcpStream::connect(addr).await?;
+    let mut greeting = [0_u8; 22];
+    rogue.read_exact(&mut greeting).await?;
+    rogue.write_all(&hs_reply).await?;
+    rogue.write_all(&coalesced).await?;
+    let mut rogue_reader = FrameReader::default();
+    let first_reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        rogue_reader.read_frame(&mut rogue),
+    )
+    .await
+    .expect("first valid reply timed out")?;
+    assert_eq!(PacketReader::from_frame(&first_reply)?.packet_type, 1006);
+    rogue.shutdown().await?;
+    drop(rogue);
+
+    let mut healthy = TcpStream::connect(addr).await?;
+    healthy.read_exact(&mut greeting).await?;
+    healthy.write_all(&hs_reply).await?;
+    healthy.write_all(&channel_req).await?;
+    let mut reply_reader = FrameReader::default();
+    let reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        reply_reader.read_frame(&mut healthy),
+    )
+    .await
+    .expect("healthy sibling reply timed out")?;
+    assert_eq!(PacketReader::from_frame(&reply)?.packet_type, 1006);
+    healthy.shutdown().await?;
+    drop(healthy);
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), accept_task)
+        .await
+        .expect("accept loop shutdown timed out")??;
+    let handles = std::mem::take(&mut *server_handles.lock().expect("handles lock"));
+    assert_eq!(handles.len(), 2);
+    for handle in handles {
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("server session task timed out")?;
+    }
+
+    let (received, rejected, _ticks, active) = fixture.broadcast.telemetry.snapshot();
+    assert!(received >= 4);
+    assert!(rejected >= 1, "expected >= 1 rejected frame, got {rejected}");
+    assert_eq!(active, 0);
+    fixture.assert_cleaned().await?;
+    Ok(())
+}
