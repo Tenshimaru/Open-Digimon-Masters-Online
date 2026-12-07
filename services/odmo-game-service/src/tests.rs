@@ -6061,3 +6061,149 @@ async fn four_concurrent_clients_staggered_heartbeats_and_disconnects_succeeds()
     fixture.assert_cleaned().await?;
     Ok(())
 }
+
+
+#[tokio::test]
+async fn mixed_valid_and_malformed_concurrent_burst_preserves_healthy_clients()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_handles: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let loop_app = fixture.app.clone();
+    let loop_broadcast = fixture.broadcast.clone();
+    let loop_handles = server_handles.clone();
+    let base_session = fixture.session.clone();
+    let accept_task = tokio::spawn(async move {
+        run_accept_loop(
+            listener,
+            async {
+                let _ = shutdown_rx.await;
+            },
+            move |socket, _addr| {
+                let app = loop_app.clone();
+                let broadcast = loop_broadcast.clone();
+                let mut session = base_session.clone();
+                let handle = tokio::spawn(async move {
+                    let _ = serve_client(socket, &app, &mut session, &broadcast).await;
+                });
+                loop_handles.lock().expect("handles lock").push(handle);
+            },
+        )
+        .await
+    });
+
+    let mut hs_16 = [0_u8; 16];
+    hs_16[..4].copy_from_slice(&16_u32.to_le_bytes());
+    hs_16[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    hs_16[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+    let mut chan_req = [0_u8; 10];
+    chan_req[..4].copy_from_slice(&10_u32.to_le_bytes());
+    chan_req[4..6].copy_from_slice(&1713_i16.to_le_bytes());
+    chan_req[6..10].copy_from_slice(&(10_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+    let mut bad_csum = chan_req;
+    bad_csum[6..10].copy_from_slice(&((10_u32 ^ 0x2B4D1A3C) ^ 0xFFFF_FFFF).to_le_bytes());
+
+    let mut oversized_hdr = [0_u8; 10];
+    oversized_hdr[..4].copy_from_slice(&10_000_000_u32.to_le_bytes());
+    oversized_hdr[4..6].copy_from_slice(&1713_i16.to_le_bytes());
+
+    let mut h1 = TcpStream::connect(addr).await?;
+    let mut h2 = TcpStream::connect(addr).await?;
+    let mut r1 = TcpStream::connect(addr).await?;
+    let mut r2 = TcpStream::connect(addr).await?;
+    let mut g = [0_u8; 22];
+    h1.read_exact(&mut g).await?;
+    h2.read_exact(&mut g).await?;
+    r1.read_exact(&mut g).await?;
+    r2.read_exact(&mut g).await?;
+
+    h1.write_all(&hs_16).await?;
+    h1.write_all(&chan_req).await?;
+    h2.write_all(&hs_16).await?;
+    h2.write_all(&chan_req).await?;
+    r1.write_all(&hs_16).await?;
+    r1.write_all(&bad_csum).await?;
+    let _ = r1.shutdown().await;
+    r2.write_all(&hs_16).await?;
+    r2.write_all(&oversized_hdr).await?;
+    let _ = r2.shutdown().await;
+
+    let mut h1_reader = FrameReader::default();
+    loop {
+        let reply = tokio::time::timeout(Duration::from_secs(5), h1_reader.read_frame(&mut h1))
+            .await
+            .expect("healthy1 first reply timed out")?;
+        let opcode = PacketReader::from_frame(&reply)?.packet_type;
+        if opcode == 1713 {
+            break;
+        }
+        assert_eq!(opcode, 1006);
+    }
+
+    let mut h2_reader = FrameReader::default();
+    loop {
+        let reply = tokio::time::timeout(Duration::from_secs(5), h2_reader.read_frame(&mut h2))
+            .await
+            .expect("healthy2 first reply timed out")?;
+        let opcode = PacketReader::from_frame(&reply)?.packet_type;
+        if opcode == 1713 {
+            break;
+        }
+        assert_eq!(opcode, 1006);
+    }
+
+    drop(r1);
+    drop(r2);
+
+    h1.write_all(&chan_req).await?;
+    h2.write_all(&chan_req).await?;
+    loop {
+        let reply = tokio::time::timeout(Duration::from_secs(5), h1_reader.read_frame(&mut h1))
+            .await
+            .expect("healthy1 second reply timed out")?;
+        let opcode = PacketReader::from_frame(&reply)?.packet_type;
+        if opcode == 1713 {
+            break;
+        }
+        assert_eq!(opcode, 1006);
+    }
+    loop {
+        let reply = tokio::time::timeout(Duration::from_secs(5), h2_reader.read_frame(&mut h2))
+            .await
+            .expect("healthy2 second reply timed out")?;
+        let opcode = PacketReader::from_frame(&reply)?.packet_type;
+        if opcode == 1713 {
+            break;
+        }
+        assert_eq!(opcode, 1006);
+    }
+
+    h1.shutdown().await?;
+    h2.shutdown().await?;
+    drop(h1);
+    drop(h2);
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), accept_task)
+        .await
+        .expect("accept loop shutdown timed out")??;
+    let handles = std::mem::take(&mut *server_handles.lock().expect("handles lock"));
+    assert_eq!(handles.len(), 4);
+    for handle in handles {
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("server session task timed out")?;
+    }
+
+    let (_received, _rejected, _ticks, active) = fixture.broadcast.telemetry.snapshot();
+    assert_eq!(active, 0);
+    fixture.assert_cleaned().await?;
+    Ok(())
+}
