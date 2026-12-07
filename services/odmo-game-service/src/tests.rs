@@ -5205,3 +5205,88 @@ async fn underflow_frame_length_rejection_preserves_authenticated_sibling_and_re
     fixture.assert_cleaned().await?;
     Ok(())
 }
+
+
+#[tokio::test]
+async fn client_write_half_close_after_request_delivers_reply_and_cleans_up() -> anyhow::Result<()>
+{
+    let fixture = GameFixture::new().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_handles: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let loop_app = fixture.app.clone();
+    let loop_broadcast = fixture.broadcast.clone();
+    let loop_handles = server_handles.clone();
+    let base_session = fixture.session.clone();
+    let accept_task = tokio::spawn(async move {
+        run_accept_loop(
+            listener,
+            async {
+                let _ = shutdown_rx.await;
+            },
+            move |socket, _addr| {
+                let app = loop_app.clone();
+                let broadcast = loop_broadcast.clone();
+                let mut session = base_session.clone();
+                let handle = tokio::spawn(async move {
+                    let _ = serve_client(socket, &app, &mut session, &broadcast).await;
+                });
+                loop_handles.lock().expect("handles lock").push(handle);
+            },
+        )
+        .await
+    });
+
+    let mut hs_16 = [0_u8; 16];
+    hs_16[..4].copy_from_slice(&16_u32.to_le_bytes());
+    hs_16[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    hs_16[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+    let mut chan_req = [0_u8; 10];
+    chan_req[..4].copy_from_slice(&10_u32.to_le_bytes());
+    chan_req[4..6].copy_from_slice(&1713_i16.to_le_bytes());
+    chan_req[6..10].copy_from_slice(&(10_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+    let mut client = TcpStream::connect(addr).await?;
+    let mut greeting = [0_u8; 22];
+    client.read_exact(&mut greeting).await?;
+    client.write_all(&hs_16).await?;
+    client.write_all(&chan_req).await?;
+    client.shutdown().await?;
+
+    let mut reader = FrameReader::default();
+    loop {
+        let reply = tokio::time::timeout(Duration::from_secs(5), reader.read_frame(&mut client))
+            .await
+            .expect("half-close reply timed out")?;
+        let opcode = PacketReader::from_frame(&reply)?.packet_type;
+        if opcode == 1713 {
+            break;
+        }
+        assert_eq!(opcode, 1006);
+    }
+    drop(client);
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), accept_task)
+        .await
+        .expect("accept loop shutdown timed out")??;
+    let handles = std::mem::take(&mut *server_handles.lock().expect("handles lock"));
+    assert_eq!(handles.len(), 1);
+    for handle in handles {
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("server session task timed out")?;
+    }
+
+    let (received, rejected, _ticks, active) = fixture.broadcast.telemetry.snapshot();
+    assert!(received >= 2);
+    assert_eq!(rejected, 0);
+    assert_eq!(active, 0);
+    fixture.assert_cleaned().await?;
+    Ok(())
+}
