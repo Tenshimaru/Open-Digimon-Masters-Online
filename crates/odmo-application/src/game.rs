@@ -765,6 +765,7 @@ impl PartyRecruitRegistry {
 type PendingSummonMap = HashMap<u64, (i16, i32, i32)>;
 type DailyCheckClaimMap = HashMap<(u64, i32), Vec<u8>>;
 type SkillCooldownMap = HashMap<(u64, i32), i32>;
+type MobKey = (i16, u8, u32);
 
 #[derive(Clone)]
 pub struct GameApplication {
@@ -781,6 +782,8 @@ pub struct GameApplication {
     daily_check_claims: Arc<RwLock<DailyCheckClaimMap>>,
     event_queue_members: Arc<RwLock<HashMap<i32, Vec<u64>>>>,
     skill_cooldowns: Arc<RwLock<SkillCooldownMap>>,
+    mob_respawn_deadlines: Arc<RwLock<HashMap<MobKey, i64>>>,
+    mob_aggro_targets: Arc<RwLock<HashMap<MobKey, u64>>>,
     game_server_address: String,
     game_server_port: i32,
 }
@@ -847,6 +850,8 @@ impl GameApplication {
             daily_check_claims: Arc::new(RwLock::new(HashMap::new())),
             event_queue_members: Arc::new(RwLock::new(HashMap::new())),
             skill_cooldowns: Arc::new(RwLock::new(HashMap::new())),
+            mob_respawn_deadlines: Arc::new(RwLock::new(HashMap::new())),
+            mob_aggro_targets: Arc::new(RwLock::new(HashMap::new())),
             game_server_address: "127.0.0.1".to_string(),
             game_server_port: 7003,
         }
@@ -7279,8 +7284,25 @@ impl GameApplication {
 
         if lethal {
             session.viewed_mobs.remove(&mob.id);
-        } else if let Some(viewed) = session.viewed_mobs.get_mut(&mob.id) {
-            viewed.current_hp = new_hp;
+            let mob_key = (mob.map_id, mob.channel, mob.handler);
+            self.mob_aggro_targets
+                .write()
+                .expect("mob aggro poisoned")
+                .remove(&mob_key);
+            if mob.respawn {
+                self.mob_respawn_deadlines
+                    .write()
+                    .expect("mob respawn poisoned")
+                    .insert(mob_key, (current_unix_timestamp() as i64).saturating_add(30));
+            }
+        } else {
+            self.mob_aggro_targets
+                .write()
+                .expect("mob aggro poisoned")
+                .insert((mob.map_id, mob.channel, mob.handler), character.id);
+            if let Some(viewed) = session.viewed_mobs.get_mut(&mob.id) {
+                viewed.current_hp = new_hp;
+            }
         }
 
         let mut session_packets: Vec<Vec<u8>> = Vec::new();
@@ -9623,6 +9645,86 @@ impl GameApplication {
             }
             .encode(),
         ])
+    }
+
+    /// Advances world mob respawn timers and leashes pulled mobs back to their spawn origin.
+    pub async fn tick_world_mobs(
+        &self,
+        map_id: i16,
+        channel: u8,
+        now_unix: i64,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        const MOB_LEASH_DISTANCE: i64 = 2_500;
+        const BOSS_MAX_HP_THRESHOLD: i32 = 10_000;
+
+        let mobs = self
+            .repository
+            .mobs_by_map(map_id, channel)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        let mut packets = Vec::new();
+        for mut mob in mobs {
+            let mob_key = (map_id, channel, mob.handler);
+            if mob.current_hp <= 0 {
+                if !mob.respawn {
+                    continue;
+                }
+                let ready = self
+                    .mob_respawn_deadlines
+                    .read()
+                    .expect("mob respawn poisoned")
+                    .get(&mob_key)
+                    .copied()
+                    .map(|deadline| now_unix >= deadline)
+                    .unwrap_or(true);
+                if !ready {
+                    continue;
+                }
+                self.mob_respawn_deadlines
+                    .write()
+                    .expect("mob respawn poisoned")
+                    .remove(&mob_key);
+                self.mob_aggro_targets
+                    .write()
+                    .expect("mob aggro poisoned")
+                    .remove(&mob_key);
+                self.repository
+                    .update_mob_hp(map_id, channel, mob.handler, mob.max_hp)
+                    .await
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                mob.current_hp = mob.max_hp;
+                mob.x = mob.previous_x;
+                mob.y = mob.previous_y;
+                let is_boss = mob.max_hp >= BOSS_MAX_HP_THRESHOLD;
+                let boss_name = mob.name.clone();
+                packets.push(LoadMobsPacket { mob }.encode());
+                if is_boss {
+                    let mut writer = odmo_protocol::writer::PacketWriter::new(1060);
+                    writer.write_modern_utf8_string(&format!("{boss_name} has appeared."));
+                    packets.push(writer.finalize());
+                }
+                continue;
+            }
+
+            if map_distance(mob.x, mob.y, mob.previous_x, mob.previous_y) > MOB_LEASH_DISTANCE {
+                self.mob_aggro_targets
+                    .write()
+                    .expect("mob aggro poisoned")
+                    .remove(&mob_key);
+                if mob.current_hp < mob.max_hp {
+                    self.repository
+                        .update_mob_hp(map_id, channel, mob.handler, mob.max_hp)
+                        .await
+                        .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                    mob.current_hp = mob.max_hp;
+                }
+                mob.x = mob.previous_x;
+                mob.y = mob.previous_y;
+                packets.push(LoadMobsPacket { mob }.encode());
+            }
+        }
+        Ok(packets)
     }
 
     /// Returns active `(skill_id, end_timestamp)` cooldown pairs for `character_id`.
@@ -25626,5 +25728,94 @@ mod tests {
         assert_eq!(after.active_buffs[0].buff_id, 502);
         assert_eq!(after.current_hp, 200);
         assert_eq!(after.current_ds, 100);
+    }
+
+    #[tokio::test]
+    async fn tick_world_mobs_respawns_dead_mobs_and_leashes_pulled_mobs() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let boss_handler = 88_001u32;
+        let leash_handler = 88_002u32;
+        {
+            let mut mobs = repo.mobs_by_map.write().unwrap();
+            let entry = mobs.entry((3, 0)).or_default();
+            entry.push(odmo_types::MobSummary {
+                id: 88_001,
+                map_id: 3,
+                channel: 0,
+                handler: boss_handler,
+                type_id: 31_001,
+                model: 31_001,
+                name: "BossMon".to_string(),
+                level: 50,
+                x: 10_000,
+                y: 10_000,
+                previous_x: 10_000,
+                previous_y: 10_000,
+                current_hp: 0,
+                max_hp: 20_000,
+                grow_stack: 0,
+                disposed_objects: 0,
+                respawn: true,
+                active_debuffs: Vec::new(),
+            });
+            entry.push(odmo_types::MobSummary {
+                id: 88_002,
+                map_id: 3,
+                channel: 0,
+                handler: leash_handler,
+                type_id: 31_002,
+                model: 31_002,
+                name: "LeashMon".to_string(),
+                level: 10,
+                x: 15_000,
+                y: 15_000,
+                previous_x: 10_000,
+                previous_y: 10_000,
+                current_hp: 50,
+                max_hp: 500,
+                grow_stack: 0,
+                disposed_objects: 0,
+                respawn: true,
+                active_debuffs: Vec::new(),
+            });
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("mob-respawn-and-leash"),
+            },
+            repo.clone(),
+        )
+        .await;
+        app.mob_respawn_deadlines
+            .write()
+            .unwrap()
+            .insert((3, 0, boss_handler), 1_000);
+        app.mob_aggro_targets
+            .write()
+            .unwrap()
+            .insert((3, 0, leash_handler), 100);
+
+        // Before deadline: boss stays dead, pulled mob is leashed & healed to full HP.
+        let early = app.tick_world_mobs(3, 0, 999).await.unwrap();
+        assert_eq!(early.len(), 1);
+        assert!(!app.mob_aggro_targets.read().unwrap().contains_key(&(3, 0, leash_handler)));
+        let mobs_mid = repo.mobs_by_map(3, 0).await.unwrap();
+        assert_eq!(
+            mobs_mid.iter().find(|m| m.handler == boss_handler).unwrap().current_hp,
+            0
+        );
+        assert_eq!(
+            mobs_mid.iter().find(|m| m.handler == leash_handler).unwrap().current_hp,
+            500
+        );
+
+        // At deadline: boss respawns at full HP and emits LoadMobs + boss spawn notice (1060).
+        let late = app.tick_world_mobs(3, 0, 1_000).await.unwrap();
+        assert!(late.iter().any(|frame| PacketReader::from_frame(frame).unwrap().packet_type == 1060));
+        let mobs_after = repo.mobs_by_map(3, 0).await.unwrap();
+        assert_eq!(
+            mobs_after.iter().find(|m| m.handler == boss_handler).unwrap().current_hp,
+            20_000
+        );
     }
 }
