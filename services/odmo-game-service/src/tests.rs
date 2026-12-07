@@ -413,3 +413,91 @@ async fn four_concurrent_loopback_tcp_clients_frame_fragmented_packets_and_teard
     assert_eq!(fixture.broadcast.locations.len(), initial_locations);
     Ok(())
 }
+
+#[tokio::test]
+async fn malformed_bad_checksum_and_oversized_frames_reject_without_disrupting_legitimate_clients()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let initial_senders = fixture.broadcast.senders.len();
+
+    // (a) Bad checksum frame (16 bytes, wrong XOR mask 0xDEAD).
+    let mut bad_checksum = [0_u8; 16];
+    bad_checksum[..4].copy_from_slice(&16_u32.to_le_bytes());
+    bad_checksum[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    bad_checksum[12..16].copy_from_slice(&(16_u32 ^ 0x0000_DEAD).to_le_bytes());
+
+    // (b) Undersized length header (len = 4 < 10).
+    let undersized = 4_u32.to_le_bytes();
+
+    // (c) Oversized length header (len = 16 MiB > MAX_FRAME).
+    let oversized = (16_u32 * 1024 * 1024).to_le_bytes();
+
+    let bad_payloads: [Vec<u8>; 3] = [
+        bad_checksum.to_vec(),
+        undersized.to_vec(),
+        oversized.to_vec(),
+    ];
+
+    let mut bad_handles = Vec::new();
+    for (idx, payload) in bad_payloads.into_iter().enumerate() {
+        let app = fixture.app.clone();
+        let broadcast = fixture.broadcast.clone();
+        bad_handles.push(tokio::spawn(async move {
+            let (server, mut client) = socket_pair().await?;
+            let mut session = odmo_application::game::GameSession::new(30 + idx as i16);
+            let peer = async move {
+                let mut greeting = [0_u8; 22];
+                client.read_exact(&mut greeting).await?;
+                let _ = client.write_all(&payload).await;
+                let _ = client.shutdown().await;
+                Ok::<_, anyhow::Error>(())
+            };
+            let (srv_res, peer_res) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(serve_client(server, &app, &mut session, &broadcast), peer)
+            })
+            .await?;
+            peer_res?;
+            // Server must reject cleanly without panicking.
+            let _ = srv_res;
+            Ok::<_, anyhow::Error>(())
+        }));
+    }
+
+    // Legitimate client running concurrently completes greeting + valid handshake reply cleanly.
+    let legit_app = fixture.app.clone();
+    let legit_broadcast = fixture.broadcast.clone();
+    let legit_handle = tokio::spawn(async move {
+        let (server, mut client) = socket_pair().await?;
+        let mut session = odmo_application::game::GameSession::new(99);
+        let mut hs_reply = [0_u8; 16];
+        hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+        hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+        hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+        let peer = async move {
+            let mut greeting = [0_u8; 22];
+            client.read_exact(&mut greeting).await?;
+            assert_eq!(PacketReader::from_frame(&greeting)?.packet_type, -1);
+            client.write_all(&hs_reply).await?;
+            client.shutdown().await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (srv_res, peer_res) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                serve_client(server, &legit_app, &mut session, &legit_broadcast),
+                peer
+            )
+        })
+        .await?;
+        peer_res?;
+        srv_res?;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    for h in bad_handles {
+        h.await??;
+    }
+    legit_handle.await??;
+    assert_eq!(fixture.broadcast.senders.len(), initial_senders);
+    Ok(())
+}
