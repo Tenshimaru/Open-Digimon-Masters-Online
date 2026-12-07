@@ -319,4 +319,36 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn handshake_greeting_and_client_reply_enforce_exact_wire_boundaries_and_checksums() {
+        // 1. Exact 22-byte modern server greeting (Opcode -1, 12B zero payload, Checksum = 22 ^ 0x2B4D1A3C).
+        let mut greeting = [0u8; 22];
+        greeting[0..4].copy_from_slice(&22u32.to_le_bytes());
+        greeting[4..6].copy_from_slice(&(-1i16).to_le_bytes());
+        greeting[18..22].copy_from_slice(&(22u32 ^ 0x2B4D1A3C).to_le_bytes());
+        let parsed_greeting = PacketReader::from_frame(&greeting).expect("valid 22B greeting");
+        assert_eq!(parsed_greeting.packet_type, -1);
+        assert_eq!(parsed_greeting.payload.len(), 12);
+
+        // 2. Valid 16-byte and 30-byte modern client handshake replies (Opcode -2).
+        for total_len in [16usize, 30usize] {
+            let mut reply = vec![0u8; total_len];
+            reply[0..4].copy_from_slice(&(total_len as u32).to_le_bytes());
+            reply[4..6].copy_from_slice(&(-2i16).to_le_bytes());
+            reply[total_len - 4..total_len]
+                .copy_from_slice(&((total_len as u32) ^ 0x2B4D1A3C).to_le_bytes());
+            let parsed = PacketReader::from_frame(&reply).expect("valid handshake reply");
+            assert_eq!(parsed.packet_type, -2);
+            assert_eq!(parsed.payload.len(), total_len - 10);
+        }
+
+        // 3. Truncated and bad-checksum handshake frames are strictly rejected.
+        for bad_len in [0usize, 5, 9, 15, 21] {
+            assert!(PacketReader::from_frame(&greeting[..bad_len]).is_err());
+        }
+        let mut bad_csum = greeting;
+        bad_csum[21] ^= 0x01;
+        assert!(PacketReader::from_frame(&bad_csum).is_err());
+    }
 }
