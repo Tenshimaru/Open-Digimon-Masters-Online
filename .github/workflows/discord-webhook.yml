@@ -10,25 +10,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: tristanbudd/discord-commit-github-action@master
         with:
-          webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
 
-          embed-title: "New Commit"
-          embed-description: "A new commit was pushed to Open Digimon Masters Online."
-          embed-colour: "#7289DA"
-          embed-author-name: "Tenshimaru"
-          embed-author-icon-url: "https://avatars.githubusercontent.com/u/61519926?v=4"
-          embed-thumbnail-url: "https://avatars.githubusercontent.com/u/61519926?v=4"
-          embed-image-url: "https://raw.githubusercontent.com/Tenshimaru/OpenDigimonMastersOnline/main/img/ODMO.png"
-          embed-footer-text: "Open Digimon Masters Online"
-          embed-footer-icon-url: "https://odmo.dev/img/ODMO%20Icon.png"
-          embed-footer-timestamp: "true"
-          show-commit-message: "true"
-          colour-changes: "true"
-          show-changed-files: "true"
-          show-commit-branch: "true"
-          show-commit-author: "true"
-          show-commit-link: "true"
+      - name: Send Discord notification for each commit
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          EMBED_TITLE: "New Commit"
+          EMBED_DESCRIPTION: "A new commit was pushed to Open Digimon Masters Online."
+          EMBED_COLOUR: "#7289DA"
+          COLOUR_CHANGES: "true"
+          EMBED_AUTHOR_NAME: "Tenshimaru"
+          EMBED_AUTHOR_ICON_URL: "https://avatars.githubusercontent.com/u/61519926?v=4"
+          EMBED_THUMBNAIL_URL: "https://avatars.githubusercontent.com/u/61519926?v=4"
+          EMBED_IMAGE_URL: "https://raw.githubusercontent.com/Tenshimaru/OpenDigimonMastersOnline/main/img/ODMO.png"
+          EMBED_FOOTER_TEXT: "Open Digimon Masters Online"
+          EMBED_FOOTER_ICON_URL: "https://odmo.dev/img/ODMO%20Icon.png"
+        run: node .github/hooks/discord-commit-notify.mjs
