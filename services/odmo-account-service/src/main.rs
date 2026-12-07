@@ -66,31 +66,29 @@ async fn main() -> anyhow::Result<()> {
 
     info!("account service listening on {bind}");
 
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let (socket, address) = accepted?;
-                info!("accepted account connection from {address}");
-
-                let app = app.clone();
-                let telemetry = telemetry.clone();
-                let mut session = session_factory.create();
-
-                tokio::spawn(async move {
-                    if let Err(error) = serve_client(socket, &app, &mut session, &telemetry).await {
-                        error!("client session ended with error: {error:#}");
-                    }
-                });
+    run_accept_loop(
+        listener,
+        async {
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                warn!("failed waiting for shutdown signal: {error}");
             }
-            signal = tokio::signal::ctrl_c() => {
-                if let Err(error) = signal {
-                    warn!("failed waiting for shutdown signal: {error}");
+            info!("shutdown signal received; stopping account service");
+        },
+        |socket, address| {
+            info!("accepted account connection from {address}");
+
+            let app = app.clone();
+            let telemetry = telemetry.clone();
+            let mut session = session_factory.create();
+
+            tokio::spawn(async move {
+                if let Err(error) = serve_client(socket, &app, &mut session, &telemetry).await {
+                    error!("client session ended with error: {error:#}");
                 }
-                info!("shutdown signal received; stopping account service");
-                break;
-            }
-        }
-    }
+            });
+        },
+    )
+    .await?;
 
     let (frames_received, frames_rejected, active_connections) = telemetry.snapshot();
     info!(
@@ -109,6 +107,29 @@ async fn main() -> anyhow::Result<()> {
             "account service shutdown drain complete"
         );
         pg.pool().close().await;
+    }
+    Ok(())
+}
+
+async fn run_accept_loop<F>(
+    listener: TcpListener,
+    shutdown: impl std::future::Future<Output = ()>,
+    mut on_accept: F,
+) -> anyhow::Result<()>
+where
+    F: FnMut(TcpStream, std::net::SocketAddr),
+{
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (socket, address) = accepted?;
+                on_accept(socket, address);
+            }
+            () = &mut shutdown => {
+                break;
+            }
+        }
     }
     Ok(())
 }
@@ -384,5 +405,44 @@ mod tests {
             assert_eq!(telemetry.snapshot(), (1, 1, 1));
         }
         assert_eq!(telemetry.snapshot(), (1, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn accept_loop_cancels_cleanly_on_shutdown_signal_and_flushes_telemetry()
+    -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let telemetry = std::sync::Arc::new(ServiceTelemetry::default());
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut accepted_tx = Some(accepted_tx);
+
+        let loop_telemetry = telemetry.clone();
+        let server_task = tokio::spawn(async move {
+            run_accept_loop(
+                listener,
+                async {
+                    let _ = shutdown_rx.await;
+                },
+                move |_socket, _addr| {
+                    let _guard = loop_telemetry.track_connection();
+                    loop_telemetry.record_frame_received();
+                    if let Some(tx) = accepted_tx.take() {
+                        let _ = tx.send(());
+                    }
+                },
+            )
+            .await
+        });
+
+        let client = TcpStream::connect(addr).await?;
+        accepted_rx.await.expect("connection accepted");
+        drop(client);
+
+        let _ = shutdown_tx.send(());
+        server_task.await??;
+
+        assert_eq!(telemetry.snapshot(), (1, 0, 0));
+        Ok(())
     }
 }
