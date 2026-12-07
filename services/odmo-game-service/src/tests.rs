@@ -360,3 +360,56 @@ async fn world_tick_scheduler_ticks_active_maps_and_shuts_down_cleanly() -> anyh
         .expect("world tick task should shut down promptly")?;
     Ok(())
 }
+
+#[tokio::test]
+async fn four_concurrent_loopback_tcp_clients_frame_fragmented_packets_and_teardown_cleanly()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let initial_senders = fixture.broadcast.senders.len();
+    let initial_locations = fixture.broadcast.locations.len();
+    let mut handles = Vec::new();
+
+    for client_idx in 0..4i16 {
+        let app = fixture.app.clone();
+        let broadcast = fixture.broadcast.clone();
+        handles.push(tokio::spawn(async move {
+            let (server, mut client) = socket_pair().await?;
+            let mut session = odmo_application::game::GameSession::new(client_idx + 10);
+
+            // Build a valid 16-byte handshake reply frame (opcode -2, checksum = 16 ^ 0x2B4D1A3C).
+            let mut hs_reply = [0_u8; 16];
+            hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+            hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+            hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+            let peer = async move {
+                let mut greeting = [0_u8; 22];
+                client.read_exact(&mut greeting).await?;
+                assert_eq!(PacketReader::from_frame(&greeting)?.packet_type, -1);
+
+                // Send fragmented bytes across 3 TCP writes, then shut down cleanly.
+                client.write_all(&hs_reply[..3]).await?;
+                client.write_all(&hs_reply[3..11]).await?;
+                client.write_all(&hs_reply[11..]).await?;
+                client.shutdown().await?;
+                Ok::<_, anyhow::Error>(())
+            };
+
+            let (srv_res, peer_res) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(serve_client(server, &app, &mut session, &broadcast), peer)
+            })
+            .await?;
+            peer_res?;
+            srv_res?;
+            Ok::<_, anyhow::Error>(())
+        }));
+    }
+
+    for handle in handles {
+        handle.await??;
+    }
+
+    assert_eq!(fixture.broadcast.senders.len(), initial_senders);
+    assert_eq!(fixture.broadcast.locations.len(), initial_locations);
+    Ok(())
+}
