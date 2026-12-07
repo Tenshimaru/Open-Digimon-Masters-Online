@@ -158,6 +158,43 @@ impl Feature14Repository for PgRepository {
             Ok(row.used_count)
         
     }
+
+    async fn add_arena_daily_points(
+        &self,
+        character_id: u64,
+        delta: i32,
+    ) -> anyhow::Result<Option<i32>> {
+        Ok(Some(PgRepository::add_arena_daily_points(self, character_id, delta).await?))
+    }
+
+    async fn get_arena_daily_points(&self, character_id: u64) -> anyhow::Result<Option<i32>> {
+        Ok(Some(PgRepository::get_arena_daily_points(self, character_id).await?))
+    }
+
+    async fn list_arena_daily_rankings(
+        &self,
+        limit: i64,
+    ) -> anyhow::Result<Option<Vec<(u64, i32)>>> {
+        Ok(Some(PgRepository::list_arena_daily_rankings(self, limit).await?))
+    }
+
+    async fn get_daily_check_bitmap(
+        &self,
+        character_id: u64,
+        event_id: i32,
+    ) -> anyhow::Result<Option<u64>> {
+        Ok(Some(PgRepository::get_daily_check_bitmap(self, character_id, event_id).await?))
+    }
+
+    async fn set_daily_check_bitmap(
+        &self,
+        character_id: u64,
+        event_id: i32,
+        bitmap: u64,
+    ) -> anyhow::Result<bool> {
+        PgRepository::set_daily_check_bitmap(self, character_id, event_id, bitmap).await?;
+        Ok(true)
+    }
 }
 
 impl PgRepository {
