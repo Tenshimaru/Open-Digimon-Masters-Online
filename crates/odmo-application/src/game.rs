@@ -8709,7 +8709,9 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        if let Ok(qid) = i32::try_from(quest_id) {
+        if let Ok(qid) = i32::try_from(quest_id)
+            && qid > 0
+        {
             let mut progress = character.quest_progress;
             set_quest_completed(&mut progress, qid);
             self.repository
@@ -27467,5 +27469,164 @@ mod tests {
             (after.map_id, after.x, after.y),
             (before.map_id, before.x, before.y)
         );
+    }
+
+    #[tokio::test]
+    async fn quest_update_rejects_out_of_range_cond_index_and_unaccepted_quest() {
+        let dir = unique_test_dir("game-quest-update-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(102);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 4993 })
+            .await
+            .unwrap();
+
+        for bad_cond in [5_u8, 255_u8] {
+            let frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::QuestUpdate {
+                        quest_id: 4993,
+                        cond_index: bad_cond,
+                        value: 1,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(frames.is_empty());
+        }
+
+        let unaccepted = app
+            .handle_request(
+                &mut session,
+                GameRequest::QuestUpdate {
+                    quest_id: 4994,
+                    cond_index: 0,
+                    value: 1,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(unaccepted.is_empty());
+
+        let ch = repo.character_by_id(100).await.unwrap().unwrap();
+        let q = ch
+            .quest_progress
+            .in_progress
+            .iter()
+            .find(|q| q.quest_id == 4993)
+            .unwrap();
+        assert_eq!(q.goals, [0; 5]);
+    }
+
+    #[tokio::test]
+    async fn quest_give_up_removes_only_target_quest_and_ignores_missing_id() {
+        let dir = unique_test_dir("game-quest-giveup");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(103);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 4991 })
+            .await
+            .unwrap();
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 4992 })
+            .await
+            .unwrap();
+
+        app.handle_request(&mut session, GameRequest::QuestGiveUp { quest_id: 9999 })
+            .await
+            .unwrap();
+        let after_missing = repo.character_by_id(100).await.unwrap().unwrap();
+        assert!(after_missing.quest_progress.in_progress.iter().any(|q| q.quest_id == 4991));
+        assert!(after_missing.quest_progress.in_progress.iter().any(|q| q.quest_id == 4992));
+
+        app.handle_request(&mut session, GameRequest::QuestGiveUp { quest_id: 4991 })
+            .await
+            .unwrap();
+        let after_remove = repo.character_by_id(100).await.unwrap().unwrap();
+        assert!(!after_remove.quest_progress.in_progress.iter().any(|q| q.quest_id == 4991));
+        assert!(after_remove.quest_progress.in_progress.iter().any(|q| q.quest_id == 4992));
+    }
+
+    #[tokio::test]
+    async fn quest_achievement_ignores_zero_quest_id_and_marks_positive_id_completed() {
+        let dir = unique_test_dir("game-quest-ach");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(104);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo
+            .character_by_id(100)
+            .await
+            .unwrap()
+            .unwrap()
+            .quest_progress
+            .completed_data;
+        app.handle_request(
+            &mut session,
+            GameRequest::QuestAchievement {
+                quest_id: 0,
+                server_time: 0,
+                elapsed: 0,
+            },
+        )
+        .await
+        .unwrap();
+        let after_zero = repo
+            .character_by_id(100)
+            .await
+            .unwrap()
+            .unwrap()
+            .quest_progress
+            .completed_data;
+        assert_eq!(after_zero, before);
+
+        app.handle_request(
+            &mut session,
+            GameRequest::QuestAchievement {
+                quest_id: 4990,
+                server_time: 0,
+                elapsed: 0,
+            },
+        )
+        .await
+        .unwrap();
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 4990 })
+            .await
+            .unwrap();
+        let after_pos = repo.character_by_id(100).await.unwrap().unwrap();
+        assert!(quest_completed(&after_pos.quest_progress, 4990));
+        assert!(!after_pos.quest_progress.in_progress.iter().any(|q| q.quest_id == 4990));
+    }
+
+    #[tokio::test]
+    async fn change_channel_rejects_unavailable_channel_without_mutating_character() {
+        let dir = unique_test_dir("game-chan-reject");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(105);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before_channel = repo.character_by_id(100).await.unwrap().unwrap().channel;
+        let frames = app
+            .handle_request(&mut session, GameRequest::ChangeChannel { channel: 99 })
+            .await
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(PacketReader::from_frame(&frames[0]).unwrap().packet_type, 1710);
+        let after_channel = repo.character_by_id(100).await.unwrap().unwrap().channel;
+        assert_eq!(after_channel, before_channel);
     }
 }
