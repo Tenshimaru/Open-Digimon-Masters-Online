@@ -3009,4 +3009,135 @@ mod tests {
         assert_eq!(active, 0);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn concurrent_bad_checksum_flood_isolates_from_dual_healthy_clients() -> anyhow::Result<()>
+    {
+        let test_dir = std::env::temp_dir().join(format!(
+            "odmo-character-flood-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let repo = std::sync::Arc::new(odmo_persistence::JsonRepository::open_or_create(
+            test_dir.join("db.json"),
+        )?);
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7607,
+                },
+                portal_state_dir: test_dir.join("portal"),
+            },
+            repo.clone(),
+            repo,
+        );
+        let session_factory = CharacterSessionFactory::new();
+        let telemetry = std::sync::Arc::new(ServiceTelemetry::default());
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_handles: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let loop_app = app.clone();
+        let loop_telemetry = telemetry.clone();
+        let loop_handles = server_handles.clone();
+        let accept_task = tokio::spawn(async move {
+            run_accept_loop(
+                listener,
+                async {
+                    let _ = shutdown_rx.await;
+                },
+                move |socket, _addr| {
+                    let app = loop_app.clone();
+                    let telemetry = loop_telemetry.clone();
+                    let mut session = session_factory.create();
+                    session.account_id = Some(1);
+                    let handle = tokio::spawn(async move {
+                        let _ = serve_client(socket, &app, &mut session, &telemetry).await;
+                    });
+                    loop_handles.lock().expect("handles lock").push(handle);
+                },
+            )
+            .await
+        });
+
+        let mut hs_reply = [0_u8; 16];
+        hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+        hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+        hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+        let name = b"FloodSafe";
+        let total_len = 10 + 2 + name.len();
+        let mut name_req = Vec::with_capacity(total_len);
+        name_req.extend_from_slice(&(total_len as u32).to_le_bytes());
+        name_req.extend_from_slice(&1302_i16.to_le_bytes());
+        name_req.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        name_req.extend_from_slice(name);
+        name_req.extend_from_slice(&((total_len as u32) ^ 0x2B4D1A3C).to_le_bytes());
+
+        let mut bad_frame = [0_u8; 10];
+        bad_frame[..4].copy_from_slice(&10_u32.to_le_bytes());
+        bad_frame[4..6].copy_from_slice(&1302_i16.to_le_bytes());
+        bad_frame[6..10].copy_from_slice(&((10_u32 ^ 0x2B4D1A3C) ^ 1).to_le_bytes());
+
+        let mut tasks = Vec::with_capacity(6);
+        for _ in 0..4 {
+            tasks.push(tokio::spawn(async move {
+                let mut c = TcpStream::connect(addr).await?;
+                let mut g = [0_u8; 22];
+                c.read_exact(&mut g).await?;
+                c.write_all(&hs_reply).await?;
+                c.write_all(&bad_frame).await?;
+                c.shutdown().await?;
+                Ok::<(), anyhow::Error>(())
+            }));
+        }
+        for _ in 0..2 {
+            let req = name_req.clone();
+            tasks.push(tokio::spawn(async move {
+                let mut c = TcpStream::connect(addr).await?;
+                let mut g = [0_u8; 22];
+                c.read_exact(&mut g).await?;
+                c.write_all(&hs_reply).await?;
+                for _ in 0..2 {
+                    c.write_all(&req).await?;
+                    let r = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        read_frame(&mut c),
+                    )
+                    .await
+                    .expect("healthy client reply timed out")?;
+                    assert_eq!(PacketReader::from_frame(&r)?.packet_type, 1302);
+                }
+                c.shutdown().await?;
+                Ok::<(), anyhow::Error>(())
+            }));
+        }
+        for task in tasks {
+            task.await??;
+        }
+
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(5), accept_task)
+            .await
+            .expect("accept loop shutdown timed out")??;
+        let handles = std::mem::take(&mut *server_handles.lock().expect("handles lock"));
+        assert_eq!(handles.len(), 6);
+        for handle in handles {
+            tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+                .await
+                .expect("server session task timed out")?;
+        }
+
+        let (received, rejected, active) = telemetry.snapshot();
+        assert!(received >= 10, "expected >= 10 valid frames, got {received}");
+        assert!(rejected >= 4, "expected >= 4 rejected frames, got {rejected}");
+        assert_eq!(active, 0);
+        Ok(())
+    }
 }
