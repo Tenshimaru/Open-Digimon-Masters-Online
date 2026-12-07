@@ -3521,12 +3521,17 @@ impl GameApplication {
                 inven_slot: _,
                 new_name,
             } => self.handle_tamer_name_change(session, new_name).await,
-            GameRequest::RareMachineOpen { npc_idx: _ } => Ok(vec![]),
+            GameRequest::RareMachineOpen { npc_idx } => {
+                self.handle_rare_machine_open(session, npc_idx).await
+            }
             GameRequest::RareMachineRun {
-                npc_idx: _,
-                inven_idx: _,
-                reset_count: _,
-            } => Ok(vec![]),
+                npc_idx,
+                inven_idx,
+                reset_count,
+            } => {
+                self.handle_rare_machine_run(session, npc_idx, inven_idx, reset_count)
+                    .await
+            }
             // Party lifecycle handlers
             GameRequest::PartyInvite { target_name } => {
                 self.handle_party_invite(session, target_name).await
@@ -9547,6 +9552,142 @@ impl GameApplication {
             LoadInventoryPacket {
                 inventory,
                 inventory_type: inv_type,
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_rare_machine_open(
+        &self,
+        session: &GameSession,
+        npc_idx: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        if npc_idx == 0 {
+            return Ok(vec![
+                odmo_protocol::game::GotchaMachineItemResultPacket {
+                    result: 1,
+                    detail: None,
+                }
+                .encode(),
+            ]);
+        }
+        let character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+        Ok(vec![
+            odmo_protocol::game::GotchaMachineItemResultPacket {
+                result: 0,
+                detail: Some(odmo_protocol::game::GotchaMachineDetail {
+                    money: character.inventory_bits.max(0) as u64,
+                    rows: Vec::new(),
+                    bonus_flag: 0,
+                    bonuses: None,
+                }),
+            }
+            .encode(),
+        ])
+    }
+
+    async fn handle_rare_machine_run(
+        &self,
+        session: &GameSession,
+        npc_idx: u32,
+        inven_idx: u32,
+        reset_count: u32,
+    ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut character = self
+            .repository
+            .character_by_id(character_id)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let slot_idx = inven_idx as usize;
+        if npc_idx == 0
+            || slot_idx >= character.inventory.items.len()
+            || character.inventory.items[slot_idx].item_id <= 0
+            || character.inventory.items[slot_idx].amount <= 0
+        {
+            return Ok(vec![
+                odmo_protocol::game::GotchaMachineItemResultPacket {
+                    result: 1,
+                    detail: None,
+                }
+                .encode(),
+            ]);
+        }
+
+        let mut next_inventory = character.inventory.clone();
+        if consume_inventory_item_at(&mut next_inventory, slot_idx, 1).is_none() {
+            return Ok(vec![
+                odmo_protocol::game::GotchaMachineItemResultPacket {
+                    result: 1,
+                    detail: None,
+                }
+                .encode(),
+            ]);
+        }
+
+        let rewards = self
+            .repository
+            .random_box_rewards()
+            .await
+            .unwrap_or_default();
+        let (reward_item_id, reward_count): (i32, u16) = if !rewards.is_empty() {
+            let pick = (npc_idx as usize).wrapping_add(reset_count as usize) % rewards.len();
+            let entry = &rewards[pick];
+            (entry.item_id.max(1), entry.amount.max(1))
+        } else {
+            (66_001, 1)
+        };
+
+        if !add_stackable_inventory_item(&mut next_inventory, reward_item_id, i32::from(reward_count))
+        {
+            return Ok(vec![
+                odmo_protocol::game::GotchaMachineItemResultPacket {
+                    result: 2,
+                    detail: None,
+                }
+                .encode(),
+            ]);
+        }
+
+        let reward_slot = next_inventory
+            .items
+            .iter()
+            .position(|item| item.item_id == reward_item_id)
+            .unwrap_or(0) as u16;
+        character.inventory = next_inventory.clone();
+        self.repository
+            .update_inventory(character_id, next_inventory.clone())
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        Ok(vec![
+            odmo_protocol::game::GotchaMachineItemResultPacket {
+                result: 0,
+                detail: Some(odmo_protocol::game::GotchaMachineDetail {
+                    money: character.inventory_bits.max(0) as u64,
+                    rows: vec![odmo_protocol::game::GotchaMachineRow {
+                        item: reward_item_id as u32,
+                        slot: reward_slot,
+                        count: reward_count,
+                        rate: 100,
+                        flag: 0,
+                    }],
+                    bonus_flag: 0,
+                    bonuses: None,
+                }),
+            }
+            .encode(),
+            LoadInventoryPacket {
+                inventory: next_inventory,
+                inventory_type: InventoryType::Inventory,
             }
             .encode(),
         ])
@@ -24885,5 +25026,72 @@ mod tests {
         let sock_id = app.handle_item_socket_identify(&session, 0).await.unwrap();
         assert_eq!(sock_id.len(), 1);
         assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory_bits, 200);
+    }
+
+    #[tokio::test]
+    async fn rare_machine_run_consumes_ticket_grants_reward_and_rejects_empty_slot() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.inventory.items[0] = odmo_types::ItemRecord::new(66_010, 2);
+            ch.inventory.items[1] = odmo_types::ItemRecord::default();
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("rare-machine-gotcha"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+
+        // Empty ticket slot returns failure (result=1) without mutating inventory.
+        let fail_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::RareMachineRun {
+                    npc_idx: 90_001,
+                    inven_idx: 1,
+                    reset_count: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fail_frames.len(), 1);
+        let fail_raw = PacketReader::from_frame(&fail_frames[0]).unwrap();
+        assert_eq!(
+            fail_raw.packet_type,
+            odmo_protocol::opcode::game::RES_GOTCHA_MACHINE_ITEM
+        );
+        let mut fail_reader = PacketReader::new(fail_raw.payload);
+        assert_eq!(fail_reader.read_u32().unwrap(), 1);
+
+        // Valid ticket slot consumes 1 ticket and grants a reward item.
+        let ok_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::RareMachineRun {
+                    npc_idx: 90_001,
+                    inven_idx: 0,
+                    reset_count: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_frames.len(), 2);
+        let ok_raw = PacketReader::from_frame(&ok_frames[0]).unwrap();
+        assert_eq!(
+            ok_raw.packet_type,
+            odmo_protocol::opcode::game::RES_GOTCHA_MACHINE_ITEM
+        );
+        let mut ok_reader = PacketReader::new(ok_raw.payload);
+        assert_eq!(ok_reader.read_u32().unwrap(), 0);
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory.items[0].amount, 1);
     }
 }
