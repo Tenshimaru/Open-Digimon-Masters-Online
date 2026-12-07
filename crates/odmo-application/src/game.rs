@@ -395,6 +395,7 @@ pub struct GameSession {
     pub handshake_seed: i16,
     pub account_id: Option<AccountId>,
     pub character_id: Option<u64>,
+    pub session_generation: u64,
     pub announced_friend_connect: bool,
     pub registered_map_presence: bool,
     pub viewed_characters: HashMap<u64, odmo_types::CharacterSummary>,
@@ -408,6 +409,7 @@ impl GameSession {
             handshake_seed,
             account_id: None,
             character_id: None,
+            session_generation: 0,
             announced_friend_connect: false,
             registered_map_presence: false,
             viewed_characters: HashMap::new(),
@@ -793,6 +795,8 @@ pub struct GameApplication {
     skill_cooldowns: Arc<RwLock<SkillCooldownMap>>,
     mob_respawn_deadlines: Arc<RwLock<HashMap<MobKey, i64>>>,
     mob_aggro_targets: Arc<RwLock<HashMap<MobKey, u64>>>,
+    next_session_generation: Arc<std::sync::atomic::AtomicU64>,
+    active_session_generations: Arc<RwLock<HashMap<u64, u64>>>,
     game_server_address: String,
     game_server_port: i32,
 }
@@ -861,6 +865,8 @@ impl GameApplication {
             skill_cooldowns: Arc::new(RwLock::new(HashMap::new())),
             mob_respawn_deadlines: Arc::new(RwLock::new(HashMap::new())),
             mob_aggro_targets: Arc::new(RwLock::new(HashMap::new())),
+            next_session_generation: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            active_session_generations: Arc::new(RwLock::new(HashMap::new())),
             game_server_address: "127.0.0.1".to_string(),
             game_server_port: 7003,
         }
@@ -1021,6 +1027,14 @@ impl GameApplication {
 
                 session.account_id = Some(account_id);
                 session.character_id = Some(character.id);
+                let generation = self
+                    .next_session_generation
+                    .fetch_add(1, Ordering::Relaxed);
+                session.session_generation = generation;
+                self.active_session_generations
+                    .write()
+                    .expect("session generations poisoned")
+                    .insert(character.id, generation);
 
                 tracing::info!(
                     tamer = %character.name,
@@ -6795,6 +6809,19 @@ impl GameApplication {
         let Some(character_id) = session.character_id else {
             return Ok(());
         };
+
+        {
+            let mut gens = self
+                .active_session_generations
+                .write()
+                .expect("session generations poisoned");
+            if let Some(&active_gen) = gens.get(&character_id) {
+                if active_gen != session.session_generation {
+                    return Ok(());
+                }
+                gens.remove(&character_id);
+            }
+        }
 
         let character = self
             .repository
@@ -25970,5 +25997,95 @@ mod tests {
             .unwrap();
         assert_eq!(despawned.len(), 1);
         assert!(repo.drops_by_map(DEFAULT_START_MAP_ID, 0).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stale_session_disconnect_preserves_newer_relogin_presence_and_state() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("stale-session-disconnect"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let access_code = 777u32;
+        app.portal_bridge
+            .store_game_session_ticket(&GameSessionTicket {
+                token: access_code.to_string(),
+                account_id: 1,
+                character_id: 100,
+            })
+            .await
+            .unwrap();
+
+        // Session 1 logs in and creates a party recruit listing.
+        let mut session1 = GameSession::new(10);
+        app.handle_request(
+            &mut session1,
+            GameRequest::InitialInformation {
+                account_id: 1,
+                access_code,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(session1.session_generation, 1);
+
+        // Session 2 re-logs the same character (monotonic generation = 2).
+        let mut session2 = GameSession::new(11);
+        app.handle_request(
+            &mut session2,
+            GameRequest::InitialInformation {
+                account_id: 1,
+                access_code,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(session2.session_generation, 2);
+        app.handle_request(
+            &mut session2,
+            GameRequest::PartyRecruitMake {
+                title: "Session2Party".to_string(),
+                purpose: 1,
+                min_level: 1,
+                flag: 0,
+                note: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Stale session 1 disconnect MUST NOT tear down session 2's recruit listing or generation.
+        app.handle_disconnect(&session1).await.unwrap();
+        assert_eq!(
+            app.active_session_generations.read().unwrap().get(&100).copied(),
+            Some(2)
+        );
+        assert!(
+            app.party_recruit_runtime
+                .read()
+                .unwrap()
+                .listing_id_for_member(100)
+                .is_some()
+        );
+
+        // Current session 2 disconnect cleans up generation and recruit listing.
+        app.handle_disconnect(&session2).await.unwrap();
+        assert!(
+            app.active_session_generations
+                .read()
+                .unwrap()
+                .get(&100)
+                .is_none()
+        );
+        assert!(
+            app.party_recruit_runtime
+                .read()
+                .unwrap()
+                .listing_id_for_member(100)
+                .is_none()
+        );
     }
 }
