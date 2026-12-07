@@ -948,3 +948,98 @@ async fn pipelined_coalesced_tcp_requests_yield_all_three_s2c_replies_and_clean_
     fixture.assert_cleaned().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn fragmented_chunked_tcp_request_reassembles_cleanly_and_returns_valid_s2c_reply()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_handle: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>> =
+        Arc::new(std::sync::Mutex::new(None));
+
+    let loop_app = fixture.app.clone();
+    let loop_broadcast = fixture.broadcast.clone();
+    let loop_session = Arc::new(std::sync::Mutex::new(Some(fixture.session.clone())));
+    let loop_handle = server_handle.clone();
+    let accept_task = tokio::spawn(async move {
+        run_accept_loop(
+            listener,
+            async {
+                let _ = shutdown_rx.await;
+            },
+            move |socket, _peer_addr| {
+                let app = loop_app.clone();
+                let broadcast = loop_broadcast.clone();
+                let mut session = loop_session
+                    .lock()
+                    .expect("session lock")
+                    .take()
+                    .expect("single session");
+                let handle = tokio::spawn(async move {
+                    let _ = serve_client(socket, &app, &mut session, &broadcast).await;
+                });
+                *loop_handle.lock().expect("handle lock") = Some(handle);
+            },
+        )
+        .await
+    });
+
+    let mut client = TcpStream::connect(addr).await?;
+    client.set_nodelay(true)?;
+
+    // 1. Read 22-byte modern server greeting (-1) and send 16-byte handshake (-2).
+    let mut greeting = [0_u8; 22];
+    client.read_exact(&mut greeting).await?;
+    assert_eq!(PacketReader::from_frame(&greeting)?.packet_type, -1);
+
+    let mut hs_reply = [0_u8; 16];
+    hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+    hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+    hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+    client.write_all(&hs_reply).await?;
+
+    // 2. Send a valid 10-byte ChannelInfo (1713) frame fragmented across 1-3 byte TCP chunks.
+    let mut channel_req = [0_u8; 10];
+    channel_req[..4].copy_from_slice(&10_u32.to_le_bytes());
+    channel_req[4..6].copy_from_slice(&1713_i16.to_le_bytes());
+    channel_req[6..10].copy_from_slice(&(10_u32 ^ 0x2B4D1A3C).to_le_bytes());
+    for chunk in [&channel_req[0..1], &channel_req[1..3], &channel_req[3..6], &channel_req[6..8], &channel_req[8..10]] {
+        client.write_all(chunk).await?;
+        client.flush().await?;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+
+    // 3. Verify the reassembled request yields a valid S2C AvailableChannelsPacket (1006).
+    let mut reply_reader = FrameReader::default();
+    let reply_frame =
+        tokio::time::timeout(Duration::from_secs(5), reply_reader.read_frame(&mut client))
+            .await
+            .expect("fragmented S2C reply timed out")?;
+    let parsed = PacketReader::from_frame(&reply_frame)?;
+    assert_eq!(parsed.packet_type, 1006);
+
+    // 4. Clean disconnect, graceful shutdown, and telemetry verification.
+    client.shutdown().await?;
+    drop(client);
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), accept_task)
+        .await
+        .expect("accept loop shutdown timed out")??;
+    let handle = server_handle.lock().expect("handle lock").take();
+    if let Some(handle) = handle {
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("server session task timed out")?;
+    }
+
+    let (received, rejected, _ticks, active) = fixture.broadcast.telemetry.snapshot();
+    assert!(received >= 2, "expected >= 2 valid frames, got {received}");
+    assert_eq!(rejected, 0, "expected 0 rejected frames");
+    assert_eq!(active, 0, "expected 0 active connections after disconnect");
+    fixture.assert_cleaned().await?;
+    Ok(())
+}
