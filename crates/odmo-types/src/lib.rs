@@ -1658,4 +1658,114 @@ mod tests {
         assert_eq!(wire_tactics_slot_to_roster_slot(1, 1), Some(2));
         assert_eq!(wire_tactics_slot_to_roster_slot(1, 2), Some(3));
     }
+
+    #[test]
+    fn item_record_sync_clamps_negative_and_overflow_values_to_wire_bounds() {
+        let neg = ItemRecord::new(-5, -10);
+        assert_eq!(neg.record.len(), 69);
+        assert_eq!(u32::from_le_bytes(neg.record[0..4].try_into().unwrap()), 0);
+        assert_eq!(u16::from_le_bytes(neg.record[4..6].try_into().unwrap()), 0);
+
+        let over = ItemRecord::new(9801, 100_000);
+        assert_eq!(over.record.len(), 69);
+        assert_eq!(
+            u32::from_le_bytes(over.record[0..4].try_into().unwrap()),
+            9801
+        );
+        assert_eq!(
+            u16::from_le_bytes(over.record[4..6].try_into().unwrap()),
+            u16::MAX
+        );
+
+        let mut short = ItemRecord {
+            item_id: 4811,
+            amount: 3,
+            record: vec![0xAA; 4],
+        };
+        short.sync_record();
+        assert_eq!(short.record.len(), 69);
+        assert_eq!(
+            u32::from_le_bytes(short.record[0..4].try_into().unwrap()),
+            4811
+        );
+        assert_eq!(
+            u16::from_le_bytes(short.record[4..6].try_into().unwrap()),
+            3
+        );
+    }
+
+    #[test]
+    fn digivice_item_snapshot_bitfield_round_trip_and_negative_clamping() {
+        for (item_id, amount) in [(0, 0), (1, 1), (0x1FFFF, 0x7FFF), (75_588, 999)] {
+            let mut snap = DigiviceItemSnapshot {
+                item_id,
+                amount,
+                record: Vec::new(),
+            };
+            snap.sync_record();
+            assert_eq!(snap.record.len(), 60);
+            let decoded = DigiviceItemSnapshot::from_record(snap.record.clone());
+            assert_eq!(decoded.item_id, item_id);
+            assert_eq!(decoded.amount, amount);
+        }
+
+        let mut neg = DigiviceItemSnapshot {
+            item_id: -42,
+            amount: -7,
+            record: vec![0xFF; 8],
+        };
+        neg.sync_record();
+        assert_eq!(neg.record.len(), 60);
+        let decoded = DigiviceItemSnapshot::from_record(neg.record);
+        assert_eq!(decoded.item_id, 0);
+        assert_eq!(decoded.amount, 0);
+    }
+
+    #[test]
+    fn digivice_snapshot_normalize_enforces_exact_12_chipset_and_5_skill_slots() {
+        let mut undersized = DigiviceSnapshot {
+            equipped_item: DigiviceItemSnapshot {
+                item_id: 7001,
+                amount: 1,
+                record: Vec::new(),
+            },
+            chipsets: Vec::new(),
+            tamer_skills: Vec::new(),
+        };
+        undersized.normalize();
+        assert_eq!(undersized.equipped_item.record.len(), 60);
+        assert_eq!(undersized.chipsets.len(), 12);
+        assert_eq!(undersized.tamer_skills.len(), 5);
+        assert!(undersized.chipsets.iter().all(|s| s.record.len() == 60));
+        assert!(undersized.tamer_skills.iter().all(|s| s.record.len() == 60));
+
+        let mut oversized = DigiviceSnapshot {
+            equipped_item: DigiviceItemSnapshot::default(),
+            chipsets: vec![DigiviceItemSnapshot::default(); 20],
+            tamer_skills: vec![DigiviceItemSnapshot::default(); 9],
+        };
+        oversized.normalize();
+        assert_eq!(oversized.chipsets.len(), 12);
+        assert_eq!(oversized.tamer_skills.len(), 5);
+    }
+
+    #[test]
+    fn quest_progress_and_season_pass_defaults_enforce_wire_bitmap_sizes() {
+        let quests = QuestProgressSnapshot::default();
+        assert!(quests.in_progress.is_empty());
+        assert_eq!(quests.completed_data.len(), 288);
+        assert_eq!(quests.daily_quest_data.len(), 32);
+
+        let pass = SeasonPassState::default();
+        assert_eq!(pass.current_level, 1);
+        assert_eq!(pass.current_experience, 0);
+        assert!(!pass.purchased_premium);
+        assert!(pass.claimed_mission_ids.is_empty());
+        assert!(pass.claimed_season_levels.is_empty());
+
+        let summary = CharacterSummary::default();
+        assert_eq!(summary.partner_clone_level, 1);
+        assert_eq!(summary.partner_slots.len(), 1);
+        assert_eq!(summary.available_channels.len(), 3);
+    }
 }
