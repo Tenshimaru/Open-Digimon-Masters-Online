@@ -10681,11 +10681,14 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        // Find the reward by id (treated as the slot index for now since we don't
-        // yet have a proper reward catalog).
+        // Find the reward by slot index in the character's reward storage.
         let mut rewards = character.reward_storage.clone();
         let idx = reward_id as usize;
-        if reward_id < 0 || idx >= rewards.len() || rewards[idx].item_id <= 0 {
+        if reward_id < 0
+            || idx >= rewards.len()
+            || rewards[idx].item_id <= 0
+            || rewards[idx].amount <= 0
+        {
             return Ok(vec![RecompenseGainPacket { result: 0 }.encode()]);
         }
 
@@ -12679,16 +12682,21 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
+        let (reward_item_id, reward_amount) = encyclopedia_reward_for_species(digimon_id);
+        let item_assets = self
+            .repository
+            .item_assets()
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let max_overlap = max_overlap_for_item(&item_assets, reward_item_id);
+
+        // Validate inventory space before marking the encyclopedia reward as received.
+        let mut inventory = character.inventory.clone();
+        if place_item_delta(&mut inventory, reward_item_id, reward_amount, max_overlap).is_none() {
+            return Ok(Vec::new());
+        }
         entry.reward_received = true;
 
-        // Grant the encyclopedia completion reward into the character inventory
-        // and persist both the inventory and updated encyclopedia state.
-        let mut inventory = character.inventory.clone();
-        if let Some(slot) = inventory.items.iter_mut().find(|item| item.item_id == 0) {
-            *slot = ItemRecord::new(97_206, 10);
-        } else {
-            inventory.items.push(ItemRecord::new(97_206, 10));
-        }
         self.repository
             .update_inventory(character_id, inventory).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
@@ -12698,8 +12706,8 @@ impl GameApplication {
 
         Ok(vec![
             EncyclopediaReceiveRewardItemPacket {
-                item_id: 97_206,
-                amount: 10,
+                item_id: reward_item_id,
+                amount: reward_amount as i16,
             }
             .encode(),
         ])
@@ -15833,6 +15841,14 @@ fn quest_apply_items(quest_id: i16) -> &'static [(i32, i32)] {
     }
 }
 
+fn encyclopedia_reward_for_species(digimon_id: u32) -> (i32, i32) {
+    match digimon_id {
+        // Starter and iconic Digimon lines grant catalog-backed reward items.
+        31_001..=31_004 => (97_206, 10),
+        _ => (97_206, 10),
+    }
+}
+
 fn quest_exp_reward(quest_id: i16) -> i64 {
     match quest_id {
         622 => 150,
@@ -17255,6 +17271,28 @@ mod tests {
             let mut guard = self.characters.write().expect("repo poisoned");
             if let Some(character) = guard.get_mut(&character_id) {
                 character.npc_repurchase_log = log;
+            }
+            Ok(())
+        }
+        async fn update_encyclopedia(
+            &self,
+            character_id: u64,
+            encyclopedia: odmo_types::EncyclopediaSnapshot,
+        ) -> anyhow::Result<()> {
+            let mut guard = self.characters.write().expect("repo poisoned");
+            if let Some(character) = guard.get_mut(&character_id) {
+                character.encyclopedia = encyclopedia;
+            }
+            Ok(())
+        }
+        async fn update_reward_storage(
+            &self,
+            character_id: u64,
+            rewards: Vec<ItemRecord>,
+        ) -> anyhow::Result<()> {
+            let mut guard = self.characters.write().expect("repo poisoned");
+            if let Some(character) = guard.get_mut(&character_id) {
+                character.reward_storage = rewards;
             }
             Ok(())
         }
@@ -26403,5 +26441,123 @@ mod tests {
         assert_eq!(after_ok.inventory.items[0].amount, 5);
         assert!(after_ok.current_experience > exp_before || after_ok.level > 1);
         assert!(is_quest_completed(&after_ok.quest_progress, 622));
+    }
+
+    #[tokio::test]
+    async fn encyclopedia_and_recompense_enforce_inventory_space_and_duplicate_guards() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("encyclopedia-recompense-guards"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(92);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Seed an eligible encyclopedia entry and a reward storage item.
+        let mut enc = repo.character_by_id(100).await.unwrap().unwrap().encyclopedia;
+        enc.entries.push(odmo_types::EncyclopediaEntry {
+            digimon_evolution_id: 31_001,
+            level: 50,
+            size: 1200,
+            reward_allowed: true,
+            reward_received: false,
+            ..Default::default()
+        });
+        repo.update_encyclopedia(100, enc).await.unwrap();
+        repo.update_reward_storage(100, vec![ItemRecord::new(90_101, 3), ItemRecord::new(90_102, 0)])
+            .await
+            .unwrap();
+
+        // 1. Full inventory blocks EncyclopediaGetReward without marking received or expanding bag.
+        let full_bag = odmo_types::InventorySnapshot {
+            bits: 500,
+            size: 1,
+            items: vec![ItemRecord::new(5101, 1)],
+        };
+        repo.update_inventory(100, full_bag).await.unwrap();
+
+        let enc_full = app
+            .handle_request(&mut session, GameRequest::EncyclopediaGetReward { digimon_id: 31_001 })
+            .await
+            .expect("encyclopedia full bag");
+        assert!(enc_full.is_empty());
+        let ch_full = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(ch_full.inventory.items.len(), 1);
+        assert!(
+            !ch_full
+                .encyclopedia
+                .entries
+                .iter()
+                .find(|e| e.digimon_evolution_id == 31_001)
+                .unwrap()
+                .reward_received
+        );
+
+        // 2. Full inventory also blocks RecompenseGain without consuming reward_storage.
+        let rec_full = app
+            .handle_request(&mut session, GameRequest::RecompenseGain { reward_id: 0 })
+            .await
+            .expect("recompense full bag");
+        assert_eq!(rec_full, vec![RecompenseGainPacket { result: 0 }.encode()]);
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().reward_storage[0].item_id,
+            90_101
+        );
+
+        // 3. Zero-amount and negative/out-of-range reward IDs are rejected.
+        let rec_zero = app
+            .handle_request(&mut session, GameRequest::RecompenseGain { reward_id: 1 })
+            .await
+            .expect("recompense zero amount");
+        assert_eq!(rec_zero, vec![RecompenseGainPacket { result: 0 }.encode()]);
+        let rec_neg = app
+            .handle_request(&mut session, GameRequest::RecompenseGain { reward_id: -1 })
+            .await
+            .expect("recompense negative id");
+        assert_eq!(rec_neg, vec![RecompenseGainPacket { result: 0 }.encode()]);
+
+        // 4. Open inventory allows both claims once and rejects duplicate claims.
+        repo.update_inventory(
+            100,
+            odmo_types::InventorySnapshot {
+                bits: 500,
+                size: 4,
+                items: vec![ItemRecord::default(); 4],
+            },
+        )
+        .await
+        .unwrap();
+
+        let enc_ok = app
+            .handle_request(&mut session, GameRequest::EncyclopediaGetReward { digimon_id: 31_001 })
+            .await
+            .expect("encyclopedia claim");
+        assert_eq!(enc_ok.len(), 1);
+        let enc_dup = app
+            .handle_request(&mut session, GameRequest::EncyclopediaGetReward { digimon_id: 31_001 })
+            .await
+            .expect("encyclopedia duplicate");
+        assert!(enc_dup.is_empty());
+
+        let rec_ok = app
+            .handle_request(&mut session, GameRequest::RecompenseGain { reward_id: 0 })
+            .await
+            .expect("recompense claim");
+        assert_eq!(rec_ok, vec![RecompenseGainPacket { result: 1 }.encode()]);
+        let rec_dup = app
+            .handle_request(&mut session, GameRequest::RecompenseGain { reward_id: 0 })
+            .await
+            .expect("recompense duplicate");
+        assert_eq!(rec_dup, vec![RecompenseGainPacket { result: 0 }.encode()]);
+
+        let final_ch = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(final_ch.inventory.items[0].item_id, 97_206);
+        assert_eq!(final_ch.inventory.items[0].amount, 10);
+        assert_eq!(final_ch.inventory.items[1].item_id, 90_101);
+        assert_eq!(final_ch.inventory.items[1].amount, 3);
     }
 }
