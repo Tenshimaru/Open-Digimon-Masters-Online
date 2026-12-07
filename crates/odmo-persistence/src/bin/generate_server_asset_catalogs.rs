@@ -23,6 +23,8 @@ struct Config {
     cooltime_xml: Option<PathBuf>,
     portal_catalog_json: Option<PathBuf>,
     quest_catalog_json: Option<PathBuf>,
+    map_list_json: Option<PathBuf>,
+    map_portal_bin: Option<PathBuf>,
     output_dir: PathBuf,
     database_url: Option<String>,
 }
@@ -200,6 +202,8 @@ fn parse_args() -> Result<Config> {
     let mut cooltime_xml = None;
     let mut portal_catalog_json = None;
     let mut quest_catalog_json = None;
+    let mut map_list_json = None;
+    let mut map_portal_bin = None;
     let mut allow_noncanonical_reverse_inputs = false;
     let mut output_dir = PathBuf::from("data/server-assets");
     let mut database_url = None;
@@ -224,6 +228,12 @@ fn parse_args() -> Result<Config> {
             }
             "--quest-catalog-json" => {
                 quest_catalog_json = Some(PathBuf::from(expect_value(&mut args, &arg)?))
+            }
+            "--map-list-json" => {
+                map_list_json = Some(PathBuf::from(expect_value(&mut args, &arg)?))
+            }
+            "--map-portal-bin" => {
+                map_portal_bin = Some(PathBuf::from(expect_value(&mut args, &arg)?))
             }
             "--allow-noncanonical-reverse-inputs" => allow_noncanonical_reverse_inputs = true,
             "--output-dir" => output_dir = PathBuf::from(expect_value(&mut args, &arg)?),
@@ -250,9 +260,11 @@ fn parse_args() -> Result<Config> {
         && digimon_pack_source.is_none()
         && portal_catalog_json.is_none()
         && quest_catalog_json.is_none()
+        && map_list_json.is_none()
+        && map_portal_bin.is_none()
     {
         bail!(
-            "provide at least one data source: --evolution-json, --item-csv, --portal-catalog-json, --quest-catalog-json, or (--modern-pack-dir + --pack-toolkit-dir)"
+            "provide at least one data source: --evolution-json, --item-csv, --portal-catalog-json, --quest-catalog-json, --map-list-json, --map-portal-bin, or (--modern-pack-dir + --pack-toolkit-dir)"
         );
     }
 
@@ -272,6 +284,8 @@ fn parse_args() -> Result<Config> {
         cooltime_xml,
         portal_catalog_json,
         quest_catalog_json,
+        map_list_json,
+        map_portal_bin,
         output_dir,
         database_url,
     })
@@ -1187,12 +1201,32 @@ async fn main() -> Result<()> {
         None => None,
     };
 
-    let portal_catalog = match &config.portal_catalog_json {
-        Some(path) => Some(load_and_export_portal_catalog(
+    let map_list_catalog = match &config.map_list_json {
+        Some(path) => Some(load_and_export_map_list_catalog(
             path,
-            &config.output_dir.join("portals.json"),
+            &config.output_dir.join("map_list.json"),
         )?),
         None => None,
+    };
+
+    let portal_catalog = match (&config.portal_catalog_json, &config.map_portal_bin) {
+        (Some(_), Some(_)) => {
+            bail!("provide either --portal-catalog-json or --map-portal-bin, not both")
+        }
+        (Some(path), None) => {
+            let portals =
+                load_and_export_portal_catalog(path, &config.output_dir.join("portals.json"))?;
+            if let Some(maps) = &map_list_catalog {
+                validate_portals_against_map_list(&portals, maps)?;
+            }
+            Some(portals)
+        }
+        (None, Some(path)) => Some(load_and_export_map_portal_bin(
+            path,
+            &config.output_dir.join("portals.json"),
+            map_list_catalog.as_deref(),
+        )?),
+        (None, None) => None,
     };
 
     let quest_catalog = match &config.quest_catalog_json {
@@ -1250,6 +1284,166 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct MapListCatalogEntry {
+    map_id: i16,
+    name: String,
+    #[serde(default)]
+    width: i32,
+    #[serde(default)]
+    height: i32,
+    #[serde(default)]
+    default_x: i32,
+    #[serde(default)]
+    default_y: i32,
+    #[serde(default)]
+    bg_sound: String,
+}
+
+const MAP_PORTAL_BIN_RECORD_LEN: usize = 20;
+
+fn parse_map_list_json(json: &str) -> Result<Vec<MapListCatalogEntry>> {
+    let mut entries: Vec<MapListCatalogEntry> =
+        serde_json::from_str(json).context("invalid MapList catalog JSON")?;
+    let mut seen = std::collections::HashSet::with_capacity(entries.len());
+    for entry in &entries {
+        if entry.map_id <= 0 {
+            bail!("MapList entry has non-positive map_id {}", entry.map_id);
+        }
+        if entry.name.trim().is_empty() {
+            bail!("MapList entry {} has empty name", entry.map_id);
+        }
+        if entry.width < 0 || entry.height < 0 {
+            bail!(
+                "MapList entry {} has negative dimensions ({}, {})",
+                entry.map_id,
+                entry.width,
+                entry.height
+            );
+        }
+        if !seen.insert(entry.map_id) {
+            bail!("duplicate MapList map_id {}", entry.map_id);
+        }
+    }
+    entries.sort_by_key(|entry| entry.map_id);
+    Ok(entries)
+}
+
+fn load_and_export_map_list_catalog(
+    input_path: &Path,
+    output_path: &Path,
+) -> Result<Vec<MapListCatalogEntry>> {
+    let raw = fs::read_to_string(input_path)
+        .with_context(|| format!("failed reading MapList catalog {}", input_path.display()))?;
+    let parsed = parse_map_list_json(&raw)?;
+    write_json(output_path, &parsed)?;
+    Ok(parsed)
+}
+
+fn parse_map_portal_bin(bytes: &[u8]) -> Result<Vec<odmo_persistence::pg::PortalCatalogEntry>> {
+    if bytes.len() < 4 {
+        bail!(
+            "MapPortal.bin truncated header: expected at least 4 bytes, got {}",
+            bytes.len()
+        );
+    }
+    let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let expected_len = 4usize
+        .checked_add(
+            count
+                .checked_mul(MAP_PORTAL_BIN_RECORD_LEN)
+                .context("MapPortal.bin record count overflow")?,
+        )
+        .context("MapPortal.bin byte length overflow")?;
+    if bytes.len() != expected_len {
+        bail!(
+            "MapPortal.bin length mismatch: header declares {} records ({} bytes), actual file is {} bytes",
+            count,
+            expected_len,
+            bytes.len()
+        );
+    }
+
+    let mut entries = Vec::with_capacity(count);
+    let mut seen_ids = std::collections::HashSet::with_capacity(count);
+    for idx in 0..count {
+        let base = 4 + idx * MAP_PORTAL_BIN_RECORD_LEN;
+        let rec = &bytes[base..base + MAP_PORTAL_BIN_RECORD_LEN];
+        let id = i32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+        let source_map_id = i16::from_le_bytes([rec[4], rec[5]]);
+        let is_local = rec[6] != 0;
+        let destination_map_id = i16::from_le_bytes([rec[8], rec[9]]);
+        let destination_x = i32::from_le_bytes([rec[12], rec[13], rec[14], rec[15]]);
+        let destination_y = i32::from_le_bytes([rec[16], rec[17], rec[18], rec[19]]);
+
+        if id <= 0 {
+            bail!("MapPortal.bin record {} has non-positive id {}", idx, id);
+        }
+        if destination_map_id <= 0 {
+            bail!(
+                "MapPortal.bin record {} (id {}) has non-positive destination_map_id {}",
+                idx,
+                id,
+                destination_map_id
+            );
+        }
+        if !seen_ids.insert(id) {
+            bail!("MapPortal.bin contains duplicate portal id {}", id);
+        }
+        entries.push(odmo_persistence::pg::PortalCatalogEntry {
+            id,
+            source_map_id: (source_map_id > 0).then_some(source_map_id),
+            is_local,
+            destination_map_id,
+            destination_x,
+            destination_y,
+        });
+    }
+    entries.sort_by_key(|entry| entry.id);
+    Ok(entries)
+}
+
+fn validate_portals_against_map_list(
+    portals: &[odmo_persistence::pg::PortalCatalogEntry],
+    maps: &[MapListCatalogEntry],
+) -> Result<()> {
+    let valid_maps: std::collections::HashSet<i16> = maps.iter().map(|m| m.map_id).collect();
+    for portal in portals {
+        if let Some(src) = portal.source_map_id
+            && !valid_maps.contains(&src)
+        {
+            bail!(
+                "portal {} references unknown source_map_id {} not present in MapList",
+                portal.id,
+                src
+            );
+        }
+        if !valid_maps.contains(&portal.destination_map_id) {
+            bail!(
+                "portal {} references unknown destination_map_id {} not present in MapList",
+                portal.id,
+                portal.destination_map_id
+            );
+        }
+    }
+    Ok(())
+}
+
+fn load_and_export_map_portal_bin(
+    input_path: &Path,
+    output_path: &Path,
+    map_list: Option<&[MapListCatalogEntry]>,
+) -> Result<Vec<odmo_persistence::pg::PortalCatalogEntry>> {
+    let raw = fs::read(input_path)
+        .with_context(|| format!("failed reading MapPortal.bin {}", input_path.display()))?;
+    let parsed = parse_map_portal_bin(&raw)?;
+    if let Some(maps) = map_list {
+        validate_portals_against_map_list(&parsed, maps)?;
+    }
+    write_json(output_path, &parsed)?;
+    Ok(parsed)
 }
 
 fn load_and_export_portal_catalog(
@@ -1321,5 +1515,103 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    fn encode_portal_bin_record(
+        id: i32,
+        source_map_id: i16,
+        is_local: bool,
+        destination_map_id: i16,
+        destination_x: i32,
+        destination_y: i32,
+    ) -> [u8; MAP_PORTAL_BIN_RECORD_LEN] {
+        let mut buf = [0u8; MAP_PORTAL_BIN_RECORD_LEN];
+        buf[0..4].copy_from_slice(&id.to_le_bytes());
+        buf[4..6].copy_from_slice(&source_map_id.to_le_bytes());
+        buf[6] = u8::from(is_local);
+        buf[8..10].copy_from_slice(&destination_map_id.to_le_bytes());
+        buf[12..16].copy_from_slice(&destination_x.to_le_bytes());
+        buf[16..20].copy_from_slice(&destination_y.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn map_list_and_map_portal_bin_ingest_validate_and_round_trip() -> Result<()> {
+        let dir = env::temp_dir().join(format!(
+            "odmo-map-portal-cli-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let map_list_in = dir.join("map_list_in.json");
+        let map_list_out = dir.join("map_list.json");
+        fs::write(
+            &map_list_in,
+            r#"[
+                {"map_id": 105, "name": "DATS Center", "width": 30000, "height": 30000, "default_x": 14000, "default_y": 15000, "bg_sound": "DATS.mp3"},
+                {"map_id": 3,   "name": "Yokohama Village", "width": 40000, "height": 40000, "default_x": 19000, "default_y": 21000, "bg_sound": "Yokohama.mp3"}
+            ]"#,
+        )?;
+        let maps = load_and_export_map_list_catalog(&map_list_in, &map_list_out)?;
+        assert_eq!(maps.len(), 2);
+        assert_eq!(maps[0].map_id, 3);
+        assert_eq!(maps[1].map_id, 105);
+        assert!(map_list_out.exists());
+
+        let mut bin = Vec::new();
+        bin.extend_from_slice(&2u32.to_le_bytes());
+        bin.extend_from_slice(&encode_portal_bin_record(105001, 105, false, 3, 19000, 21000));
+        bin.extend_from_slice(&encode_portal_bin_record(30001, 3, true, 105, 14000, 15000));
+        let portal_bin_in = dir.join("MapPortal.bin");
+        let portal_out = dir.join("portals.json");
+        fs::write(&portal_bin_in, &bin)?;
+
+        let portals = load_and_export_map_portal_bin(&portal_bin_in, &portal_out, Some(&maps))?;
+        assert_eq!(portals.len(), 2);
+        assert_eq!(portals[0].id, 30001);
+        assert!(portals[0].is_local);
+        assert_eq!(portals[0].source_map_id, Some(3));
+        assert_eq!(portals[1].id, 105001);
+        assert_eq!(portals[1].destination_map_id, 3);
+        assert!(portal_out.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn map_portal_bin_rejects_truncated_non_positive_duplicate_and_unknown_map() {
+        // Truncated header
+        assert!(parse_map_portal_bin(&[1, 0]).is_err());
+
+        // Declared 1 record but missing bytes
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&1u32.to_le_bytes());
+        truncated.extend_from_slice(&[0u8; 8]);
+        assert!(parse_map_portal_bin(&truncated).is_err());
+
+        // Non-positive portal id
+        let mut non_pos = Vec::new();
+        non_pos.extend_from_slice(&1u32.to_le_bytes());
+        non_pos.extend_from_slice(&encode_portal_bin_record(0, 105, false, 3, 0, 0));
+        assert!(parse_map_portal_bin(&non_pos).is_err());
+
+        // Duplicate portal id
+        let mut dup = Vec::new();
+        dup.extend_from_slice(&2u32.to_le_bytes());
+        dup.extend_from_slice(&encode_portal_bin_record(77, 105, false, 3, 0, 0));
+        dup.extend_from_slice(&encode_portal_bin_record(77, 3, false, 105, 0, 0));
+        assert!(parse_map_portal_bin(&dup).is_err());
+
+        // Unknown destination_map_id against MapList
+        let maps = parse_map_list_json(r#"[{"map_id": 105, "name": "DATS"}]"#).unwrap();
+        let mut unknown = Vec::new();
+        unknown.extend_from_slice(&1u32.to_le_bytes());
+        unknown.extend_from_slice(&encode_portal_bin_record(105999, 105, false, 999, 0, 0));
+        let portals = parse_map_portal_bin(&unknown).unwrap();
+        assert!(validate_portals_against_map_list(&portals, &maps).is_err());
     }
 }
