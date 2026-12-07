@@ -613,3 +613,60 @@ async fn accept_loop_cancels_cleanly_on_shutdown_signal_stops_world_tick_and_flu
     assert_eq!(active, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn startup_runtime_catalog_dir_loader_handles_valid_corrupt_and_missing_dirs()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let base_dir = std::env::temp_dir().join(format!(
+        "odmo-game-svc-catalogs-{}",
+        std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+
+    // 1. Missing optional catalog directory starts cleanly with defaults.
+    let missing_dir = base_dir.join("does_not_exist");
+    let _default_app =
+        apply_runtime_catalogs(fixture.app.clone(), Some(&missing_dir), None, None, None)?;
+
+    // 2. Valid catalog directory loads all 3 catalogs cleanly.
+    let valid_dir = base_dir.join("valid");
+    std::fs::create_dir_all(&valid_dir)?;
+    std::fs::write(
+        valid_dir.join("map_list.json"),
+        r#"[{"map_id": 3, "name": "Yokohama"}, {"map_id": 105, "name": "DATS"}]"#,
+    )?;
+    std::fs::write(
+        valid_dir.join("portals.json"),
+        r#"[{"id": 3098, "is_local": false, "destination_map_id": 105, "destination_x": 14000, "destination_y": 15000}]"#,
+    )?;
+    std::fs::write(
+        valid_dir.join("quests.json"),
+        r#"[{"quest_id": 4998, "reward_exp": 150, "reward_bits": 500, "reward_items": []}]"#,
+    )?;
+    let _loaded_app =
+        apply_runtime_catalogs(fixture.app.clone(), Some(&valid_dir), None, None, None)?;
+
+    // 3. Corrupted JSON in any of the 3 catalog files returns an explicit descriptive Err.
+    for (bad_file, expected_fragment) in [
+        ("map_list.json", "invalid MapList catalog JSON"),
+        ("portals.json", "invalid portal catalog JSON"),
+        ("quests.json", "invalid quest catalog JSON"),
+    ] {
+        let corrupt_dir = base_dir.join(format!("corrupt-{bad_file}"));
+        std::fs::create_dir_all(&corrupt_dir)?;
+        std::fs::write(corrupt_dir.join(bad_file), "{not valid json")?;
+        let err = apply_runtime_catalogs(fixture.app.clone(), Some(&corrupt_dir), None, None, None)
+            .err()
+            .expect("corrupted catalog JSON must fail");
+        assert!(
+            err.to_string().contains(expected_fragment),
+            "unexpected error for {bad_file}: {err}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+    Ok(())
+}

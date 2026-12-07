@@ -101,6 +101,47 @@ impl SessionBroadcast {
     }
 }
 
+fn apply_runtime_catalogs(
+    mut app: GameApplication,
+    catalog_dir: Option<&std::path::Path>,
+    map_list_path: Option<&std::path::Path>,
+    portal_catalog_path: Option<&std::path::Path>,
+    quest_catalog_path: Option<&std::path::Path>,
+) -> anyhow::Result<GameApplication> {
+    if let Some(dir) = catalog_dir
+        && dir.exists()
+    {
+        let dir_map_list = dir.join("map_list.json");
+        if map_list_path.is_none() && dir_map_list.exists() {
+            app = app.with_map_list_json_file(&dir_map_list)?;
+            info!(path = %dir_map_list.display(), "loaded runtime MapList catalog");
+        }
+        let dir_portals = dir.join("portals.json");
+        if portal_catalog_path.is_none() && dir_portals.exists() {
+            app = app.with_portal_catalog_json_file(&dir_portals)?;
+            info!(path = %dir_portals.display(), "loaded runtime portal catalog");
+        }
+        let dir_quests = dir.join("quests.json");
+        if quest_catalog_path.is_none() && dir_quests.exists() {
+            app = app.with_quest_catalog_json_file(&dir_quests)?;
+            info!(path = %dir_quests.display(), "loaded runtime quest catalog");
+        }
+    }
+    if let Some(path) = map_list_path {
+        app = app.with_map_list_json_file(path)?;
+        info!(path = %path.display(), "loaded runtime MapList catalog");
+    }
+    if let Some(path) = portal_catalog_path {
+        app = app.with_portal_catalog_json_file(path)?;
+        info!(path = %path.display(), "loaded runtime portal catalog");
+    }
+    if let Some(path) = quest_catalog_path {
+        app = app.with_quest_catalog_json_file(path)?;
+        info!(path = %path.display(), "loaded runtime quest catalog");
+    }
+    Ok(app)
+}
+
 async fn run_accept_loop<F>(
     listener: TcpListener,
     shutdown: impl std::future::Future<Output = ()>,
@@ -243,28 +284,33 @@ async fn main() -> anyhow::Result<()> {
     let broadcast = Arc::new(SessionBroadcast::new());
 
     let backend = Arc::new(odmo_persistence::initialize_backend_for(ServiceRole::Game).await?);
-    let mut app =
+    let app =
         GameApplication::try_from_persistence(backend.game_persistence(portal_state_dir)?).await?
             .with_broadcast(broadcast.clone())
             .with_game_server(game_server_address, game_server_port);
-    if let Ok(map_list_path) = std::env::var("ODMO_MAP_LIST_JSON")
-        && !map_list_path.trim().is_empty()
-    {
-        app = app.with_map_list_json_file(&map_list_path)?;
-        info!(path = %map_list_path, "loaded runtime MapList catalog");
-    }
-    if let Ok(portal_catalog_path) = std::env::var("ODMO_PORTAL_CATALOG_JSON")
-        && !portal_catalog_path.trim().is_empty()
-    {
-        app = app.with_portal_catalog_json_file(&portal_catalog_path)?;
-        info!(path = %portal_catalog_path, "loaded runtime portal catalog");
-    }
-    if let Ok(quest_catalog_path) = std::env::var("ODMO_QUEST_CATALOG_JSON")
-        && !quest_catalog_path.trim().is_empty()
-    {
-        app = app.with_quest_catalog_json_file(&quest_catalog_path)?;
-        info!(path = %quest_catalog_path, "loaded runtime quest catalog");
-    }
+    let catalog_dir = std::env::var("ODMO_CATALOG_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let map_list_path = std::env::var("ODMO_MAP_LIST_JSON")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let portal_catalog_path = std::env::var("ODMO_PORTAL_CATALOG_JSON")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let quest_catalog_path = std::env::var("ODMO_QUEST_CATALOG_JSON")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let app = apply_runtime_catalogs(
+        app,
+        catalog_dir.as_deref(),
+        map_list_path.as_deref(),
+        portal_catalog_path.as_deref(),
+        quest_catalog_path.as_deref(),
+    )?;
 
     let maintenance_task = backend.pg_repository().map(|pg| {
         let interval_secs = std::env::var("ODMO_PG_RETENTION_INTERVAL_SECS")
