@@ -97,7 +97,12 @@ impl PacketWriter {
     /// Write a length-prefixed UTF-16LE string: `[u8 code-unit count][units...][u16 0]`.
     /// This is the wide analogue of `write_string`, used for variable-length names.
     pub fn write_wide_string(&mut self, value: &str) {
-        let units: Vec<u16> = value.encode_utf16().take(usize::from(u8::MAX)).collect();
+        let mut units: Vec<u16> = value.encode_utf16().take(usize::from(u8::MAX)).collect();
+        if let Some(&last) = units.last()
+            && (0xD800..=0xDBFF).contains(&last)
+        {
+            units.pop();
+        }
         self.write_u8(units.len() as u8);
         for unit in units {
             self.write_u16(unit);
@@ -280,5 +285,27 @@ mod tests {
                 .expect("write_string_at must not split multi-byte UTF-8");
             assert_eq!(s_at, s);
         }
+    }
+
+    #[test]
+    fn write_wide_string_excludes_unpaired_trailing_high_surrogate_at_255_cap() {
+        // 130 supplementary-plane emojis = 260 UTF-16 code units; taking 255 would split
+        // the 128th emoji and leave a dangling high surrogate (0xD83D) at index 254.
+        let emojis: String = std::iter::repeat_n('\u{1F525}', 130).collect();
+        let mut w = PacketWriter::new(106);
+        w.write_wide_string(&emojis);
+        let frame = w.finalize();
+        let unit_count = usize::from(frame[4]);
+        assert_eq!(unit_count, 254);
+
+        let mut units = Vec::with_capacity(unit_count);
+        for i in 0..unit_count {
+            let off = 5 + i * 2;
+            units.push(u16::from_le_bytes([frame[off], frame[off + 1]]));
+        }
+        let decoded = String::from_utf16(&units)
+            .expect("write_wide_string must emit valid UTF-16 without dangling high surrogates");
+        assert_eq!(decoded.chars().count(), 127);
+        assert!(decoded.chars().all(|c| c == '\u{1F525}'));
     }
 }
