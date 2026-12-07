@@ -278,4 +278,45 @@ mod tests {
             Err(ProtocolError::UnexpectedEof)
         ));
     }
+
+    #[test]
+    fn single_bit_flip_in_length_or_checksum_is_always_rejected_for_32bit_and_16bit_frames() {
+        // 1. Valid modern 32-bit frame (22-byte server greeting, opcode -1).
+        let mut modern = [0u8; 22];
+        modern[0..4].copy_from_slice(&22u32.to_le_bytes());
+        modern[4..6].copy_from_slice(&(-1i16).to_le_bytes());
+        modern[18..22].copy_from_slice(&(22u32 ^ 0x2B4D1A3C).to_le_bytes());
+        assert_eq!(PacketReader::from_frame(&modern).unwrap().packet_type, -1);
+
+        // Flip every single bit in length (bytes 0..4) and trailing checksum (bytes 18..22).
+        for byte_idx in [0usize, 1, 2, 3, 18, 19, 20, 21] {
+            for bit in 0..8u8 {
+                let mut mutated = modern;
+                mutated[byte_idx] ^= 1u8 << bit;
+                assert!(
+                    PacketReader::from_frame(&mutated).is_err(),
+                    "32-bit frame accepted mutated byte {byte_idx} bit {bit}"
+                );
+            }
+        }
+
+        // 2. Valid legacy 16-bit frame built with PacketWriter.
+        let mut writer = crate::PacketWriter::new(1001);
+        writer.write_u32(0xCAFE_BABE);
+        let legacy = writer.finalize();
+        let n = legacy.len();
+        assert_eq!(PacketReader::from_frame(&legacy).unwrap().packet_type, 1001);
+
+        // Flip every single bit in length (bytes 0..2) and trailing checksum (bytes n-2..n).
+        for byte_idx in [0usize, 1, n - 2, n - 1] {
+            for bit in 0..8u8 {
+                let mut mutated = legacy.clone();
+                mutated[byte_idx] ^= 1u8 << bit;
+                assert!(
+                    PacketReader::from_frame(&mutated).is_err(),
+                    "16-bit frame accepted mutated byte {byte_idx} bit {bit}"
+                );
+            }
+        }
+    }
 }
