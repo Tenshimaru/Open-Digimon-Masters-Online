@@ -4310,14 +4310,15 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
-        let listing = listings.remove(idx);
-
-        // Return the unsold items to inventory.
+        // Verify inventory space before removing the listing so full bags never destroy items.
         let mut inventory = character.inventory.clone();
-        if let Some(target_slot) = inventory.items.iter().position(|i| i.item_id == 0) {
-            inventory.items[target_slot] =
-                odmo_types::ItemRecord::new(listing.item_id, listing.amount as i32);
-        }
+        let Some(target_slot) = inventory.items.iter().position(|i| i.item_id == 0) else {
+            return Ok(Vec::new());
+        };
+
+        let listing = listings.remove(idx);
+        inventory.items[target_slot] =
+            odmo_types::ItemRecord::new(listing.item_id, listing.amount as i32);
         self.repository
             .update_inventory(character_id, inventory).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
@@ -27968,5 +27969,157 @@ mod tests {
         let after = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after.inventory_bits, before.inventory_bits);
         assert_eq!(after.inventory.items, before.inventory.items);
+    }
+
+    #[tokio::test]
+    async fn consigned_shop_retrieve_rejects_full_inventory_and_oob_without_deleting_listing() {
+        let dir = unique_test_dir("game-consigned-retrieve-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut chars = repo.characters.write().unwrap();
+            let ch = chars.get_mut(&100).unwrap();
+            ch.inventory.items = vec![ItemRecord::new(5005, 1)];
+            ch.tamer_shop_listings = vec![odmo_types::ConsignedShopListing {
+                listing_id: 1,
+                seller_id: 100,
+                seller_name: ch.name.clone(),
+                item_id: 8008,
+                amount: 3,
+                price_per_unit: 1000,
+                created_at_unix: 0,
+            }];
+        }
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(114);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Negative, out-of-bounds, and valid slot with full inventory must all preserve the listing.
+        for slot in [-1i16, 5, 0] {
+            let frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::ConsignedShopRetrieve { item_slot: slot },
+                )
+                .await
+                .unwrap();
+            assert!(frames.is_empty());
+        }
+
+        let ch = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(ch.tamer_shop_listings.len(), 1);
+        assert_eq!(ch.tamer_shop_listings[0].item_id, 8008);
+        assert_eq!(ch.tamer_shop_listings[0].amount, 3);
+        assert_eq!(ch.inventory.items[0].item_id, 5005);
+    }
+
+    #[tokio::test]
+    async fn mail_send_rejects_insufficient_bits_over_3_items_and_unknown_recipient() {
+        let dir = unique_test_dir("game-mail-send-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(115);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        // Empty title / >3 attachments / unknown recipient / excessive bits must all fail cleanly.
+        let cases = vec![
+            (before.name.clone(), "".to_string(), 0u64, vec![]),
+            (
+                before.name.clone(),
+                "TooMany".to_string(),
+                0u64,
+                vec![(1, 0, 1), (2, 1, 1), (3, 2, 1), (4, 3, 1)],
+            ),
+            ("NoSuchTamer999".to_string(), "Hi".to_string(), 0u64, vec![]),
+            (
+                before.name.clone(),
+                "OverBits".to_string(),
+                (before.inventory_bits.max(0) as u64).saturating_add(1),
+                vec![],
+            ),
+        ];
+        for (recipient, title, money, items) in cases {
+            let frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::MailSend {
+                        recipient,
+                        title,
+                        body: "body".to_string(),
+                        money,
+                        items,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(frames.len(), 1);
+        }
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory_bits, before.inventory_bits);
+        assert_eq!(after.inventory.items, before.inventory.items);
+    }
+
+    #[tokio::test]
+    async fn party_invite_and_kick_reject_invalid_targets_without_mutating_state() {
+        let dir = unique_test_dir("game-party-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(116);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Inviting a nonexistent tamer or kicking while not in a party must not error or panic.
+        let _ = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartyInvite {
+                    target_name: "MissingTamer404".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        let kick_frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartyKick {
+                    target_name: "MissingTamer404".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(kick_frames.is_empty());
+        let leave_frames = app
+            .handle_request(&mut session, GameRequest::PartyLeave)
+            .await
+            .unwrap();
+        assert!(leave_frames.is_empty());
+    }
+
+    #[tokio::test]
+    async fn trade_add_money_rejects_negative_and_over_balance_without_mutating_bits() {
+        let dir = unique_test_dir("game-trade-money-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(117);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        let over_balance = (before.inventory_bits.max(0) as u32).saturating_add(1000);
+        for amount in [over_balance, u32::MAX] {
+            let frames = app
+                .handle_request(&mut session, GameRequest::TradeAddMoney { amount })
+                .await
+                .unwrap();
+            assert!(frames.is_empty());
+        }
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory_bits, before.inventory_bits);
     }
 }
