@@ -2147,3 +2147,102 @@ async fn pg_concurrent_arena_increments_catalog_upserts_and_stale_disconnect_str
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_trade_rollback_conservation_and_concurrent_guild_save_stress() -> anyhow::Result<()> {
+    use odmo_application::game::{GameApplication, GameServiceConfig, GameSession, GuildRepository};
+    use odmo_protocol::GameRequest;
+    use odmo_types::{
+        CharacterConnectionState, GuildAuthoritySnapshot, GuildMemberSnapshot, GuildSnapshot,
+    };
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    // 1. Seed character 100 inventory + bits and verify a cancelled/rejected trade preserves exact state.
+    let mut inv = odmo_types::InventorySnapshot {
+        bits: 50_000,
+        size: 8,
+        items: vec![odmo_types::ItemRecord::default(); 8],
+    };
+    inv.items[0] = odmo_types::ItemRecord::new(5_101, 5);
+    repo.update_inventory(100, inv.clone()).await?;
+    repo.update_inventory_bits(100, 50_000).await?;
+
+    let portal_dir = std::env::temp_dir().join(format!(
+        "odmo-pg-trade-guild-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let app = GameApplication::new(
+        GameServiceConfig {
+            portal_state_dir: portal_dir,
+        },
+        std::sync::Arc::new(repo.clone()),
+    )
+    .await;
+    let mut session = GameSession::new(1);
+    session.character_id = Some(100);
+    session.account_id = Some(1);
+
+    // Attempt trade add-money + trade cancel without active peer: must leave PG bits & inventory untouched.
+    let _ = app
+        .handle_request(&mut session, GameRequest::TradeAddMoney { amount: 25_000 })
+        .await?;
+    let _ = app
+        .handle_request(&mut session, GameRequest::TradeCancel)
+        .await?;
+    let after_trade = repo.character_by_id(100).await?.expect("character 100");
+    assert_eq!(after_trade.inventory_bits, 50_000);
+    assert_eq!(after_trade.inventory.items[0].item_id, 5_101);
+    assert_eq!(after_trade.inventory.items[0].amount, 5);
+
+    // 2. Concurrent idempotent save_guild calls for the same guild must succeed cleanly in PG 16.
+    let guild = GuildSnapshot {
+        id: 909,
+        name: "StressGuild".to_string(),
+        notice: "Concurrent save test".to_string(),
+        level: 2,
+        current_experience: 1_000,
+        extra_slots: 2,
+        rank_position: 1,
+        authorities: vec![GuildAuthoritySnapshot {
+            class: 1,
+            title: "Leader".to_string(),
+            duty: "Lead".to_string(),
+        }],
+        members: vec![GuildMemberSnapshot {
+            character_id: 100,
+            character_name: "DemoTamer".to_string(),
+            character_model: 80001,
+            character_level: 10,
+            authority: 1,
+            contribution: 100,
+            state: CharacterConnectionState::Connected,
+            map_id: 105,
+            channel: 0,
+        }],
+        historic: Vec::new(),
+    };
+    let (g1, g2, g3) = tokio::join!(
+        repo.save_guild(&guild),
+        repo.save_guild(&guild),
+        repo.save_guild(&guild),
+    );
+    g1?;
+    g2?;
+    g3?;
+    let loaded = repo
+        .load_guilds()
+        .await?
+        .into_iter()
+        .find(|g| g.id == 909)
+        .expect("guild 909 must exist after concurrent saves");
+    assert_eq!(loaded.name, "StressGuild");
+    assert_eq!(loaded.members.len(), 1);
+
+    Ok(())
+}
