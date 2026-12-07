@@ -308,4 +308,23 @@ mod tests {
         assert_eq!(decoded.chars().count(), 127);
         assert!(decoded.chars().all(|c| c == '\u{1F525}'));
     }
+
+    #[test]
+    fn modern_utf8_string_round_trips_empty_ascii_and_multibyte_cleanly() {
+        for sample in ["", "ODMO", "Digimon — Português / 日本語"] {
+            let mut w = PacketWriter::new(107);
+            w.write_modern_utf8_string(sample);
+            let frame = w.finalize();
+            let payload = &frame[4..frame.len() - 2];
+            let wire_len = u16::from_le_bytes([payload[0], payload[1]]) as usize;
+            assert_eq!(wire_len, sample.len());
+            assert_eq!(&payload[2..2 + wire_len], sample.as_bytes());
+
+            let mut reader = crate::PacketReader::new(payload.to_vec());
+            let decoded = reader
+                .read_modern_utf8_string()
+                .expect("modern UTF-8 string round-trip must succeed");
+            assert_eq!(decoded, sample);
+        }
+    }
 }
