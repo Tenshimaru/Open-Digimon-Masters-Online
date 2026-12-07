@@ -453,4 +453,40 @@ mod tests {
             game_opcode::NOTICE_9851,
         );
     }
+
+    #[test]
+    fn gm_command_gate_from_access_level_maps_player_gm_and_admin_roles() {
+        let player = GmCommandGate::from_access_level(odmo_types::AccessLevel::Player);
+        assert_eq!(
+            player.require_gm(),
+            Err(GmAccessError::InsufficientPrivilege {
+                actual: 0,
+                required: GM_MIN_ACCESS_LEVEL,
+            })
+        );
+
+        let gm = GmCommandGate::from_access_level(odmo_types::AccessLevel::GameMaster);
+        assert_eq!(gm.require_gm(), Ok(()));
+
+        let admin = GmCommandGate::from_access_level(odmo_types::AccessLevel::Administrator);
+        assert_eq!(admin.require_gm(), Ok(()));
+    }
+
+    #[test]
+    fn gm_command_gate_blocks_privileged_encoders_for_player_and_allows_admin() {
+        let player = GmCommandGate::from_access_level(odmo_types::AccessLevel::Player);
+        let admin = GmCommandGate::from_access_level(odmo_types::AccessLevel::Administrator);
+
+        assert!(player.encode_user_info_present("Tamer").is_err());
+        let info = admin
+            .encode_user_info_present("Tamer")
+            .expect("admin should pass GM gate");
+        assert_opcode(&info, game_opcode::MASTER_USER_INFO);
+
+        assert!(player.encode_user_info_present("").is_err());
+        let empty_info = admin
+            .encode_user_info_present("")
+            .expect("admin empty target name should still frame cleanly");
+        assert_opcode(&empty_info, game_opcode::MASTER_USER_INFO);
+    }
 }

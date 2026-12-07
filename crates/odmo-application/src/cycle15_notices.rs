@@ -401,4 +401,59 @@ mod tests {
             game_opcode::GAMETWO_X_GUAGE_UPDATE,
         );
     }
+
+    #[test]
+    fn combat_heal_and_boss_announcements_encode_valid_frames_and_opcodes() {
+        assert_opcode(
+            &encode_heal_up(1001, 250, 100, 50),
+            game_opcode::GAME_HEAL_UP,
+        );
+        assert_opcode(&encode_died_already(0), game_opcode::GAME_DIED_ALREADY);
+        assert_opcode(&encode_game_ting(1001), game_opcode::GAME_TING);
+        assert_opcode(
+            &encode_boss_count(1, 2, 3),
+            game_opcode::ADVERT_BOSS_COUNT,
+        );
+        assert_opcode(
+            &encode_boss_create(105, 0, 51_001, 1),
+            game_opcode::ADVERT_BOSS_CREATE,
+        );
+        assert_opcode(
+            &encode_boss_die(105, 51_001),
+            game_opcode::ADVERT_BOSS_DIE,
+        );
+    }
+
+    #[test]
+    fn skill_error_chip_and_empty_aoe_hit_lists_encode_cleanly() {
+        assert_opcode(&encode_skill_error(1, 42), game_opcode::SKILL_ERROR);
+        assert_opcode(
+            &encode_around_skill(1001, 7001, 0, Vec::new()),
+            game_opcode::SKILL_AROUND_SKILL,
+        );
+        assert_opcode(
+            &encode_around_skill_ani(1, 3),
+            game_opcode::SKILL_AROUND_SKILL_ANI,
+        );
+        assert_opcode(
+            &encode_active_skill_effect(0, 7001, 5),
+            game_opcode::SKILL_ACTIVE_SKILL_EFF,
+        );
+        assert_opcode(
+            &encode_add_skill_chip(0, 1, 9001),
+            game_opcode::SKILL_ADD_SKILL_CHIP,
+        );
+        assert_opcode(
+            &encode_remove_skill_chip(1),
+            game_opcode::SKILL_REMOVE_SKILL_CHIP,
+        );
+        assert_opcode(
+            &encode_skill_chip_cooltime(0, 1),
+            game_opcode::SKILL_CHIP_COOL_TIME,
+        );
+        assert_opcode(
+            &encode_monster_skill_effect(2001, 8001, Vec::new()),
+            game_opcode::SKILL_MONSTER_SKILL_EFFECT,
+        );
+    }
 }
