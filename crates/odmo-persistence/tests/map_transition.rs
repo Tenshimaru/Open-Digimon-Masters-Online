@@ -2289,3 +2289,90 @@ async fn pg_migrations_are_idempotent_and_check_constraints_reject_invalid_write
 
     Ok(())
 }
+
+#[tokio::test]
+async fn json_and_pg_repositories_produce_identical_state_on_quest_inventory_and_warp()
+-> anyhow::Result<()> {
+    async fn run_sequence(
+        repo: Arc<dyn odmo_application::game::GameRepository>,
+        portal_dir: PathBuf,
+    ) -> anyhow::Result<CharacterSummary> {
+        let inv = odmo_types::InventorySnapshot {
+            bits: 1_000,
+            size: 8,
+            items: vec![odmo_types::ItemRecord::default(); 8],
+        };
+        repo.update_inventory(100, inv).await?;
+        repo.update_inventory_bits(100, 1_000).await?;
+
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: portal_dir,
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // 1. QuestAccept + QuestDeliver (622: +100 bits, +150 EXP, item 90101 x5 in slot 0).
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 622 })
+            .await?;
+        app.handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 622 })
+            .await?;
+
+        // 2. Move item from slot 0 -> slot 2, then split 2 units into slot 3.
+        app.handle_request(
+            &mut session,
+            GameRequest::MoveItem {
+                origin_slot: 0,
+                destination_slot: 2,
+            },
+        )
+        .await?;
+        app.handle_request(
+            &mut session,
+            GameRequest::SplitItem {
+                origin_slot: 2,
+                destination_slot: 3,
+                amount: 2,
+            },
+        )
+        .await?;
+
+        // 3. WarpGate 105001 (Map 105 -> Map 3).
+        app.handle_request(&mut session, GameRequest::WarpGate { portal_id: 105001 })
+            .await?;
+
+        Ok(repo.character_by_id(100).await?.expect("character 100"))
+    }
+
+    let json_fixture = JsonFixture::new()?;
+    let json_repo = JsonRepository::open_or_create(json_fixture.root.join("world-parity.json"))?;
+    let portal_json_dir = json_fixture.root.join("portal-json");
+    let portal_pg_dir = json_fixture.root.join("portal-pg");
+    let json_state = run_sequence(Arc::new(json_repo), portal_json_dir).await?;
+
+    let db = TestDb::migrated().await?;
+    let pg_repo = db.repository();
+    pg_repo.seed_demo_world().await?;
+    let pg_state = run_sequence(Arc::new(pg_repo), portal_pg_dir).await?;
+
+    assert_eq!(json_state.inventory_bits, pg_state.inventory_bits);
+    assert_eq!(json_state.inventory_bits, 1_100);
+    assert_eq!(json_state.inventory.items[2].item_id, pg_state.inventory.items[2].item_id);
+    assert_eq!(json_state.inventory.items[2].amount, pg_state.inventory.items[2].amount);
+    assert_eq!(json_state.inventory.items[3].item_id, pg_state.inventory.items[3].item_id);
+    assert_eq!(json_state.inventory.items[3].amount, pg_state.inventory.items[3].amount);
+    assert_eq!(json_state.map_id, pg_state.map_id);
+    assert_eq!((json_state.x, json_state.y), (pg_state.x, pg_state.y));
+    assert_eq!(json_state.level, pg_state.level);
+    assert_eq!(json_state.current_experience, pg_state.current_experience);
+    assert_eq!(
+        json_state.quest_progress.completed_data,
+        pg_state.quest_progress.completed_data
+    );
+
+    Ok(())
+}
