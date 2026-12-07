@@ -555,3 +555,61 @@ async fn service_telemetry_tracks_ticks_frames_and_connection_lifecycle() -> any
     assert_eq!(active, 0, "active_connections must return to 0 after disconnect");
     Ok(())
 }
+
+#[tokio::test]
+async fn accept_loop_cancels_cleanly_on_shutdown_signal_stops_world_tick_and_flushes_telemetry()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let (tick_shutdown_tx, tick_shutdown_rx) = tokio::sync::watch::channel(false);
+    let tick_handle = spawn_world_tick_task(
+        fixture.app.clone(),
+        Arc::new(fixture.broadcast.clone()),
+        Duration::from_millis(15),
+        tick_shutdown_rx,
+    );
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut accepted_tx = Some(accepted_tx);
+
+    let loop_broadcast = fixture.broadcast.clone();
+    let server_task = tokio::spawn(async move {
+        run_accept_loop(
+            listener,
+            async {
+                let _ = shutdown_rx.await;
+            },
+            move |_socket, _addr| {
+                let _guard = loop_broadcast.telemetry.track_connection();
+                loop_broadcast.telemetry.record_frame_received();
+                if let Some(tx) = accepted_tx.take() {
+                    let _ = tx.send(());
+                }
+            },
+        )
+        .await
+    });
+
+    let client = TcpStream::connect(addr).await?;
+    accepted_rx.await.expect("game connection accepted");
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(35)).await;
+
+    let _ = shutdown_tx.send(());
+    server_task.await??;
+
+    let _ = tick_shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(2), tick_handle)
+        .await
+        .expect("world tick task should stop promptly")?;
+
+    let (received, rejected, ticks, active) = fixture.broadcast.telemetry.snapshot();
+    assert_eq!(received, 1);
+    assert_eq!(rejected, 0);
+    assert!(ticks >= 1, "expected at least one world tick before shutdown");
+    assert_eq!(active, 0);
+    Ok(())
+}

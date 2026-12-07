@@ -101,6 +101,29 @@ impl SessionBroadcast {
     }
 }
 
+async fn run_accept_loop<F>(
+    listener: TcpListener,
+    shutdown: impl std::future::Future<Output = ()>,
+    mut on_accept: F,
+) -> anyhow::Result<()>
+where
+    F: FnMut(TcpStream, std::net::SocketAddr),
+{
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (socket, address) = accepted?;
+                on_accept(socket, address);
+            }
+            () = &mut shutdown => {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn spawn_world_tick_task(
     app: GameApplication,
     broadcast: Arc<SessionBroadcast>,
@@ -317,29 +340,27 @@ async fn main() -> anyhow::Result<()> {
 
     info!("game service listening on {bind}");
 
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let (socket, address) = accepted?;
-                info!("accepted game connection from {address}");
-                let app = app.clone();
-                let broadcast = broadcast.clone();
-                let mut session = session_factory.create();
-                tokio::spawn(async move {
-                    if let Err(error) = serve_client(socket, &app, &mut session, &broadcast).await {
-                        error!("game session ended with error: {error:#}");
-                    }
-                });
+    run_accept_loop(
+        listener,
+        async {
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                warn!("failed waiting for shutdown signal: {error}");
             }
-            signal = tokio::signal::ctrl_c() => {
-                if let Err(error) = signal {
-                    warn!("failed waiting for shutdown signal: {error}");
+            info!("shutdown signal received; stopping game service");
+        },
+        |socket, address| {
+            info!("accepted game connection from {address}");
+            let app = app.clone();
+            let broadcast = broadcast.clone();
+            let mut session = session_factory.create();
+            tokio::spawn(async move {
+                if let Err(error) = serve_client(socket, &app, &mut session, &broadcast).await {
+                    error!("game session ended with error: {error:#}");
                 }
-                info!("shutdown signal received; stopping game service");
-                break;
-            }
-        }
-    }
+            });
+        },
+    )
+    .await?;
 
     let _ = world_tick_shutdown_tx.send(true);
     if let Some(handle) = world_tick_task {
