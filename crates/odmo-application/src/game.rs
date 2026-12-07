@@ -15073,11 +15073,10 @@ fn set_item_sort_locked(item: &mut ItemRecord, locked: bool) {
 }
 
 fn item_end_time(record: &[u8]) -> u32 {
-    if record.len() >= ITEM_RECORD_LEN {
-        u32::from_le_bytes(record[65..69].try_into().unwrap())
-    } else {
-        0
-    }
+    record
+        .get(65..69)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map_or(0, u32::from_le_bytes)
 }
 
 fn can_equip_tamer_item(
@@ -26901,5 +26900,14 @@ mod tests {
                 .encode()
             ]
         );
+    }
+
+    #[test]
+    fn item_end_time_handles_short_and_valid_records_without_panicking() {
+        assert_eq!(item_end_time(&[]), 0);
+        assert_eq!(item_end_time(&[0u8; 64]), 0);
+        let mut valid = [0u8; 69];
+        valid[65..69].copy_from_slice(&1_750_000_999u32.to_le_bytes());
+        assert_eq!(item_end_time(&valid), 1_750_000_999);
     }
 }
