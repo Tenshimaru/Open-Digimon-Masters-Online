@@ -501,3 +501,44 @@ async fn malformed_bad_checksum_and_oversized_frames_reject_without_disrupting_l
     assert_eq!(fixture.broadcast.senders.len(), initial_senders);
     Ok(())
 }
+
+#[tokio::test]
+async fn service_telemetry_tracks_ticks_frames_and_connection_lifecycle() -> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let tick_handle = spawn_world_tick_task(
+        fixture.app.clone(),
+        Arc::new(fixture.broadcast.clone()),
+        Duration::from_millis(15),
+        shutdown_rx,
+    );
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(2), tick_handle).await??;
+
+    // Run one valid loopback client through serve_client to verify connection + frame counters.
+    let (server, mut client) = socket_pair().await?;
+    let mut session = odmo_application::game::GameSession::new(77);
+    let peer = async move {
+        let mut greeting = [0_u8; 22];
+        client.read_exact(&mut greeting).await?;
+        client.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (srv_res, peer_res) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            serve_client(server, &fixture.app, &mut session, &fixture.broadcast),
+            peer
+        )
+    })
+    .await?;
+    peer_res?;
+    srv_res?;
+
+    let (received, _rejected, ticks, active) = fixture.broadcast.telemetry.snapshot();
+    assert!(ticks >= 1, "expected at least one world tick recorded");
+    assert_eq!(received, 1);
+    assert_eq!(active, 0, "active_connections must return to 0 after disconnect");
+    Ok(())
+}
