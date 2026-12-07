@@ -37,6 +37,7 @@ async fn main() -> anyhow::Result<()> {
     let backend = std::sync::Arc::new(
         odmo_persistence::initialize_backend_for(ServiceRole::Character).await?,
     );
+
     if let Some(pg) = backend.pg_repository() {
         pg.health_check().await?;
         info!("character service PostgreSQL pool health-check OK");
@@ -57,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
         account_repository,
     )
     .with_portal_bridge(portal_bridge);
+    let telemetry = std::sync::Arc::new(ServiceTelemetry::default());
     let session_factory = CharacterSessionFactory::new();
     let listener = TcpListener::bind(&bind)
         .await
@@ -70,9 +72,10 @@ async fn main() -> anyhow::Result<()> {
                 let (socket, address) = accepted?;
                 info!("accepted character connection from {address}");
                 let app = app.clone();
+                let telemetry = telemetry.clone();
                 let mut session = session_factory.create();
                 tokio::spawn(async move {
-                    if let Err(error) = serve_client(socket, &app, &mut session).await {
+                    if let Err(error) = serve_client(socket, &app, &mut session, &telemetry).await {
                         error!("character session ended with error: {error:#}");
                     }
                 });
@@ -86,6 +89,14 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     }
+
+    let (frames_received, frames_rejected, active_connections) = telemetry.snapshot();
+    info!(
+        frames_received,
+        frames_rejected,
+        active_connections,
+        "character service telemetry summary on shutdown"
+    );
 
     if let Some(pg) = backend.pg_repository() {
         let telemetry = pg.telemetry_snapshot();
@@ -101,11 +112,63 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct ServiceTelemetry {
+    frames_received: std::sync::atomic::AtomicU64,
+    frames_rejected: std::sync::atomic::AtomicU64,
+    active_connections: std::sync::atomic::AtomicU64,
+}
+
+impl ServiceTelemetry {
+    fn track_connection(self: &std::sync::Arc<Self>) -> ActiveConnectionGuard {
+        self.active_connections
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ActiveConnectionGuard {
+            telemetry: std::sync::Arc::clone(self),
+        }
+    }
+
+    fn record_frame_received(&self) {
+        self.frames_received
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn record_frame_rejected(&self) {
+        self.frames_rejected
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> (u64, u64, u64) {
+        (
+            self.frames_received
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.frames_rejected
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.active_connections
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+}
+
+struct ActiveConnectionGuard {
+    telemetry: std::sync::Arc<ServiceTelemetry>,
+}
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        self.telemetry
+            .active_connections
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 async fn serve_client(
     mut socket: TcpStream,
     app: &CharacterApplication,
     session: &mut odmo_application::character::CharacterSession,
+    telemetry: &std::sync::Arc<ServiceTelemetry>,
 ) -> anyhow::Result<()> {
+    let _conn_guard = telemetry.track_connection();
     // Send initial server handshake (opcode -1, 22-byte framed header).
     let mut initial_handshake = vec![0u8; 22];
     initial_handshake[0..4].copy_from_slice(&22u32.to_le_bytes());
@@ -132,6 +195,7 @@ async fn serve_client(
 
         let raw = match PacketReader::from_frame(&frame) {
             Ok(packet) => {
+                telemetry.record_frame_received();
                 info!(
                     "character packet opcode={} payload_len={}",
                     packet.packet_type,
@@ -140,6 +204,7 @@ async fn serve_client(
                 packet
             }
             Err(error) => {
+                telemetry.record_frame_rejected();
                 warn!("dropping invalid character packet: {error}");
                 continue;
             }
@@ -304,5 +369,17 @@ mod tests {
         good_client.await.unwrap()?;
 
         Ok(())
+    }
+
+    #[test]
+    fn service_telemetry_raii_guard_and_frame_counters_track_lifecycle() {
+        let telemetry = std::sync::Arc::new(ServiceTelemetry::default());
+        {
+            let _guard = telemetry.track_connection();
+            telemetry.record_frame_received();
+            telemetry.record_frame_rejected();
+            assert_eq!(telemetry.snapshot(), (1, 1, 1));
+        }
+        assert_eq!(telemetry.snapshot(), (1, 1, 0));
     }
 }
