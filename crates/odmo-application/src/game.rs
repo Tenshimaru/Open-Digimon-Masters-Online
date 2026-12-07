@@ -8432,6 +8432,9 @@ impl GameApplication {
         quest_id: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        if quest_id <= 0 {
+            return Ok(Vec::new());
+        }
         let mut character = self
             .repository
             .character_by_id(character_id).await
@@ -27330,5 +27333,139 @@ mod tests {
         let after_quest = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after_quest.current_experience, exp_before + 150);
         assert_eq!(after_quest.inventory.bits, bits_before + 1234);
+    }
+
+    #[tokio::test]
+    async fn split_item_rejects_zero_and_over_stack_amounts_without_duping() {
+        let dir = unique_test_dir("game-split-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut chars = repo.characters.write().unwrap();
+            let ch = chars.get_mut(&100).unwrap();
+            ch.inventory.items = vec![ItemRecord::new(5005, 5), ItemRecord::default()];
+        }
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(98);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        for bad_amount in [0_u16, 6_u16, u16::MAX] {
+            let _ = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::SplitItem {
+                        origin_slot: 0,
+                        destination_slot: 1,
+                        amount: bad_amount,
+                    },
+                )
+                .await;
+            let ch = repo.character_by_id(100).await.unwrap().unwrap();
+            assert_eq!(ch.inventory.items[0].item_id, 5005);
+            assert_eq!(ch.inventory.items[0].amount, 5);
+            assert_eq!(ch.inventory.items[1].item_id, 0);
+            assert_eq!(ch.inventory.items[1].amount, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn quest_accept_rejects_non_positive_and_duplicate_quest_ids() {
+        let dir = unique_test_dir("game-quest-accept-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(99);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before_len = repo
+            .character_by_id(100)
+            .await
+            .unwrap()
+            .unwrap()
+            .quest_progress
+            .in_progress
+            .len();
+
+        for bad_id in [0_i16, -5_i16] {
+            let _ = app
+                .handle_request(&mut session, GameRequest::QuestAccept { quest_id: bad_id })
+                .await;
+        }
+        let after_bad = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_bad.quest_progress.in_progress.len(), before_len);
+
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 4997 })
+            .await
+            .unwrap();
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 4997 })
+            .await
+            .unwrap();
+        let after_dup = repo.character_by_id(100).await.unwrap().unwrap();
+        let count_4997 = after_dup
+            .quest_progress
+            .in_progress
+            .iter()
+            .filter(|q| q.quest_id == 4997)
+            .count();
+        assert_eq!(count_4997, 1);
+    }
+
+    #[tokio::test]
+    async fn quest_deliver_without_prior_accept_does_not_grant_rewards() {
+        let dir = unique_test_dir("game-quest-deliver-unaccepted");
+        std::fs::create_dir_all(&dir).unwrap();
+        let quests_path = dir.join("quests.json");
+        std::fs::write(
+            &quests_path,
+            r#"[{"quest_id": 4996, "reward_exp": 500, "reward_bits": 9999, "reward_items": []}]"#,
+        )
+        .unwrap();
+
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: dir,
+            },
+            repo.clone(),
+        )
+        .await
+        .with_quest_catalog_json_file(&quests_path)
+        .unwrap();
+        let mut session = GameSession::new(100);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        let _ = app
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 4996 })
+            .await;
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.current_experience, before.current_experience);
+        assert_eq!(after.inventory.bits, before.inventory.bits);
+    }
+
+    #[tokio::test]
+    async fn warp_gate_rejects_unknown_portal_id_without_mutating_location() {
+        let dir = unique_test_dir("game-warp-unknown");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(101);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        let err = app
+            .handle_request(&mut session, GameRequest::WarpGate { portal_id: 999_999 })
+            .await
+            .expect_err("unknown portal id must be rejected");
+        assert!(matches!(err, GameFlowError::Storage(_)));
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(
+            (after.map_id, after.x, after.y),
+            (before.map_id, before.x, before.y)
+        );
     }
 }
