@@ -427,6 +427,18 @@ async fn game_app_economy_never_pays_or_sells_for_zero_on_catalog_error() -> any
         ("QuestDeliver", GameRequest::QuestDeliver { quest_id: 4404 }),
     ];
 
+    // Seed quest 4404 as accepted so QuestDeliver reaches the item_assets lookup.
+    let mut seeded_progress = repo
+        .character_by_id(100)
+        .await?
+        .expect("character 100")
+        .quest_progress;
+    seeded_progress.in_progress.push(odmo_types::InProgressQuest {
+        quest_id: 4404,
+        ..Default::default()
+    });
+    repo.update_quest_progress(100, seeded_progress).await?;
+
     for (label, req) in economy_requests {
         let err = app
             .handle_request(&mut session, req).await
