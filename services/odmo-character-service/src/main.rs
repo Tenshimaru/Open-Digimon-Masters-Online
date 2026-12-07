@@ -987,4 +987,121 @@ mod tests {
         assert_eq!(active, 0);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn abrupt_mid_frame_eof_isolates_without_disrupting_sibling_client() -> anyhow::Result<()>
+    {
+        let test_dir = std::env::temp_dir().join(format!(
+            "odmo-character-abrupt-eof-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let repo = std::sync::Arc::new(odmo_persistence::JsonRepository::open_or_create(
+            test_dir.join("db.json"),
+        )?);
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: GameServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7607,
+                },
+                portal_state_dir: test_dir.join("portal"),
+            },
+            repo.clone(),
+            repo,
+        );
+        let session_factory = CharacterSessionFactory::new();
+        let telemetry = std::sync::Arc::new(ServiceTelemetry::default());
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_handles: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let loop_app = app.clone();
+        let loop_telemetry = telemetry.clone();
+        let loop_handles = server_handles.clone();
+        let accept_task = tokio::spawn(async move {
+            run_accept_loop(
+                listener,
+                async {
+                    let _ = shutdown_rx.await;
+                },
+                move |socket, _addr| {
+                    let app = loop_app.clone();
+                    let telemetry = loop_telemetry.clone();
+                    let mut session = session_factory.create();
+                    session.account_id = Some(1);
+                    let handle = tokio::spawn(async move {
+                        let _ = serve_client(socket, &app, &mut session, &telemetry).await;
+                    });
+                    loop_handles.lock().expect("handles lock").push(handle);
+                },
+            )
+            .await
+        });
+
+        let mut hs_reply = [0_u8; 16];
+        hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+        hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+        hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+
+        // Rogue 1: partial 3-byte frame header followed by abrupt socket drop.
+        // Rogue 2: 32-byte frame header + opcode + 4 payload bytes followed by abrupt socket drop.
+        let mut truncated_payload = Vec::with_capacity(10);
+        truncated_payload.extend_from_slice(&32_u32.to_le_bytes());
+        truncated_payload.extend_from_slice(&1302_i16.to_le_bytes());
+        truncated_payload.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+
+        for partial in [&[0x10_u8, 0x00, 0x00][..], truncated_payload.as_slice()] {
+            let mut rogue = TcpStream::connect(addr).await?;
+            let mut greeting = [0_u8; 22];
+            rogue.read_exact(&mut greeting).await?;
+            rogue.write_all(&hs_reply).await?;
+            rogue.write_all(partial).await?;
+            drop(rogue);
+        }
+
+        // Healthy sibling client completes CheckNameDuplicity (1302) cleanly on the same accept loop.
+        let mut healthy = TcpStream::connect(addr).await?;
+        let mut greeting = [0_u8; 22];
+        healthy.read_exact(&mut greeting).await?;
+        healthy.write_all(&hs_reply).await?;
+        let name = b"SafeTamer";
+        let total_len = 10 + 2 + name.len();
+        let mut name_req = Vec::with_capacity(total_len);
+        name_req.extend_from_slice(&(total_len as u32).to_le_bytes());
+        name_req.extend_from_slice(&1302_i16.to_le_bytes());
+        name_req.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        name_req.extend_from_slice(name);
+        name_req.extend_from_slice(&((total_len as u32) ^ 0x2B4D1A3C).to_le_bytes());
+        healthy.write_all(&name_req).await?;
+        let reply =
+            tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut healthy))
+                .await
+                .expect("healthy sibling reply timed out")?;
+        assert_eq!(PacketReader::from_frame(&reply)?.packet_type, 1302);
+        healthy.shutdown().await?;
+        drop(healthy);
+
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(5), accept_task)
+            .await
+            .expect("accept loop shutdown timed out")??;
+        let handles = std::mem::take(&mut *server_handles.lock().expect("handles lock"));
+        assert_eq!(handles.len(), 3);
+        for handle in handles {
+            tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+                .await
+                .expect("server session task timed out")?;
+        }
+
+        let (received, _rejected, active) = telemetry.snapshot();
+        assert!(received >= 2);
+        assert_eq!(active, 0);
+        Ok(())
+    }
 }
