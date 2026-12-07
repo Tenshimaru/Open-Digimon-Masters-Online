@@ -1752,3 +1752,36 @@ async fn unknown_opcode_post_handshake_isolates_without_disrupting_sibling_clien
     fixture.assert_cleaned().await?;
     Ok(())
 }
+
+
+#[tokio::test]
+async fn post_shutdown_listener_drop_refuses_connect_and_releases_port() -> anyhow::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let accept_task = tokio::spawn(async move {
+        run_accept_loop(
+            listener,
+            async {
+                let _ = shutdown_rx.await;
+            },
+            |_socket, _peer_addr| {},
+        )
+        .await
+    });
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), accept_task)
+        .await
+        .expect("accept loop shutdown timed out")??;
+
+    assert!(
+        TcpStream::connect(addr).await.is_err(),
+        "connect should be refused after listener drop"
+    );
+    let rebound = TcpListener::bind(addr).await?;
+    assert_eq!(rebound.local_addr()?, addr);
+    drop(rebound);
+    Ok(())
+}
