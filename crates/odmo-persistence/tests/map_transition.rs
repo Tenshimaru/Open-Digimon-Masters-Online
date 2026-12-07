@@ -1991,3 +1991,78 @@ async fn pg_game_app_quest_deliver_grants_db_catalog_rewards() -> anyhow::Result
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_guild_authorities_and_historic_persist_across_restart() -> anyhow::Result<()> {
+    use odmo_application::game::GuildRepository;
+    use odmo_types::{
+        CharacterConnectionState, GuildAuthoritySnapshot, GuildHistoricEntry, GuildMemberSnapshot,
+        GuildSnapshot,
+    };
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    let guild = GuildSnapshot {
+        id: 888,
+        name: "KnightsOfDigital".to_string(),
+        notice: "Welcome to ODMO".to_string(),
+        level: 3,
+        current_experience: 4_500,
+        extra_slots: 5,
+        rank_position: 1,
+        authorities: vec![
+            GuildAuthoritySnapshot {
+                class: 1,
+                title: "GuildMaster".to_string(),
+                duty: "Lead the guild".to_string(),
+            },
+            GuildAuthoritySnapshot {
+                class: 2,
+                title: "SubMaster".to_string(),
+                duty: "Manage members".to_string(),
+            },
+        ],
+        members: vec![GuildMemberSnapshot {
+            character_id: 100,
+            character_name: "DemoTamer".to_string(),
+            character_model: 80001,
+            character_level: 10,
+            authority: 1,
+            contribution: 250,
+            state: CharacterConnectionState::Connected,
+            map_id: 105,
+            channel: 0,
+        }],
+        historic: vec![GuildHistoricEntry {
+            historic_type: 2,
+            date_utc_seconds: 1_750_001_000,
+            master_class: 1,
+            master_name: "DemoTamer".to_string(),
+            member_class: 2,
+            member_name: "AllyTamer".to_string(),
+        }],
+    };
+
+    repo.save_guild(&guild).await?;
+
+    // Reload from PostgreSQL (simulating server restart) and verify authorities + historic.
+    let reloaded = repo
+        .load_guilds()
+        .await?
+        .into_iter()
+        .find(|g| g.id == 888)
+        .expect("guild 888 must persist in PG 16");
+    assert_eq!(reloaded.name, "KnightsOfDigital");
+    assert_eq!(reloaded.authorities.len(), 2);
+    assert_eq!(reloaded.authorities[0].title, "GuildMaster");
+    assert_eq!(reloaded.authorities[1].title, "SubMaster");
+    assert_eq!(reloaded.authorities[1].duty, "Manage members");
+    assert_eq!(reloaded.historic.len(), 1);
+    assert_eq!(reloaded.historic[0].historic_type, 2);
+    assert_eq!(reloaded.historic[0].master_name, "DemoTamer");
+    assert_eq!(reloaded.historic[0].member_name, "AllyTamer");
+
+    Ok(())
+}
