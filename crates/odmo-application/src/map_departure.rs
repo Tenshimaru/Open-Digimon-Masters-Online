@@ -299,3 +299,175 @@ impl MapDeparture for SequentialMapDeparture {
         Ok(committed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use odmo_types::ItemRecord;
+
+    #[test]
+    fn apply_channel_change_syncs_partner_coords_and_rejects_unavailable_channel() {
+        let mut character = CharacterSummary {
+            x: 12_345,
+            y: 67_890,
+            partner_x: 1,
+            partner_y: 2,
+            partner_z: 9.5,
+            channel: 0,
+            ..CharacterSummary::default()
+        };
+
+        apply_channel_change(&mut character, 2).expect("channel 2 is in default list");
+        assert_eq!(character.channel, 2);
+        assert_eq!(character.partner_x, 12_345);
+        assert_eq!(character.partner_y, 67_890);
+        assert_eq!(character.partner_z, 0.0);
+
+        let err = apply_channel_change(&mut character, 99)
+            .expect_err("channel 99 must be rejected");
+        assert_eq!(err.0, 99);
+        assert_eq!(character.channel, 2);
+        assert!(matches!(
+            channel_change_error(err.into()),
+            GameFlowError::ChannelUnavailable(99)
+        ));
+    }
+
+    #[test]
+    fn apply_jump_booster_vip_enforces_membership_and_allowlist_without_consuming_bag() {
+        let mut character = CharacterSummary {
+            map_id: 3,
+            x: 100,
+            y: 200,
+            membership_seconds: 0,
+            ..CharacterSummary::default()
+        };
+
+        let no_vip = apply_jump_booster(
+            &mut character,
+            JumpBoosterRequest {
+                mode: JumpBoosterMode::Vip,
+                dest_map_id: 105,
+                dest_x: 39_375,
+                dest_y: 30_935,
+            },
+        );
+        assert_eq!(no_vip, Err(JumpBoosterRejected { result_code: 1 }));
+        assert_eq!(character.map_id, 3);
+
+        character.membership_seconds = 3_600;
+        let unlisted = apply_jump_booster(
+            &mut character,
+            JumpBoosterRequest {
+                mode: JumpBoosterMode::Vip,
+                dest_map_id: 200,
+                dest_x: 7_641,
+                dest_y: 19_930,
+            },
+        );
+        assert_eq!(unlisted, Err(JumpBoosterRejected { result_code: 3 }));
+        assert_eq!(character.map_id, 3);
+
+        let ok = apply_jump_booster(
+            &mut character,
+            JumpBoosterRequest {
+                mode: JumpBoosterMode::Vip,
+                dest_map_id: 105,
+                dest_x: 39_375,
+                dest_y: 30_935,
+            },
+        );
+        assert_eq!(ok, Ok(false));
+        assert_eq!(character.map_id, 105);
+        assert_eq!((character.x, character.y), (39_375, 30_935));
+        assert_eq!((character.partner_x, character.partner_y), (39_375, 30_935));
+        assert_eq!(character.map_region[105] & 1, 1);
+    }
+
+    #[test]
+    fn apply_jump_booster_inventory_slot_debits_stack_and_clears_slot_at_zero() {
+        let mut character = CharacterSummary::default();
+        character.inventory.items = vec![ItemRecord::new(1234, 1), ItemRecord::new(5005, 2)];
+
+        // Out-of-bounds slot and non-booster item both reject with code 1.
+        assert_eq!(
+            apply_jump_booster(
+                &mut character,
+                JumpBoosterRequest {
+                    mode: JumpBoosterMode::InventorySlot(99),
+                    dest_map_id: 110,
+                    dest_x: 8_802,
+                    dest_y: 20_706,
+                },
+            ),
+            Err(JumpBoosterRejected { result_code: 1 })
+        );
+        assert_eq!(
+            apply_jump_booster(
+                &mut character,
+                JumpBoosterRequest {
+                    mode: JumpBoosterMode::InventorySlot(0),
+                    dest_map_id: 110,
+                    dest_x: 8_802,
+                    dest_y: 20_706,
+                },
+            ),
+            Err(JumpBoosterRejected { result_code: 1 })
+        );
+
+        let first = apply_jump_booster(
+            &mut character,
+            JumpBoosterRequest {
+                mode: JumpBoosterMode::InventorySlot(1),
+                dest_map_id: 110,
+                dest_x: 8_802,
+                dest_y: 20_706,
+            },
+        );
+        assert_eq!(first, Ok(true));
+        assert_eq!(character.inventory.items[1].amount, 1);
+        assert_eq!(
+            u16::from_le_bytes(character.inventory.items[1].record[4..6].try_into().unwrap()),
+            1
+        );
+
+        let second = apply_jump_booster(
+            &mut character,
+            JumpBoosterRequest {
+                mode: JumpBoosterMode::InventorySlot(1),
+                dest_map_id: 111,
+                dest_x: 53_443,
+                dest_y: 40_965,
+            },
+        );
+        assert_eq!(second, Ok(true));
+        assert_eq!(character.inventory.items[1], ItemRecord::default());
+        assert_eq!(character.map_id, 111);
+    }
+
+    #[test]
+    fn apply_jump_booster_high_map_id_skips_region_bitmap_without_panicking() {
+        let mut character = CharacterSummary {
+            map_region: Vec::new(),
+            ..CharacterSummary::default()
+        };
+        character.inventory.items = vec![ItemRecord::new(4811, 1)];
+
+        let ok = apply_jump_booster(
+            &mut character,
+            JumpBoosterRequest {
+                mode: JumpBoosterMode::InventorySlot(0),
+                dest_map_id: 2104,
+                dest_x: 71_314,
+                dest_y: 29_736,
+            },
+        );
+        assert_eq!(ok, Ok(true));
+        assert_eq!(character.map_id, 2104);
+        assert_eq!(character.map_region.len(), 319);
+        assert!(matches!(
+            jump_booster_error(JumpBoosterRejected { result_code: 3 }.into()),
+            GameFlowError::JumpBoosterRejected(3)
+        ));
+    }
+}
