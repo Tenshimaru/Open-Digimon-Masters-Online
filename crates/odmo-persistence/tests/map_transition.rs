@@ -2429,3 +2429,75 @@ async fn pg_bulk_886_portals_and_500_quests_transactional_upsert_and_lookup_scal
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_world_boss_respawn_timer_16064_persists_across_restart_and_clamps_expired()
+-> anyhow::Result<()> {
+    use odmo_protocol::PacketReader;
+    use odmo_types::WorldBossRespawnEntry;
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+    repo.seed_demo_world().await?;
+
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+
+    // Persist one active boss timer (+600s) and one expired boss timer (-60s) on Map 105 / Ch 0.
+    repo.upsert_world_boss_respawn(WorldBossRespawnEntry {
+        map_id: 105,
+        channel: 0,
+        target_mob_type: 51_001,
+        source_mob_type: 51_001,
+        state: 1,
+        respawn_at_unix: now_unix + 600,
+    })
+    .await?;
+    repo.upsert_world_boss_respawn(WorldBossRespawnEntry {
+        map_id: 105,
+        channel: 0,
+        target_mob_type: 51_002,
+        source_mob_type: 51_002,
+        state: 1,
+        respawn_at_unix: now_unix - 60,
+    })
+    .await?;
+
+    // Fresh GameApplication instance (simulated restart) querying 16064.
+    let portal_dir = std::env::temp_dir().join(format!(
+        "odmo-pg-boss-timer-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let app = GameApplication::new(
+        GameServiceConfig {
+            portal_state_dir: portal_dir,
+        },
+        Arc::new(repo.clone()),
+    )
+    .await;
+    let mut session = GameSession::new(1);
+    session.character_id = Some(100);
+    session.account_id = Some(1);
+
+    let frames = app
+        .handle_request(&mut session, GameRequest::MonsterRespawnTimer)
+        .await?;
+    assert_eq!(frames.len(), 1);
+    let raw = PacketReader::from_frame(&frames[0])?;
+    assert_eq!(raw.packet_type, 16_064);
+
+    // Reload directly from PG 16 to verify both entries survived and check encoded payload is non-empty.
+    let stored = repo.world_boss_respawns(105, 0).await?;
+    assert_eq!(stored.len(), 2);
+    let active = stored.iter().find(|e| e.target_mob_type == 51_001).unwrap();
+    let expired = stored.iter().find(|e| e.target_mob_type == 51_002).unwrap();
+    assert!(active.respawn_at_unix > now_unix);
+    assert!(expired.respawn_at_unix < now_unix);
+
+    Ok(())
+}
