@@ -2376,3 +2376,56 @@ async fn json_and_pg_repositories_produce_identical_state_on_quest_inventory_and
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_bulk_886_portals_and_500_quests_transactional_upsert_and_lookup_scale()
+-> anyhow::Result<()> {
+    use odmo_application::game::PortalRepository;
+    use odmo_persistence::pg::{PortalCatalogEntry, QuestCatalogEntry, QuestRewardItemEntry};
+
+    let db = TestDb::migrated().await?;
+    let repo = db.repository();
+
+    let portals: Vec<PortalCatalogEntry> = (1..=886i32)
+        .map(|idx| PortalCatalogEntry {
+            id: 200_000 + idx,
+            source_map_id: Some((idx % 120) as i16 + 1),
+            is_local: idx % 10 == 0,
+            destination_map_id: ((idx + 1) % 120) as i16 + 1,
+            destination_x: 10_000 + idx * 10,
+            destination_y: 20_000 + idx * 10,
+        })
+        .collect();
+    let quests: Vec<QuestCatalogEntry> = (1..=500i32)
+        .map(|idx| QuestCatalogEntry {
+            quest_id: 10_000 + idx,
+            reward_exp: i64::from(idx) * 100,
+            reward_bits: i64::from(idx) * 50,
+            reward_items: vec![QuestRewardItemEntry {
+                item_id: 90_101,
+                amount: (idx % 5) + 1,
+            }],
+        })
+        .collect();
+
+    // First bulk transactional upsert.
+    assert_eq!(repo.upsert_portals(&portals).await?, 886);
+    assert_eq!(repo.upsert_quest_catalog(&quests).await?, 500);
+
+    // Idempotent re-upsert of the exact same 886 portals + 500 quests.
+    assert_eq!(repo.upsert_portals(&portals).await?, 886);
+    assert_eq!(repo.upsert_quest_catalog(&quests).await?, 500);
+
+    // Spot-check boundary lookups.
+    let p_first = repo.portal_by_id(200_001).await?.expect("portal 200001");
+    assert_eq!(p_first.destination_x, 10_010);
+    let p_last = repo.portal_by_id(200_886).await?.expect("portal 200886");
+    assert_eq!(p_last.destination_x, 18_860);
+
+    let q_first = repo.quest_catalog_by_id(10_001).await?.expect("quest 10001");
+    assert_eq!((q_first.reward_exp, q_first.reward_bits), (100, 50));
+    let q_last = repo.quest_catalog_by_id(10_500).await?.expect("quest 10500");
+    assert_eq!((q_last.reward_exp, q_last.reward_bits), (50_000, 25_000));
+
+    Ok(())
+}
