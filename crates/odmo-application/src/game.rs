@@ -12815,6 +12815,9 @@ impl GameApplication {
 
         let mut seal_list = character.seal_list.clone();
         seal_list.seals.retain(|s| s.seal_id != seal_idx as i32);
+        if seal_list.seal_leader_id == seal_idx {
+            seal_list.seal_leader_id = 0;
+        }
         self.repository
             .update_seal_list(character_id, seal_list).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
@@ -28284,5 +28287,187 @@ mod tests {
                 .unwrap();
             assert!(frames.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn seal_close_clears_dangling_seal_leader_and_rejects_non_positive_ids() {
+        let dir = unique_test_dir("game-seal-close-leader");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(122);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        // Open seal 101 and set it as leader.
+        let _ = app
+            .handle_request(&mut session, GameRequest::SealOpen { seal_idx: 101 })
+            .await
+            .unwrap();
+        let leader_frames = app
+            .handle_request(&mut session, GameRequest::SealSetLeader { card_code: 101 })
+            .await
+            .unwrap();
+        assert_eq!(leader_frames.len(), 1);
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().seal_list.seal_leader_id,
+            101
+        );
+
+        // Non-positive close is a no-op that preserves the leader.
+        let _ = app
+            .handle_request(
+                &mut session,
+                GameRequest::SealClose {
+                    seal_idx: 0,
+                    value: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().seal_list.seal_leader_id,
+            101
+        );
+
+        // Closing the active leader seal must clear seal_leader_id to 0.
+        let _ = app
+            .handle_request(
+                &mut session,
+                GameRequest::SealClose {
+                    seal_idx: 101,
+                    value: 0,
+                },
+            )
+            .await
+            .unwrap();
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.seal_list.seal_leader_id, 0);
+        assert!(after.seal_list.seals.iter().all(|s| s.seal_id != 101));
+    }
+
+    #[tokio::test]
+    async fn seal_open_and_set_leader_reject_non_positive_and_unowned_seals() {
+        let dir = unique_test_dir("game-seal-open-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(123);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        for bad_idx in [0i16, -7] {
+            let frames = app
+                .handle_request(&mut session, GameRequest::SealOpen { seal_idx: bad_idx })
+                .await
+                .unwrap();
+            assert_eq!(frames.len(), 1);
+        }
+        for unowned in [0u16, 404, u16::MAX] {
+            let frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::SealSetLeader { card_code: unowned },
+                )
+                .await
+                .unwrap();
+            assert!(frames.is_empty());
+        }
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.seal_list.seals.len(), before.seal_list.seals.len());
+        assert_eq!(after.seal_list.seal_leader_id, before.seal_list.seal_leader_id);
+    }
+
+    #[tokio::test]
+    async fn digimon_archive_move_rejects_invalid_slot_pairs_without_mutating_roster_or_archive() {
+        let dir = unique_test_dir("game-archive-move-invalid");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(124);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        for (slot1, slot2) in [(0, 0), (1, 2), (1000, 1001), (99, 1000)] {
+            let frames = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::DigimonArchiveMove {
+                        slot1,
+                        slot2,
+                        npc_type: 0,
+                        vip: 0,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(frames.len(), 1);
+        }
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.partner_slots.len(), before.partner_slots.len());
+        assert_eq!(after.digimon_archive.len(), before.digimon_archive.len());
+    }
+
+    #[tokio::test]
+    async fn digimon_archive_move_round_trips_partner_between_roster_and_archive_without_duping() {
+        let dir = unique_test_dir("game-archive-move-roundtrip");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut chars = repo.characters.write().unwrap();
+            let ch = chars.get_mut(&100).unwrap();
+            ch.partner_current_slot = 0;
+            if !ch.partner_slots.iter().any(|p| p.slot == 1) {
+                ch.partner_slots.push(odmo_types::PartnerSlotSnapshot {
+                    slot: 1,
+                    digimon_type: 31_049,
+                    model: 31_049,
+                    level: 10,
+                    name: "ArchiveMon".to_string(),
+                    ..odmo_types::PartnerSlotSnapshot::default()
+                });
+            }
+        }
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(125);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let initial_roster = repo.character_by_id(100).await.unwrap().unwrap().partner_slots.len();
+        // Move roster wire slot 1 into archive slot 0 (1000).
+        let _ = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigimonArchiveMove {
+                    slot1: 1,
+                    slot2: 1000,
+                    npc_type: 0,
+                    vip: 0,
+                },
+            )
+            .await
+            .unwrap();
+        let mid = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(mid.partner_slots.len(), initial_roster - 1);
+        assert_eq!(mid.digimon_archive.len(), 1);
+
+        // Move back from archive slot 0 (1000) to roster wire slot 1.
+        let _ = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigimonArchiveMove {
+                    slot1: 1000,
+                    slot2: 1,
+                    npc_type: 0,
+                    vip: 0,
+                },
+            )
+            .await
+            .unwrap();
+        let end = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(end.partner_slots.len(), initial_roster);
+        assert!(end.digimon_archive.is_empty());
     }
 }
