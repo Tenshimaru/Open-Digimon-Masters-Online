@@ -1555,3 +1555,97 @@ async fn two_player_concurrent_loopback_partial_disconnect_preserves_remaining_c
     fixture.assert_cleaned().await?;
     Ok(())
 }
+
+
+#[tokio::test]
+async fn sixteen_client_two_wave_burst_tracks_telemetry_and_shuts_down_cleanly()
+-> anyhow::Result<()> {
+    let fixture = GameFixture::new().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_handles: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let next_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    let loop_app = fixture.app.clone();
+    let loop_broadcast = fixture.broadcast.clone();
+    let base_session = fixture.session.clone();
+    let loop_handles = server_handles.clone();
+    let accept_task = tokio::spawn(async move {
+        run_accept_loop(
+            listener,
+            async {
+                let _ = shutdown_rx.await;
+            },
+            move |socket, _peer_addr| {
+                let app = loop_app.clone();
+                let broadcast = loop_broadcast.clone();
+                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut session = base_session.clone();
+                session.handshake_seed = 400 + idx as i16;
+                let handle = tokio::spawn(async move {
+                    let _ = serve_client(socket, &app, &mut session, &broadcast).await;
+                });
+                loop_handles.lock().expect("handles lock").push(handle);
+            },
+        )
+        .await
+    });
+
+    // Two consecutive waves of 8 concurrent clients (16 total sessions).
+    for _wave in 0..2 {
+        let mut client_tasks = Vec::with_capacity(8);
+        for _ in 0..8 {
+            client_tasks.push(tokio::spawn(async move {
+                let mut client = TcpStream::connect(addr).await?;
+                let mut greeting = [0_u8; 22];
+                client.read_exact(&mut greeting).await?;
+
+                let mut hs_reply = [0_u8; 16];
+                hs_reply[..4].copy_from_slice(&16_u32.to_le_bytes());
+                hs_reply[4..6].copy_from_slice(&(-2_i16).to_le_bytes());
+                hs_reply[12..16].copy_from_slice(&(16_u32 ^ 0x2B4D1A3C).to_le_bytes());
+                client.write_all(&hs_reply).await?;
+
+                let mut channel_req = [0_u8; 10];
+                channel_req[..4].copy_from_slice(&10_u32.to_le_bytes());
+                channel_req[4..6].copy_from_slice(&1713_i16.to_le_bytes());
+                channel_req[6..10].copy_from_slice(&(10_u32 ^ 0x2B4D1A3C).to_le_bytes());
+                client.write_all(&channel_req).await?;
+
+                let mut reader = FrameReader::default();
+                let reply =
+                    tokio::time::timeout(Duration::from_secs(5), reader.read_frame(&mut client))
+                        .await
+                        .expect("wave client reply timed out")?;
+                assert_eq!(PacketReader::from_frame(&reply)?.packet_type, 1006);
+                client.shutdown().await?;
+                Ok::<(), anyhow::Error>(())
+            }));
+        }
+        for task in client_tasks {
+            task.await??;
+        }
+    }
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), accept_task)
+        .await
+        .expect("accept loop shutdown timed out")??;
+    let handles = std::mem::take(&mut *server_handles.lock().expect("handles lock"));
+    assert_eq!(handles.len(), 16);
+    for handle in handles {
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("server session task timed out")?;
+    }
+
+    let (received, rejected, _ticks, active) = fixture.broadcast.telemetry.snapshot();
+    assert!(received >= 32, "expected >= 32 valid frames, got {received}");
+    assert_eq!(rejected, 0);
+    assert_eq!(active, 0);
+    fixture.assert_cleaned().await?;
+    Ok(())
+}
