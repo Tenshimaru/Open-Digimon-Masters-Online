@@ -355,3 +355,116 @@ impl PortalBridge {
             .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_portal_dir(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "odmo-portal-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ))
+    }
+
+    #[tokio::test]
+    async fn json_portal_bridge_ticket_and_notification_consumption_is_one_shot()
+    -> anyhow::Result<()> {
+        let dir = unique_portal_dir("oneshot");
+        let bridge = PortalBridge::from_json(dir.clone())?;
+
+        let code = new_access_code();
+        assert_ne!(code, 0);
+        let token = code.to_string();
+        assert!(access_code_matches(&token, code));
+        assert!(!access_code_matches(&token, code.wrapping_add(1)));
+
+        let transfer = TransferTicket {
+            token: token.clone(),
+            account_id: 42,
+            server_id: 1,
+        };
+        bridge.store_transfer_ticket(&transfer).await?;
+        assert_eq!(bridge.consume_transfer_ticket(42).await?, Some(transfer));
+        assert_eq!(bridge.consume_transfer_ticket(42).await?, None);
+
+        let game_ticket = GameSessionTicket {
+            token,
+            account_id: 42,
+            character_id: 1001,
+        };
+        bridge.store_game_session_ticket(&game_ticket).await?;
+        assert_eq!(
+            bridge.consume_game_session_ticket(42).await?,
+            Some(game_ticket.clone())
+        );
+        // Game session tickets remain reusable across map-transition reconnects.
+        assert_eq!(
+            bridge.consume_game_session_ticket(42).await?,
+            Some(game_ticket)
+        );
+        assert_eq!(bridge.consume_game_session_ticket(999).await?, None);
+
+        let n1 = SocialNotification {
+            kind: SocialNotificationKind::FriendConnect {
+                name: "Tai".to_string(),
+            },
+        };
+        let n2 = SocialNotification {
+            kind: SocialNotificationKind::FriendConnect {
+                name: "Matt".to_string(),
+            },
+        };
+        bridge.enqueue_social_notification(1001, n1.clone()).await?;
+        bridge.enqueue_social_notification(1001, n2.clone()).await?;
+        assert_eq!(
+            bridge.consume_social_notifications(1001).await?,
+            vec![n1, n2]
+        );
+        assert!(bridge.consume_social_notifications(1001).await?.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn json_portal_bridge_map_presence_upsert_deduplicates_and_cleans_empty_file()
+    -> anyhow::Result<()> {
+        let dir = unique_portal_dir("presence");
+        let bridge = PortalBridge::from_json(dir.clone())?;
+
+        let mut tamer = CharacterSummary {
+            id: 77,
+            account_id: 7,
+            map_id: 3,
+            channel: 0,
+            x: 100,
+            y: 200,
+            name: "Alpha".to_string(),
+            ..CharacterSummary::default()
+        };
+        bridge.upsert_map_presence(&tamer).await?;
+
+        tamer.x = 350;
+        tamer.y = 450;
+        bridge.upsert_map_presence(&tamer).await?;
+
+        let loaded = bridge.load_map_presence(3, 0).await?;
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].x, 350);
+        assert_eq!(loaded[0].y, 450);
+
+        let after_missing = bridge.remove_map_presence(3, 0, 999).await?;
+        assert_eq!(after_missing.len(), 1);
+
+        let after_remove = bridge.remove_map_presence(3, 0, 77).await?;
+        assert!(after_remove.is_empty());
+        assert!(bridge.load_map_presence(3, 0).await?.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
