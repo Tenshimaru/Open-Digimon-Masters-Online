@@ -62,10 +62,14 @@ impl PacketWriter {
     }
 
     pub fn write_string(&mut self, value: &str) {
-        let bytes = value.as_bytes();
-        let len = bytes.len().min(usize::from(u8::MAX));
+        let max_len = usize::from(u8::MAX);
+        let len = if value.len() <= max_len {
+            value.len()
+        } else {
+            value.floor_char_boundary(max_len)
+        };
         self.write_u8(len as u8);
-        self.buffer.extend_from_slice(&bytes[..len]);
+        self.buffer.extend_from_slice(&value.as_bytes()[..len]);
         self.write_u8(0);
     }
 
@@ -102,10 +106,14 @@ impl PacketWriter {
     }
 
     pub fn write_string_at(&mut self, value: &str, pos: usize) {
-        let bytes = value.as_bytes();
-        let len = bytes.len().min(usize::from(u8::MAX));
+        let max_len = usize::from(u8::MAX);
+        let len = if value.len() <= max_len {
+            value.len()
+        } else {
+            value.floor_char_boundary(max_len)
+        };
         self.buffer[pos] = len as u8;
-        self.buffer[pos + 1..pos + 1 + len].copy_from_slice(&bytes[..len]);
+        self.buffer[pos + 1..pos + 1 + len].copy_from_slice(&value.as_bytes()[..len]);
         self.buffer[pos + 1 + len] = 0;
     }
 
@@ -244,5 +252,33 @@ mod tests {
             r_over.read_modern_utf8_string(),
             Err(crate::ProtocolError::InvalidTextLength(513))
         ));
+    }
+
+    #[test]
+    fn write_string_and_write_string_at_preserve_multibyte_utf8_boundaries() {
+        for ch in ['\u{AC00}', '\u{1F525}'] {
+            let repeated: String = std::iter::repeat_n(ch, 100).collect();
+
+            let mut w = PacketWriter::new(104);
+            w.write_string(&repeated);
+            let frame = w.finalize();
+            let len = usize::from(frame[4]);
+            assert!(len <= usize::from(u8::MAX));
+            assert_eq!(frame[4 + 1 + len], 0);
+            let s = std::str::from_utf8(&frame[5..5 + len])
+                .expect("write_string must not split multi-byte UTF-8");
+            assert!(s.chars().all(|c| c == ch));
+
+            let mut w_at = PacketWriter::new(105);
+            w_at.write_zeroes(257);
+            w_at.write_string_at(&repeated, 4);
+            let at_frame = w_at.finalize();
+            let at_len = usize::from(at_frame[4]);
+            assert_eq!(at_len, len);
+            assert_eq!(at_frame[4 + 1 + at_len], 0);
+            let s_at = std::str::from_utf8(&at_frame[5..5 + at_len])
+                .expect("write_string_at must not split multi-byte UTF-8");
+            assert_eq!(s_at, s);
+        }
     }
 }
