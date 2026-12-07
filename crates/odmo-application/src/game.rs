@@ -27629,4 +27629,137 @@ mod tests {
         let after_channel = repo.character_by_id(100).await.unwrap().unwrap().channel;
         assert_eq!(after_channel, before_channel);
     }
+
+    #[tokio::test]
+    async fn move_item_self_slot_and_oob_slot_preserve_inventory() {
+        let dir = unique_test_dir("game-move-noop");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut chars = repo.characters.write().unwrap();
+            let ch = chars.get_mut(&100).unwrap();
+            ch.inventory.items = vec![ItemRecord::new(5005, 5), ItemRecord::default()];
+        }
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(106);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let self_res = app
+            .handle_request(
+                &mut session,
+                GameRequest::MoveItem {
+                    origin_slot: 0,
+                    destination_slot: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(self_res.is_empty());
+
+        let oob_res = app
+            .handle_request(
+                &mut session,
+                GameRequest::MoveItem {
+                    origin_slot: 0,
+                    destination_slot: 999,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(oob_res.len(), 1);
+
+        let ch = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(ch.inventory.items[0].item_id, 5005);
+        assert_eq!(ch.inventory.items[0].amount, 5);
+        assert_eq!(ch.inventory.items[1].item_id, 0);
+    }
+
+    #[tokio::test]
+    async fn npc_sell_rejects_zero_over_stack_and_oob_slot_without_granting_bits() {
+        let dir = unique_test_dir("game-npc-sell-bounds");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut chars = repo.characters.write().unwrap();
+            let ch = chars.get_mut(&100).unwrap();
+            ch.inventory.items = vec![ItemRecord::new(5005, 3)];
+        }
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(107);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let bits_before = repo.character_by_id(100).await.unwrap().unwrap().inventory.bits;
+        for (slot, amount) in [(0_u8, 0_u16), (0, 99), (255, 1)] {
+            let _ = app
+                .handle_request(
+                    &mut session,
+                    GameRequest::NpcSell {
+                        vip: 0,
+                        npc_id: 90927,
+                        marker: 1,
+                        item_slot: slot,
+                        sell_amount: amount,
+                    },
+                )
+                .await;
+        }
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory.bits, bits_before);
+        assert_eq!(after.inventory.items[0].item_id, 5005);
+        assert_eq!(after.inventory.items[0].amount, 3);
+    }
+
+    #[tokio::test]
+    async fn repurchase_item_rejects_out_of_bounds_index_without_mutating_bits_or_bag() {
+        let dir = unique_test_dir("game-repurchase-oob");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(108);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        let _ = app
+            .handle_request(
+                &mut session,
+                GameRequest::RepurchaseItem {
+                    vip: 0,
+                    npc_id: 90927,
+                    index: 99,
+                },
+            )
+            .await;
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory.bits, before.inventory.bits);
+        assert_eq!(after.inventory.items, before.inventory.items);
+    }
+
+    #[tokio::test]
+    async fn loot_item_missing_drop_emits_pick_fail_and_unload_without_mutating_bag() {
+        let dir = unique_test_dir("game-loot-missing");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(GameServiceConfig { portal_state_dir: dir }, repo.clone())
+            .await;
+        let mut session = GameSession::new(109);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let before = repo.character_by_id(100).await.unwrap().unwrap();
+        let frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::LootItem {
+                    drop_handler: 0xDEAD_BEEF,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(frames.len(), 2);
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory.bits, before.inventory.bits);
+        assert_eq!(after.inventory.items, before.inventory.items);
+    }
 }
