@@ -8382,7 +8382,7 @@ impl GameTwoXGuageUpdatePacket {
 }
 
 /// `GameTwo::TimeChargeItemList` — opcode 16043: {u4 a; u2 b; u4 c; u4 d;
-/// u8 e; u8[69] charge row; u4 f}; the whole envelope flows through
+/// u8 e; `u8[69]` charge row; u4 f}; the whole envelope flows through
 /// event 510. Unresolved fields keep their accumulator offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeChargeItemListPacket {
@@ -8430,7 +8430,7 @@ pub struct TimeChargeSlot {
     pub f: u16,
 }
 
-/// `GameTwo::TimeChargeNormal` — opcode 16044: {u4 a; u4 b; u4 c; u8[69]
+/// `GameTwo::TimeChargeNormal` — opcode 16044: {u4 a; u4 b; u4 c; `u8[69]`
 /// charge row; u8 d; u2 count; count x slots}; the slot list feeds
 /// event 511.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8478,7 +8478,7 @@ impl TimeChargeNormalPacket {
 }
 
 /// `GameTwo::TimeChargeImmediate` — opcode 16045: {u4 a; u2 b; u4 c;
-/// u8[69] charge row}; event 513 pops with the envelope.
+/// `u8[69]` charge row}; event 513 pops with the envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeChargeImmediatePacket {
     pub a: u32,
@@ -8509,7 +8509,7 @@ impl TimeChargeImmediatePacket {
     }
 }
 
-/// `GameTwo::TimeChargeCancel` — opcode 16046: {u4 a; u2 b; u4 c; u8[69]
+/// `GameTwo::TimeChargeCancel` — opcode 16046: {u4 a; u2 b; u4 c; `u8[69]`
 /// charge row}; event 515 pops with the envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeChargeCancelPacket {
