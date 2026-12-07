@@ -227,14 +227,16 @@ impl AccountApplication {
             }
             AccountRequest::ConnectCharacterServer { server_id } => {
                 let account_id = self.require_fully_authenticated(session)?;
+                let requested_id =
+                    u32::try_from(server_id).map_err(|_| AccountFlowError::UnknownServer(0))?;
                 let server = self
                     .repository
                     .list_servers()
                     .await
                     .map_err(|error| AccountFlowError::Storage(error.to_string()))?
                     .into_iter()
-                    .find(|s| s.id == server_id as u32 || (server_id == 0 && s.id == 1))
-                    .ok_or(AccountFlowError::UnknownServer(server_id as u32))?;
+                    .find(|s| s.id == requested_id || (requested_id == 0 && s.id == 1))
+                    .ok_or(AccountFlowError::UnknownServer(requested_id))?;
 
                 let access_code = self.issue_transfer_ticket(account_id, server.id).await?;
 
@@ -876,5 +878,40 @@ mod tests {
                 Err(AccountFlowError::Login(LoginResponse::IncorrectPassword))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn connect_character_server_rejects_negative_and_unknown_server_ids() {
+        let app = AccountApplication::new(
+            AccountServiceConfig {
+                character_server: CharacterServerTarget {
+                    address: "127.0.0.1".to_string(),
+                    port: 7050,
+                },
+                portal_state_dir: std::env::temp_dir().join("odmo-account-neg-server-test"),
+                use_resource_hash: false,
+            },
+            Arc::new(InMemoryAccountRepository::demo()),
+        );
+        let mut session = AccountSession::new(42);
+        session.account_id = Some(1);
+        session.secondary_verified = true;
+
+        assert!(matches!(
+            app.handle_request(
+                &mut session,
+                AccountRequest::ConnectCharacterServer { server_id: -1 },
+            )
+            .await,
+            Err(AccountFlowError::UnknownServer(0))
+        ));
+        assert!(matches!(
+            app.handle_request(
+                &mut session,
+                AccountRequest::ConnectCharacterServer { server_id: 9999 },
+            )
+            .await,
+            Err(AccountFlowError::UnknownServer(9999))
+        ));
     }
 }
