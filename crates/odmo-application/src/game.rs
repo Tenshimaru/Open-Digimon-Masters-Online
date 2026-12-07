@@ -10508,7 +10508,7 @@ impl GameApplication {
 
         Ok(vec![
             ItemSocketInPacket {
-                money: new_bits as i32,
+                money: i32::try_from(new_bits.max(0)).unwrap_or(i32::MAX),
             }
             .encode(),
         ])
@@ -10568,7 +10568,7 @@ impl GameApplication {
 
         Ok(vec![
             ItemSocketOutPacket {
-                money: new_bits as i32,
+                money: i32::try_from(new_bits.max(0)).unwrap_or(i32::MAX),
             }
             .encode(),
         ])
@@ -10620,7 +10620,7 @@ impl GameApplication {
         Ok(vec![
             ItemSocketIdentifyPacket {
                 power,
-                money: new_bits as i32,
+                money: i32::try_from(new_bits.max(0)).unwrap_or(i32::MAX),
             }
             .encode(),
         ])
@@ -12136,8 +12136,9 @@ impl GameApplication {
                 return None;
             }
             let trade_slot = mine.items.len() as u8;
+            let clamped_amount = i16::try_from(amount).unwrap_or(i16::MAX);
             mine.items
-                .push((trade_slot, item.item_id, amount as i16, inven_pos as i32));
+                .push((trade_slot, item.item_id, clamped_amount, inven_pos as i32));
             sess.confirmed_a = false;
             sess.confirmed_b = false;
             Some((theirs.character_id, trade_slot))
@@ -12796,7 +12797,7 @@ impl GameApplication {
         Ok(vec![
             EncyclopediaReceiveRewardItemPacket {
                 item_id: reward_item_id,
-                amount: reward_amount as i16,
+                amount: i16::try_from(reward_amount.max(0)).unwrap_or(i16::MAX),
             }
             .encode(),
         ])
@@ -26909,5 +26910,54 @@ mod tests {
         let mut valid = [0u8; 69];
         valid[65..69].copy_from_slice(&1_750_000_999u32.to_le_bytes());
         assert_eq!(item_end_time(&valid), 1_750_000_999);
+    }
+
+    #[tokio::test]
+    async fn item_socket_identify_saturates_wire_money_without_negative_wrap() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("socket-identify-saturate"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(94);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        let mut inv = odmo_types::InventorySnapshot {
+            bits: 3_000_000_000,
+            size: 4,
+            items: vec![ItemRecord::default(); 4],
+        };
+        inv.items[0] = ItemRecord::new(50_001, 1);
+        repo.update_inventory(100, inv).await.unwrap();
+        repo.update_inventory_bits(100, 3_000_000_000).await.unwrap();
+
+        let frames = app
+            .handle_request(
+                &mut session,
+                GameRequest::ItemSocketIdentify {
+                    vip: 0,
+                    npc_idx: 0,
+                    inven_portable_pos: 0,
+                    inven_pos: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            frames,
+            vec![
+                ItemSocketIdentifyPacket {
+                    power: 100,
+                    money: i32::MAX,
+                }
+                .encode()
+            ]
+        );
+        let saved = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(saved.inventory_bits, 2_999_999_900);
     }
 }
