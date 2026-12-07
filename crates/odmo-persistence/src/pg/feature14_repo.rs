@@ -159,3 +159,90 @@ impl Feature14Repository for PgRepository {
         
     }
 }
+
+impl PgRepository {
+    pub async fn add_arena_daily_points(
+        &self,
+        character_id: u64,
+        delta: i32,
+    ) -> anyhow::Result<i32> {
+        let points: i32 = sqlx::query_scalar(
+            "INSERT INTO character_arena_daily_points (character_id, points, updated_at)
+             VALUES ($1, GREATEST($2, 0), NOW())
+             ON CONFLICT (character_id)
+             DO UPDATE SET points = character_arena_daily_points.points + GREATEST($2, 0),
+                           updated_at = NOW()
+             RETURNING points",
+        )
+        .bind(character_id as i64)
+        .bind(delta)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(points)
+    }
+
+    pub async fn get_arena_daily_points(&self, character_id: u64) -> anyhow::Result<i32> {
+        let points: Option<i32> = sqlx::query_scalar(
+            "SELECT points FROM character_arena_daily_points WHERE character_id = $1",
+        )
+        .bind(character_id as i64)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(points.unwrap_or(0))
+    }
+
+    pub async fn list_arena_daily_rankings(&self, limit: i64) -> anyhow::Result<Vec<(u64, i32)>> {
+        let rows: Vec<(i64, i32)> = sqlx::query_as(
+            "SELECT character_id, points
+             FROM character_arena_daily_points
+             WHERE points > 0
+             ORDER BY points DESC, character_id ASC
+             LIMIT $1",
+        )
+        .bind(limit.max(1))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(cid, pts)| u64::try_from(cid).ok().map(|id| (id, pts)))
+            .collect())
+    }
+
+    pub async fn get_daily_check_bitmap(
+        &self,
+        character_id: u64,
+        event_id: i32,
+    ) -> anyhow::Result<u64> {
+        let bitmap: Option<i64> = sqlx::query_scalar(
+            "SELECT claim_bitmap
+             FROM character_daily_check_claims
+             WHERE character_id = $1 AND event_id = $2",
+        )
+        .bind(character_id as i64)
+        .bind(event_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(bitmap.map_or(0, |b| b as u64))
+    }
+
+    pub async fn set_daily_check_bitmap(
+        &self,
+        character_id: u64,
+        event_id: i32,
+        bitmap: u64,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO character_daily_check_claims (character_id, event_id, claim_bitmap, updated_at)
+             VALUES ($1, $2, $3, NOW())
+             ON CONFLICT (character_id, event_id)
+             DO UPDATE SET claim_bitmap = EXCLUDED.claim_bitmap,
+                           updated_at = NOW()",
+        )
+        .bind(character_id as i64)
+        .bind(event_id)
+        .bind(bitmap as i64)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
