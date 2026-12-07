@@ -88,11 +88,12 @@ impl CharacterListPacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(character::CHARACTER_LIST);
         // Character list header: [count: u8][flags1: u8][flags2: u16]
-        writer.write_u8(self.characters.len() as u8);
+        let characters = &self.characters[..self.characters.len().min(usize::from(u8::MAX))];
+        writer.write_u8(characters.len() as u8);
         writer.write_u8(0);
         writer.write_u16(0);
 
-        for character in &self.characters {
+        for character in characters {
             // [slot: u32][id: u32][map_id: i16][model: i32][level: u8][name: modern string]
             writer.write_u32(character.slot as u32);
             writer.write_u32(character.id as u32);

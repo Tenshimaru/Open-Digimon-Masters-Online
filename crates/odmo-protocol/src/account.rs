@@ -145,8 +145,9 @@ pub struct ServerListPacket {
 impl ServerListPacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = PacketWriter::new(account::LOAD_SERVER_LIST);
-        writer.write_u8(self.servers.len() as u8);
-        for server in &self.servers {
+        let servers = &self.servers[..self.servers.len().min(usize::from(u8::MAX))];
+        writer.write_u8(servers.len() as u8);
+        for server in servers {
             writer.write_i32(server.id as i32);
             writer.write_modern_utf8_string(&server.name);
             writer.write_u8(server.maintenance as u8);
