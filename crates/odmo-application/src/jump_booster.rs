@@ -155,3 +155,41 @@ pub(crate) fn jump_destination_coords(dest_map_id: i16) -> Option<(i32, i32)> {
         .find(|(map_id, _, _)| *map_id == dest_map_id)
         .map(|(_, x, y)| (*x, *y))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_allowlisted_jump_booster_destination_has_canonical_coords() {
+        for &(item_id, maps) in JUMP_BOOSTER_ALLOWLISTS {
+            assert!(
+                !maps.is_empty(),
+                "jump booster {item_id} must allow at least one destination map"
+            );
+            for &map_id in maps {
+                assert_eq!(
+                    check_jump_booster_item(item_id, map_id),
+                    Some(true),
+                    "jump booster {item_id} should allow map {map_id}"
+                );
+                let coords = jump_destination_coords(map_id);
+                assert!(
+                    coords.is_some(),
+                    "allowlisted destination map {map_id} for booster {item_id} must have canonical coordinates"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_jump_booster_item_and_unlisted_destination_are_rejected() {
+        assert_eq!(check_jump_booster_item(999_999, 3), None);
+        assert_eq!(check_jump_booster_item(0, 3), None);
+        assert_eq!(check_jump_booster_item(9452, 3), Some(true));
+        assert_eq!(check_jump_booster_item(9452, 105), Some(false));
+        assert_eq!(check_jump_booster_item(VIP_JUMP_BOOSTER_ITEM_ID, 200), Some(false));
+        assert_eq!(jump_destination_coords(-1), None);
+        assert_eq!(jump_destination_coords(32_000), None);
+    }
+}
