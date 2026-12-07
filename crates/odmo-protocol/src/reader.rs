@@ -351,4 +351,40 @@ mod tests {
         bad_csum[21] ^= 0x01;
         assert!(PacketReader::from_frame(&bad_csum).is_err());
     }
+
+    #[test]
+    fn item_record_69_byte_wire_layout_alignment_and_truncation_invariants() {
+        // Build an exact 69-byte (0x45) item wire record with boundary values at every field offset:
+        // +0x00 item_id (u32), +0x04 amount (u16), +0x06 rate (u8), +0x07 level (u8),
+        // +0x08 limited (u8), +0x09..+0x40 sockets/attrs (56B), +0x41 end_time (u32).
+        let mut record = [0u8; 69];
+        record[0x00..0x04].copy_from_slice(&90_101u32.to_le_bytes());
+        record[0x04..0x06].copy_from_slice(&u16::MAX.to_le_bytes());
+        record[0x06] = 100;
+        record[0x07] = 15;
+        record[0x08] = 1;
+        record[0x09..0x41].fill(0xA5);
+        record[0x41..0x45].copy_from_slice(&1_800_000_000u32.to_le_bytes());
+
+        let mut reader = PacketReader::new(record.to_vec());
+        assert_eq!(reader.read_u32().unwrap(), 90_101);
+        assert_eq!(reader.read_u16().unwrap(), u16::MAX);
+        assert_eq!(reader.read_u8().unwrap(), 100);
+        assert_eq!(reader.read_u8().unwrap(), 15);
+        assert_eq!(reader.read_u8().unwrap(), 1);
+        let attrs = reader.read_bytes(56).unwrap();
+        assert_eq!(attrs.len(), 56);
+        assert!(attrs.iter().all(|&b| b == 0xA5));
+        assert_eq!(reader.read_u32().unwrap(), 1_800_000_000);
+        assert_eq!(reader.remaining_len(), 0);
+
+        // Truncated (<69B) item records must fail cleanly with UnexpectedEof.
+        for short_len in [0usize, 4, 8, 64, 68] {
+            let mut short_reader = PacketReader::new(record[..short_len].to_vec());
+            assert!(matches!(
+                short_reader.read_bytes(69),
+                Err(ProtocolError::UnexpectedEof)
+            ));
+        }
+    }
 }
