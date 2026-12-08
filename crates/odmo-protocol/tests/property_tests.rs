@@ -1129,7 +1129,8 @@ proptest! {
         prop_assert_eq!(craft_reader.read_u8().expect("gained terminator"), 0);
     }
 
-    /// D-Unit (Union hacking tool) opcodes 4311/4312/4313 round-trip exactly.
+    /// D-Unit (Union hacking tool) opcodes round-trip exactly (legacy open 4311,
+    /// modify 3174, init 4313).
     ///
     /// The C2S open request is a bare body — encoding the variant yields a
     /// frame that decodes back to the same `UnionHackOpenRequest`. The modify
@@ -1162,7 +1163,7 @@ proptest! {
         let re_encoded_open = encode_request(&decoded_open);
         prop_assert_eq!(re_encoded_open, open_frame);
 
-        // C2S modify (4312): [u8 slot][i32 part_id][i16 grade].
+        // C2S modify (3174): [u8 slot][i32 part_id][i16 grade].
         let modify_req = GameRequest::UnionHackModify {
             slot,
             part_id,
@@ -1201,7 +1202,7 @@ proptest! {
             prop_assert_eq!(reader.read_u8().expect("row locked"), u8::from(row.locked));
         }
 
-        // S2C modify (4312): [u8 result][u8 slot][i32 part][i16 grade][i32 total].
+        // S2C modify (3174): [u8 result][u8 slot][i32 part][i16 grade][i32 total].
         let modify_resp_frame = UnionHackModifyResponsePacket {
             result,
             slot,
