@@ -3509,7 +3509,9 @@ impl GameApplication {
                 flag: _,
             } => self.handle_item_craft(session, npc_id, recipe_id, count).await,
             // ItemReroll — re-roll the accessory stats on the target item.
-            GameRequest::ItemReroll { item_slot, .. } => self.handle_item_reroll(session, item_slot).await,
+            GameRequest::ItemReroll { item_slot, stones, .. } => {
+                self.handle_item_reroll(session, item_slot, &stones).await
+            }
             GameRequest::ItemSocketIn {
                 vip: _,
                 inven_portable_pos: _,
@@ -10644,6 +10646,7 @@ impl GameApplication {
         &self,
         session: &GameSession,
         item_slot: i16,
+        stones: &[(u32, u16, u16)],
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
@@ -10666,6 +10669,27 @@ impl GameApplication {
                 }
                 .encode(),
             ]);
+        }
+
+        // Validate every client-supplied reroll stone before mutating state: each
+        // stone is (item_id, inventory_slot, count) and the item at the slot must
+        // match the id and hold at least count units, else the whole reroll is
+        // rejected without consuming anything.
+        for &(stone_id, stone_slot, stone_count) in stones {
+            let slot = stone_slot as usize;
+            if slot >= character.inventory.items.len()
+                || character.inventory.items[slot].item_id != stone_id as i32
+                || character.inventory.items[slot].amount < stone_count as i32
+            {
+                return Ok(vec![
+                    ItemRerollPacket {
+                        result: 0,
+                        item: SerializedItemRow::default(),
+                        stones: Vec::new(),
+                    }
+                    .encode(),
+                ]);
+            }
         }
 
         let item_rec = &mut character.inventory.items[idx];
@@ -10691,6 +10715,13 @@ impl GameApplication {
             item_rec.record[v_off..v_off + 2].copy_from_slice(&next.to_le_bytes());
         }
         let item = SerializedItemRow::from_item_record(item_slot as u16, item_rec);
+
+        // Consume the validated reroll stones from the inventory.
+        for &(_stone_id, stone_slot, stone_count) in stones {
+            let slot = stone_slot as usize;
+            let current = character.inventory.items[slot].amount;
+            character.inventory.items[slot].amount = current.saturating_sub(stone_count as i32);
+        }
 
         self.repository
             .update_inventory(character_id, character.inventory)
@@ -26131,7 +26162,7 @@ mod tests {
         assert_eq!(after_id.inventory.items[0].record[7], 5);
 
         // Reroll decrements reroll_left and mutates stat values.
-        let reroll_frames = app.handle_item_reroll(&session, 0).await.unwrap();
+        let reroll_frames = app.handle_item_reroll(&session, 0, &[]).await.unwrap();
         assert_eq!(reroll_frames.len(), 1);
         let after_reroll = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after_reroll.inventory.items[0].record[7], 4);
@@ -26152,6 +26183,74 @@ mod tests {
         let sock_id = app.handle_item_socket_identify(&session, 0).await.unwrap();
         assert_eq!(sock_id.len(), 1);
         assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory_bits, 200);
+    }
+
+    #[tokio::test]
+    async fn item_reroll_consumes_client_supplied_stones() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            // Slot 0 is the accessory to reroll; slot 1 holds 3 reroll stones.
+            ch.inventory.items[0] = odmo_types::ItemRecord::new(60_001, 1);
+            ch.inventory.items[1] = odmo_types::ItemRecord::new(61_001, 3);
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("reroll-consumes-stones"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+
+        // Identify unlocks the accessory reroll counter, then spend 2 of 3 stones.
+        app.handle_item_identify(&session, 0).await.unwrap();
+        let stones = vec![(61_001u32, 1u16, 2u16)];
+        let frames = app.handle_item_reroll(&session, 0, &stones).await.unwrap();
+        assert_eq!(frames.len(), 1);
+
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory.items[1].amount, 1); // 3 stones - 2 spent = 1
+        assert_eq!(after.inventory.items[0].record[7], 4); // reroll counter 5 -> 4
+    }
+
+    #[tokio::test]
+    async fn item_reroll_rejects_mismatched_stone_without_consuming() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.inventory.items[0] = odmo_types::ItemRecord::new(60_001, 1);
+            ch.inventory.items[1] = odmo_types::ItemRecord::new(61_001, 3);
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("reroll-rejects-bad-stone"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+        app.handle_item_identify(&session, 0).await.unwrap();
+
+        // A stone whose id does not match the slot item rejects the reroll and
+        // leaves both the stones and the reroll counter untouched.
+        let bad_stones = vec![(99_999u32, 1u16, 1u16)];
+        let frames = app.handle_item_reroll(&session, 0, &bad_stones).await.unwrap();
+        assert_eq!(frames.len(), 1);
+
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory.items[1].amount, 3); // stones untouched
+        assert_eq!(after.inventory.items[0].record[7], 5); // counter untouched
     }
 
     #[tokio::test]
