@@ -7,7 +7,7 @@ use crate::{
     writer::PacketWriter,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum AccountRequest {
     Connection {
         kind: u8,
@@ -32,6 +32,40 @@ pub enum AccountRequest {
     ResourcesHash {
         client_hash: Vec<u8>,
     },
+}
+
+// Passwords must never reach logs. This hand-written Debug redacts every
+// credential-carrying variant while keeping the non-sensitive fields for diagnostics.
+impl std::fmt::Debug for AccountRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connection { kind } => write!(f, "Connection {{ kind: {kind:?} }}"),
+            Self::KeepConnection => write!(f, "KeepConnection"),
+            Self::Login(payload) => write!(
+                f,
+                "Login {{ username: {:?}, password: <redacted>, cpu: {:?}, gpu: {:?} }}",
+                payload.username, payload.cpu, payload.gpu
+            ),
+            Self::SecondaryPasswordRegister { .. } => {
+                write!(f, "SecondaryPasswordRegister {{ password: <redacted> }}")
+            }
+            Self::SecondaryPasswordCheck { check_mode, .. } => write!(
+                f,
+                "SecondaryPasswordCheck {{ check_mode: {check_mode:?}, password: <redacted> }}"
+            ),
+            Self::SecondaryPasswordChange { .. } => write!(
+                f,
+                "SecondaryPasswordChange {{ current_password: <redacted>, new_password: <redacted> }}"
+            ),
+            Self::LoadServerList => write!(f, "LoadServerList"),
+            Self::ConnectCharacterServer { server_id } => {
+                write!(f, "ConnectCharacterServer {{ server_id: {server_id:?} }}")
+            }
+            Self::ResourcesHash { client_hash } => {
+                write!(f, "ResourcesHash {{ client_hash_len: {} }}", client_hash.len())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -463,6 +497,54 @@ mod tests {
                 check_mode: SecondaryPasswordCheck::Check,
                 password: Some("4321".to_string()),
             }
+        );
+    }
+
+    #[test]
+    fn account_request_debug_redacts_every_password() {
+        let login = AccountRequest::Login(LoginPayload {
+            username: "alice".to_string(),
+            password: "LOGIN_SECRET_4471".to_string(),
+            cpu: "cpu-x".to_string(),
+            gpu: "gpu-y".to_string(),
+        });
+        let rendered = format!("{login:?}");
+        assert!(
+            !rendered.contains("LOGIN_SECRET_4471"),
+            "login password must never appear in Debug output: {rendered}"
+        );
+        assert!(
+            rendered.contains("alice"),
+            "non-sensitive username should stay for diagnostics: {rendered}"
+        );
+
+        let register = AccountRequest::SecondaryPasswordRegister {
+            password: "REG_SECRET_9310".to_string(),
+        };
+        let rendered = format!("{register:?}");
+        assert!(
+            !rendered.contains("REG_SECRET_9310"),
+            "secondary-password register secret must be redacted: {rendered}"
+        );
+
+        let check = AccountRequest::SecondaryPasswordCheck {
+            check_mode: SecondaryPasswordCheck::Check,
+            password: Some("CHECK_SECRET_5522".to_string()),
+        };
+        let rendered = format!("{check:?}");
+        assert!(
+            !rendered.contains("CHECK_SECRET_5522"),
+            "secondary-password check secret must be redacted: {rendered}"
+        );
+
+        let change = AccountRequest::SecondaryPasswordChange {
+            current_password: "CUR_SECRET_7781".to_string(),
+            new_password: "NEW_SECRET_2209".to_string(),
+        };
+        let rendered = format!("{change:?}");
+        assert!(
+            !rendered.contains("CUR_SECRET_7781") && !rendered.contains("NEW_SECRET_2209"),
+            "secondary-password change secrets must be redacted: {rendered}"
         );
     }
 }
