@@ -848,6 +848,41 @@ type DailyCheckClaimMap = HashMap<(u64, i32), Vec<u8>>;
 type SkillCooldownMap = HashMap<(u64, i32), i32>;
 type MobKey = (i16, u8, u32);
 
+/// Fixed-shard async lock registry that serializes game requests per character.
+///
+/// Concurrent requests for one character perform read-modify-write on the shared
+/// character snapshot (quests, warehouse, inventory). Without serialization two
+/// requests can both observe the pre-mutation state and both commit, which
+/// double-grants rewards. Sharding keeps distinct characters concurrent while
+/// guaranteeing one-character-at-a-time processing per shard.
+struct CharacterRequestLocks {
+    shards: Box<[tokio::sync::Mutex<()>]>,
+}
+
+impl CharacterRequestLocks {
+    /// Number of independent lock shards. Characters hashing to different shards
+    /// proceed fully concurrently; a shard collision only serializes those two
+    /// characters, which is harmless.
+    const SHARD_COUNT: usize = 256;
+
+    fn new() -> Self {
+        Self {
+            shards: (0..Self::SHARD_COUNT)
+                .map(|_| tokio::sync::Mutex::new(()))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        }
+    }
+
+    /// Acquire the shard lock for `character_id`. The returned guard borrows from
+    /// the registry, so the caller must keep the registry alive across the guarded
+    /// section; the request handler holds it for the duration of one request.
+    async fn acquire(&self, character_id: u64) -> tokio::sync::MutexGuard<'_, ()> {
+        let index = (character_id % self.shards.len() as u64) as usize;
+        self.shards[index].lock().await
+    }
+}
+
 #[derive(Clone)]
 pub struct GameApplication {
     portal_bridge: PortalBridge,
@@ -873,6 +908,7 @@ pub struct GameApplication {
     map_list: Option<Arc<std::collections::HashSet<i16>>>,
     portal_catalog: Option<Arc<HashMap<i32, PortalDefinition>>>,
     quest_catalog: Option<Arc<HashMap<i32, QuestCatalogReward>>>,
+    character_request_locks: Arc<CharacterRequestLocks>,
 }
 
 impl GameApplication {
@@ -947,6 +983,7 @@ impl GameApplication {
             map_list: None,
             portal_catalog: None,
             quest_catalog: None,
+            character_request_locks: Arc::new(CharacterRequestLocks::new()),
         }
     }
 
@@ -1172,11 +1209,26 @@ impl GameApplication {
         crate::cycle15_notices::encode_game_start_messages(messages)
     }
 
+    /// Serialize every game request for one character. The guard is held across
+    /// the whole request so concurrent same-character requests cannot interleave
+    /// their read-modify-write on the character snapshot.
+    async fn lock_character(&self, character_id: u64) -> tokio::sync::MutexGuard<'_, ()> {
+        self.character_request_locks.acquire(character_id).await
+    }
+
     pub async fn handle_request(
         &self,
         session: &mut GameSession,
         request: GameRequest,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        // Serialize concurrent same-character requests: the read-modify-write on
+        // the character snapshot must not interleave, or two requests can both
+        // observe the pre-mutation state and double-grant rewards.
+        let _character_guard = match session.character_id {
+            Some(character_id) => Some(self.lock_character(character_id).await),
+            None => None,
+        };
+
         let mut responses = self
             .drain_social_notifications(session)
             .await
@@ -26353,6 +26405,55 @@ mod tests {
         assert_eq!(resp.len(), 2); // result packet + inventory reload
         let raw = PacketReader::from_frame(&resp[0]).unwrap();
         assert_eq!(PacketReader::new(raw.payload).read_u32().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_same_character_requests_are_serialized() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = Arc::new(
+            GameApplication::new(
+                GameServiceConfig {
+                    portal_state_dir: unique_test_dir("character-request-lock"),
+                },
+                repo.clone(),
+            )
+            .await,
+        );
+
+        // Two independent sessions for the same character claim the same daily
+        // reward concurrently. The per-character lock must serialize them so the
+        // reward is granted exactly once instead of double-granted.
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let app = app.clone();
+            handles.push(tokio::spawn(async move {
+                let mut session = GameSession {
+                    account_id: Some(1),
+                    character_id: Some(100),
+                    ..GameSession::new(10)
+                };
+                app.handle_request(
+                    &mut session,
+                    GameRequest::DailyCheckEventRequest { event_no: 1 },
+                )
+                .await
+                .unwrap()
+            }));
+        }
+
+        let mut success_count = 0;
+        for handle in handles {
+            let responses = handle.await.unwrap();
+            let raw = PacketReader::from_frame(&responses[0]).unwrap();
+            let result = PacketReader::new(raw.payload).read_u32().unwrap();
+            if result == 1 {
+                success_count += 1;
+            }
+        }
+        assert_eq!(
+            success_count, 1,
+            "only one concurrent daily-check claim may succeed for the same character"
+        );
     }
 
     #[tokio::test]
