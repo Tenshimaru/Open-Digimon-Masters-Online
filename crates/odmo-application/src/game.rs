@@ -10279,24 +10279,20 @@ impl GameApplication {
             ]);
         }
 
+        let today = current_utc_day_index();
         let already_claimed = if let Some(bitmap) = self
             .repository
             .get_daily_check_bitmap(character_id, event_no)
             .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         {
-            (bitmap & 1) != 0
+            bitmap == today
         } else {
             let claims = self
                 .daily_check_claims
                 .read()
                 .expect("daily check claims poisoned");
-            claims
-                .get(&(character_id, event_no))
-                .and_then(|days| days.first())
-                .copied()
-                .unwrap_or(0)
-                != 0
+            daily_claim_day_index(claims.get(&(character_id, event_no))) == Some(today)
         };
         if already_claimed {
             return Ok(vec![
@@ -10339,14 +10335,14 @@ impl GameApplication {
 
         if !self
             .repository
-            .set_daily_check_bitmap(character_id, event_no, 1)
+            .set_daily_check_bitmap(character_id, event_no, today)
             .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         {
             self.daily_check_claims
                 .write()
                 .expect("daily check claims poisoned")
-                .insert((character_id, event_no), vec![1u8]);
+                .insert((character_id, event_no), today.to_le_bytes().to_vec());
         }
 
         Ok(vec![
@@ -15496,6 +15492,28 @@ fn seconds_until_next_day() -> i32 {
     let elapsed = now.rem_euclid(day_seconds);
     let remaining = day_seconds - elapsed;
     remaining.max(0).min(i32::MAX as i64) as i32
+}
+
+/// Current UTC day index (days since the Unix epoch), matching the UTC-midnight
+/// boundary used by the daily-reset packets. Daily-check claims store this index
+/// so a claim re-arms once the server day rolls over instead of staying claimed
+/// forever.
+fn current_utc_day_index() -> u64 {
+    current_unix_timestamp() / 86_400
+}
+
+/// Decode a stored daily-check claim into its day index. Legacy claims stored a
+/// single bit (value 1); those no longer match today's index and re-arm, which is
+/// the intended daily-reset behaviour.
+fn daily_claim_day_index(stored: Option<&Vec<u8>>) -> Option<u64> {
+    let bytes = stored?;
+    if bytes.len() >= 8 {
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(&bytes[..8]);
+        Some(u64::from_le_bytes(buf))
+    } else {
+        bytes.first().map(|b| *b as u64)
+    }
 }
 
 #[allow(dead_code)]
@@ -26299,6 +26317,42 @@ mod tests {
                 .map(Vec::len),
             Some(1)
         );
+    }
+
+    #[tokio::test]
+    async fn daily_check_claim_rearms_when_stored_claim_is_from_a_past_day() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("daily-check-rearm"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(10)
+        };
+
+        // A claim recorded for a previous server day must not block today's claim:
+        // the stored value is a day index, so a past index no longer matches today.
+        let past_day = current_utc_day_index().saturating_sub(1);
+        app.daily_check_claims
+            .write()
+            .unwrap()
+            .insert((100, 1), past_day.to_le_bytes().to_vec());
+
+        let resp = app
+            .handle_request(
+                &mut session,
+                GameRequest::DailyCheckEventRequest { event_no: 1 },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.len(), 2); // result packet + inventory reload
+        let raw = PacketReader::from_frame(&resp[0]).unwrap();
+        assert_eq!(PacketReader::new(raw.payload).read_u32().unwrap(), 1);
     }
 
     #[tokio::test]
