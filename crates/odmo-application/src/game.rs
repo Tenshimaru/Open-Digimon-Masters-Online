@@ -59,7 +59,7 @@ use odmo_protocol::{
     TimeRewardPacket, TradeAcceptPacket, TradeAddItemPacket, TradeAddMoneyPacket,
     TradeCancelPacket, TradeConfirmationPacket, TradeFinalConfirmationPacket,
     TradeInventoryLockPacket, TradeInventoryUnlockPacket, TradeRemoveItemPacket,
-    TradeRequestErrorPacket, TradeRequestSuccessPacket, UnionHackModifyResponsePacket,
+    TradeRequestErrorPacket, TradeRequestSuccessPacket,
     UnionHackOpenResponsePacket, UnionHackSlot, UnloadDropsPacket, UnloadMobsPacket,
     UnloadTamerPacket, UpdateCurrentTitlePacket, UpdateMovementSpeedPacket, UpdateStatusPacket,
     XaiInfoPacket,
@@ -5297,12 +5297,17 @@ impl GameApplication {
 
         if !updated {
             return Ok(vec![
-                UnionHackModifyResponsePacket {
-                    result: 1,
-                    slot,
-                    new_part_id: part_id,
-                    new_grade: grade,
-                    total_rating: 0,
+                odmo_protocol::UnionHackResultPacket {
+                    opcode: odmo_protocol::opcode::game::RES_UNION_HACK_MODIFY,
+                    first: 1,
+                    second: u32::from(slot),
+                    third: part_id as u32,
+                    fourth: grade.max(0) as u32,
+                    fifth_word: 0,
+                    short_value: grade.max(0) as u16,
+                    flag: 0,
+                    items: Vec::new(),
+                    wide_value: 0,
                 }
                 .encode(),
             ]);
@@ -5314,14 +5319,22 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let total_rating: i32 = rows.iter().map(|row| i32::from(row.grade)).sum();
+        // The modify response carries the recomputed total rating in the trailing
+        // wide value so the client can refresh the union rating after a slot swap.
+        let total_rating_wide = (total_rating.max(0) as u64) << 32;
 
         Ok(vec![
-            UnionHackModifyResponsePacket {
-                result: 0,
-                slot,
-                new_part_id: part_id,
-                new_grade: grade,
-                total_rating,
+            odmo_protocol::UnionHackResultPacket {
+                opcode: odmo_protocol::opcode::game::RES_UNION_HACK_MODIFY,
+                first: 0,
+                second: u32::from(slot),
+                third: part_id as u32,
+                fourth: grade.max(0) as u32,
+                fifth_word: total_rating.max(0) as u32,
+                short_value: grade.max(0) as u16,
+                flag: 0,
+                items: Vec::new(),
+                wide_value: total_rating_wide,
             }
             .encode(),
         ])

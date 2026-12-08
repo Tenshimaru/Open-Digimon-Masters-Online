@@ -599,10 +599,14 @@ pub mod game {
     pub const TRADE_FINAL_CONFIRMATION: i16 = 1504;
     pub const TRADE_LOCK: i16 = 1532;
     pub const TRADE_UNLOCK: i16 = 1505;
+    // Season-pass C2S requests share the opcode with their S2C response; the
+    // client reuses 3552/3554/3555 across both directions. Details is a server
+    // push on 3551, so the 641 C2S handler is unreachable and is kept only for
+    // compatibility with older clients.
     pub const SEASON_PASS_DETAILS: i16 = 641;
-    pub const SEASON_PASS_PURCHASE_EXP: i16 = 643;
-    pub const SEASON_PASS_MISSION_REWARD: i16 = 644;
-    pub const SEASON_PASS_SEASON_REWARD: i16 = 645;
+    pub const SEASON_PASS_PURCHASE_EXP: i16 = 3552;
+    pub const SEASON_PASS_MISSION_REWARD: i16 = 3554;
+    pub const SEASON_PASS_SEASON_REWARD: i16 = 3555;
     pub const CHANGE_CHANNEL: i16 = 1050;
     pub const CHANNEL_SWITCH_CONFIRM: i16 = 1703;
     pub const TAMER_SHOP_LIST: i16 = 1515;
@@ -627,11 +631,15 @@ pub mod game {
     pub const UNION_COMBINE_SYNC: i16 = 4301;
     pub const UNION_COMBINE: i16 = 4302;
     pub const UNION_COMBINE_REWARD: i16 = 4303;
-    // Modern D-Unit / Union hacking and init flows.
+    // D-Unit (Union hacking tool) flows. Open is already served on 3173: the
+    // C2S dispatch reads 3173 through RES_UNION_HACK_OPEN and replies with the
+    // matching result packet, so the 4311 open pair is a redundant legacy path.
+    // Modify shares 3174 across C2S and S2C. The 4313 init constant is
+    // redundant; the live world-entry init push uses NTF_INIT_UNION_DATA (3171).
     pub const UNION_HACK_OPEN_REQUEST: i16 = 4311;
     pub const UNION_HACK_OPEN_RESPONSE: i16 = 4311;
-    pub const UNION_HACK_MODIFY_REQUEST: i16 = 4312;
-    pub const UNION_HACK_MODIFY_RESPONSE: i16 = 4312;
+    pub const UNION_HACK_MODIFY_REQUEST: i16 = 3174;
+    pub const UNION_HACK_MODIFY_RESPONSE: i16 = 3174;
     pub const UNION_INIT_DATA: i16 = 4313;
     pub const RANDOM_BOX_LIST: i16 = 16067;
     pub const RANDOM_BOX_PURCHASE: i16 = 16068;

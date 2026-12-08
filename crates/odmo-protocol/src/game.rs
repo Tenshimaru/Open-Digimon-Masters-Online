@@ -724,10 +724,10 @@ pub enum GameRequest {
     UnionCombineRewardClaim {
         ceiling_type: u8,
     },
-    /// D-Unit: open the hacking grid window — returns the unlocked slot count
-    /// and the equipped parts per slot (opcode 4311).
+    /// D-Unit: legacy open-the-hacking-grid request (opcode 4311). The live
+    /// path reads C2S 3173 into `UnionHackOpen` and replies with a result packet.
     UnionHackOpenRequest,
-    /// D-Unit: replace the part installed in a given slot (opcode 4312).
+    /// D-Unit: replace the part installed in a given slot (opcode 3174).
     UnionHackModify {
         slot: u8,
         part_id: i32,
@@ -11445,7 +11445,8 @@ impl OtherTamerDetailInfoPacket {
 }
 
 // ===========================================================================
-// D-Unit / Union hacking & init packets (modern flow, opcode 4311/4312/4313)
+// D-Unit / Union hacking & init packets (live open 3173 / modify 3174; the
+// 4311/4312/4313 constants are retained legacy paths).
 // ===========================================================================
 
 /// One slot row in the D-Unit / Union hacking grid.
@@ -11485,7 +11486,8 @@ impl UnionHackOpenResponsePacket {
     }
 }
 
-/// Response payload for `UNION_HACK_MODIFY` (opcode 4312).
+/// Legacy simple modify response (opcode 3174). The live modify handler emits
+/// `UnionHackResultPacket`, which matches the client's modify result parser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnionHackModifyResponsePacket {
     pub result: u8,
