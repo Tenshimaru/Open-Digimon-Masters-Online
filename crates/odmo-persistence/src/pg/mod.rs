@@ -1,5 +1,6 @@
 mod account_repo;
 mod asset_repo;
+mod cash_shop_repo;
 mod character_repo;
 mod combine_repo;
 mod convert;

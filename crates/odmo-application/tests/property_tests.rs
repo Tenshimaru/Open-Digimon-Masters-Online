@@ -29,7 +29,7 @@ impl HandleRequestSync for odmo_application::game::GameApplication {
     }
 }
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use odmo_application::{
@@ -40,7 +40,7 @@ use odmo_application::{
         EvolutionAssetRepository, ExtraEvolutionRepository, GameApplication, GameServiceConfig,
         GameSession, GuildRepository, ItemAssetRepository, MailRepository, MapDropRepository,
         MapMobRepository, NpcShopDefinition, NpcShopRepository, PortalDefinition,
-        PortalRepository, RandomBoxRepository, UnionCombineRepository,
+        CashShopRepository, PortalRepository, RandomBoxRepository, UnionCombineRepository,
     },
 };
 use odmo_protocol::{GameRequest, PacketReader};
@@ -116,6 +116,11 @@ struct CatalogRepository {
     /// Weighted reward pool returned to the random box handlers. Empty by
     /// default; seed it to exercise the list/purchase properties.
     random_box_rewards: RwLock<Vec<RandomBoxReward>>,
+    /// Cash shop catalog prices returned to the cash shop purchase handler.
+    /// Empty by default; seed it to exercise the charge-price properties.
+    cash_shop_prices: RwLock<HashMap<i32, i32>>,
+    /// Cash shop order ids already consumed for replay protection.
+    cash_shop_consumed_orders: RwLock<HashSet<(u64, u64)>>,
 }
 
 impl CatalogRepository {
@@ -189,6 +194,19 @@ impl CatalogRepository {
         Self {
             character: RwLock::new(Some(character)),
             random_box_rewards: RwLock::new(rewards),
+            ..Self::default()
+        }
+    }
+
+    /// Seed a character plus a cash shop price catalog the cash shop purchase
+    /// handler reads. Used by the cash shop charge-price property tests.
+    fn with_character_and_cash_shop_prices(
+        character: CharacterSummary,
+        prices: HashMap<i32, i32>,
+    ) -> Self {
+        Self {
+            character: RwLock::new(Some(character)),
+            cash_shop_prices: RwLock::new(prices),
             ..Self::default()
         }
     }
@@ -288,6 +306,31 @@ impl RandomBoxRepository for CatalogRepository {
             .read()
             .expect("random box rewards poisoned")
             .clone())
+    }
+}
+
+#[async_trait::async_trait]
+impl CashShopRepository for CatalogRepository {
+    async fn cash_shop_real_price(&self, product_id: i32) -> anyhow::Result<Option<i32>> {
+        Ok(self
+            .cash_shop_prices
+            .read()
+            .expect("cash shop prices poisoned")
+            .get(&product_id)
+            .copied())
+    }
+
+    async fn try_consume_cash_shop_order(
+        &self,
+        character_id: u64,
+        order_id: u64,
+        _purchased_at_unix: u64,
+    ) -> anyhow::Result<bool> {
+        Ok(self
+            .cash_shop_consumed_orders
+            .write()
+            .expect("cash shop orders poisoned")
+            .insert((character_id, order_id)))
     }
 }
 
@@ -891,6 +934,27 @@ fn app_and_repo_with_evolution_and_account(
 ) -> (GameApplication, Arc<CatalogRepository>) {
     let repo = Arc::new(CatalogRepository::with_character_evolution_npc_and_account(
         character, npc, account,
+    ));
+    let app = block_on(GameApplication::new(
+        GameServiceConfig {
+            portal_state_dir: unique_test_dir(name),
+        },
+        repo.clone(),
+    ));
+    (app, repo)
+}
+
+/// Build a `GameApplication` seeded with a character and a cash shop price
+/// catalog, returning a handle to the repository double so the cash shop
+/// charge-price property tests can inspect the served state.
+fn app_and_repo_with_cash_shop_prices(
+    name: &str,
+    character: CharacterSummary,
+    prices: HashMap<i32, i32>,
+) -> (GameApplication, Arc<CatalogRepository>) {
+    let repo = Arc::new(CatalogRepository::with_character_and_cash_shop_prices(
+        character,
+        prices,
     ));
     let app = block_on(GameApplication::new(
         GameServiceConfig {
@@ -3693,5 +3757,187 @@ proptest! {
             "a covered opcode must route to a handler, but the call returned: {:?}",
             result.err()
         );
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Feature: cash-shop-server-price, Property: the wire-declared total is
+    /// never trusted for charging.
+    ///
+    /// A cash shop purchase is charged exactly the server catalog price of the
+    /// purchased product. The client-declared total (zero, negative, or any
+    /// value) is ignored: an affordable order always drops the balance by the
+    /// catalog price, and an unaffordable order is rejected with the balance
+    /// left untouched.
+    #[test]
+    fn cash_shop_buy_charges_server_catalog_price_ignoring_client_total(
+        premium in 0_i32..=1_000_000,
+        price in 0_i32..=1_000_000,
+        client_total in any::<i32>(),
+        order_id in any::<u64>(),
+    ) {
+        const PRODUCT_ID: i32 = 31_030_042;
+        let character = CharacterSummary {
+            id: 100,
+            premium,
+            ..Default::default()
+        };
+        let mut prices = HashMap::new();
+        prices.insert(PRODUCT_ID, price);
+        let (app, _repo) = app_and_repo_with_cash_shop_prices(
+            "cash-shop-server-price",
+            character,
+            prices,
+        );
+
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+
+        let responses = app
+            .handle_request_sync(
+                &mut session,
+                GameRequest::CashShopBuy {
+                    amount: 1,
+                    total_price: client_total,
+                    order_id,
+                    product_ids: vec![PRODUCT_ID],
+                },
+            )
+            .expect("cash shop buy request should complete");
+
+        let raw = PacketReader::from_frame(&responses[0])
+            .expect("cash shop response frame should decode");
+        let mut reader = PacketReader::new(raw.payload);
+        let result = reader.read_u16().expect("result");
+        let real_cash = reader.read_i32().expect("real cash");
+
+        if i64::from(premium) >= i64::from(price) {
+            // The balance drop equals the catalog price, never the client total.
+            prop_assert_eq!(result, 0u16, "an affordable order succeeds");
+            prop_assert_eq!(
+                real_cash,
+                premium - price,
+                "the charge equals the server catalog price regardless of the client total"
+            );
+            prop_assert_eq!(responses.len(), 2, "success emits the response plus the coins frame");
+        } else {
+            prop_assert_eq!(result, 31_010u16, "an unaffordable order is rejected");
+            prop_assert_eq!(real_cash, premium, "a rejection leaves the balance untouched");
+            prop_assert_eq!(responses.len(), 1, "a rejection emits a single frame");
+        }
+    }
+
+    /// Feature: cash-shop-replay-guard, Property: an order id is consumed
+    /// exactly once per character.
+    ///
+    /// The first purchase with a given order id succeeds and charges the
+    /// catalog price; replaying the same order id is rejected with the balance
+    /// unchanged, so a duplicated frame can never double-charge or double-grant.
+    #[test]
+    fn cash_shop_buy_rejects_replayed_order_id(
+        premium in 1_i32..=1_000_000,
+        price in 1_i32..=1_000_000,
+        order_id in any::<u64>(),
+    ) {
+        prop_assume!(i64::from(premium) >= i64::from(price));
+        const PRODUCT_ID: i32 = 31_030_042;
+        let character = CharacterSummary {
+            id: 100,
+            premium,
+            ..Default::default()
+        };
+        let mut prices = HashMap::new();
+        prices.insert(PRODUCT_ID, price);
+        let (app, _repo) = app_and_repo_with_cash_shop_prices(
+            "cash-shop-replay-guard",
+            character,
+            prices,
+        );
+
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+        let request = || GameRequest::CashShopBuy {
+            amount: 1,
+            total_price: price,
+            order_id,
+            product_ids: vec![PRODUCT_ID],
+        };
+
+        let first = app
+            .handle_request_sync(&mut session, request())
+            .expect("first purchase should complete");
+        let raw = PacketReader::from_frame(&first[0]).expect("first frame should decode");
+        let mut reader = PacketReader::new(raw.payload);
+        let first_result = reader.read_u16().expect("first result");
+        let first_cash = reader.read_i32().expect("first real cash");
+        prop_assert_eq!(first_result, 0u16, "the first purchase succeeds");
+        prop_assert_eq!(first_cash, premium - price, "the first purchase charges the catalog price");
+
+        let second = app
+            .handle_request_sync(&mut session, request())
+            .expect("replayed purchase should complete");
+        let raw = PacketReader::from_frame(&second[0]).expect("replay frame should decode");
+        let mut reader = PacketReader::new(raw.payload);
+        let second_result = reader.read_u16().expect("replay result");
+        let second_cash = reader.read_i32().expect("replay real cash");
+        prop_assert_eq!(second_result, 31_010u16, "the replayed order id is rejected");
+        prop_assert_eq!(second_cash, premium, "the replay leaves the balance untouched");
+        prop_assert_eq!(second.len(), 1, "the replay emits a single frame");
+    }
+
+    /// Feature: cash-shop-catalog-authority, Property: a product id absent
+    /// from the server catalog can never be purchased.
+    ///
+    /// An order referencing a product the server catalog does not carry is
+    /// rejected as a whole, with the balance untouched, no matter what total
+    /// the client declares for it.
+    #[test]
+    fn cash_shop_buy_rejects_unknown_product_without_charging(
+        premium in 0_i32..=1_000_000,
+        client_total in any::<i32>(),
+        order_id in any::<u64>(),
+    ) {
+        const UNKNOWN_PRODUCT_ID: i32 = 999_999_999;
+        const KNOWN_PRODUCT_ID: i32 = 31_030_042;
+        let character = CharacterSummary {
+            id: 100,
+            premium,
+            ..Default::default()
+        };
+        // The catalog carries only the known product; the order mixes it with
+        // an unknown one so a per-product partial grant cannot slip through.
+        let mut prices = HashMap::new();
+        prices.insert(KNOWN_PRODUCT_ID, 185);
+        let (app, _repo) = app_and_repo_with_cash_shop_prices(
+            "cash-shop-unknown-product",
+            character,
+            prices,
+        );
+
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+
+        let responses = app
+            .handle_request_sync(
+                &mut session,
+                GameRequest::CashShopBuy {
+                    amount: 1,
+                    total_price: client_total,
+                    order_id,
+                    product_ids: vec![KNOWN_PRODUCT_ID, UNKNOWN_PRODUCT_ID],
+                },
+            )
+            .expect("cash shop buy request should complete");
+
+        let raw = PacketReader::from_frame(&responses[0])
+            .expect("cash shop response frame should decode");
+        let mut reader = PacketReader::new(raw.payload);
+        let result = reader.read_u16().expect("result");
+        let real_cash = reader.read_i32().expect("real cash");
+        prop_assert_eq!(result, 31_010u16, "an order with an unknown product fails as a whole");
+        prop_assert_eq!(real_cash, premium, "the failed order leaves the balance untouched");
+        prop_assert_eq!(responses.len(), 1, "the failed order emits a single frame");
     }
 }

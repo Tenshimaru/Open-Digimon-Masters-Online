@@ -3,7 +3,7 @@ pub mod pg;
 pub use pg::{PgPortalStore, RetentionConfig, RetentionSweepReport, ServiceRole};
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -23,7 +23,7 @@ use odmo_application::{
         EvolutionAssetRepository, ExtraEvolutionRepository, GameRepository, GuildRepository,
         ItemAssetRepository, MailRepository, MapDropRepository, MapMobRepository,
         NpcShopDefinition, NpcShopItem, NpcShopRepository, PortalDefinition, PortalRepository,
-        RandomBoxRepository, UnionCombineRepository,
+        CashShopRepository, RandomBoxRepository, UnionCombineRepository,
     },
     portal::PortalBridge,
 };
@@ -2013,6 +2013,24 @@ impl RandomBoxRepository for JsonRepository {
     }
 }
 
+#[async_trait::async_trait]
+impl CashShopRepository for JsonRepository {
+    async fn cash_shop_real_price(&self, product_id: i32) -> anyhow::Result<Option<i32>> {
+        let state = self.state.read().expect("repository poisoned");
+        Ok(state.cash_shop_prices.get(&product_id).copied())
+    }
+
+    async fn try_consume_cash_shop_order(
+        &self,
+        character_id: u64,
+        order_id: u64,
+        _purchased_at_unix: u64,
+    ) -> anyhow::Result<bool> {
+        let mut state = self.state.write().expect("repository poisoned");
+        Ok(state.cash_shop_consumed_orders.insert((character_id, order_id)))
+    }
+}
+
 pub(crate) fn smoke_tamer_inventory() -> odmo_types::InventorySnapshot {
     let mut items = vec![odmo_types::ItemRecord::default(); 30];
     items[0] = odmo_types::ItemRecord::new(5101, 1);
@@ -2212,6 +2230,10 @@ pub(crate) struct WorldSnapshot {
     pub(crate) digi_combine_catalog: DigiCombineCatalog,
     pub(crate) union_combine_catalog: UnionCombineCatalog,
     pub(crate) random_box_rewards: Vec<RandomBoxReward>,
+    #[serde(default)]
+    pub(crate) cash_shop_prices: HashMap<i32, i32>,
+    #[serde(default)]
+    pub(crate) cash_shop_consumed_orders: HashSet<(u64, u64)>,
     pub(crate) resource_hash_hex: Option<String>,
     #[serde(default)]
     pub(crate) mails: Vec<MailRecord>,
@@ -2566,6 +2588,8 @@ impl WorldSnapshot {
                     weight: 5,
                 },
             ],
+            cash_shop_prices: demo_cash_shop_prices(),
+            cash_shop_consumed_orders: HashSet::new(),
             resource_hash_hex: Some("0123456789ABCDEF".to_string()),
             mails: Vec::new(),
             next_mail_id: 1,
@@ -2573,6 +2597,15 @@ impl WorldSnapshot {
             portals: get_portal_definitions(),
         }
     }
+}
+
+/// Demo cash shop prices with known entries so the offline JSON fallback
+/// charges a server price instead of a client total.
+fn demo_cash_shop_prices() -> HashMap<i32, i32> {
+    let mut prices = HashMap::new();
+    prices.insert(31_030_042, 185);
+    prices.insert(21_020_001, 27);
+    prices
 }
 
 /// Minimal non-empty combine catalog shared by the Digi Combine and Union
