@@ -608,6 +608,23 @@ pub trait RandomBoxRepository: Send + Sync {
 }
 
 #[async_trait::async_trait]
+pub trait CashShopRepository: Send + Sync {
+    /// Server-authoritative charge price for a cash shop product. Returns `None`
+    /// when the product is not a known, active catalog entry. Purchases are charged
+    /// from this catalog, never from a client-supplied total.
+    async fn cash_shop_real_price(&self, product_id: i32) -> anyhow::Result<Option<i32>>;
+
+    /// Atomically consume a cash shop order id for replay protection. Returns
+    /// `false` when the order id has already been consumed for this character.
+    async fn try_consume_cash_shop_order(
+        &self,
+        character_id: u64,
+        order_id: u64,
+        purchased_at_unix: u64,
+    ) -> anyhow::Result<bool>;
+}
+
+#[async_trait::async_trait]
 pub trait MailRepository: Send + Sync {
     async fn list_mails_by_character(&self, character_id: u64) -> anyhow::Result<Vec<MailRecord>>;
 
@@ -745,6 +762,7 @@ pub trait GameRepository:
     + DigiCombineRepository
     + UnionCombineRepository
     + RandomBoxRepository
+    + CashShopRepository
     + MailRepository
     + GuildRepository
     + Feature14Repository
@@ -766,6 +784,7 @@ impl<T> GameRepository for T where
         + DigiCombineRepository
         + UnionCombineRepository
         + RandomBoxRepository
+        + CashShopRepository
         + MailRepository
         + GuildRepository
         + Feature14Repository
@@ -4138,7 +4157,7 @@ impl GameApplication {
         &self,
         session: &GameSession,
         amount: u8,
-        total_price: i32,
+        _total_price: i32,
         order_id: u64,
         product_ids: Vec<i32>,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
@@ -4169,14 +4188,8 @@ impl GameApplication {
         let expandable = warehouse_cap.saturating_sub(warehouse.items.len());
         let free_slots = empty_existing + expandable;
 
-        // Reject negative prices, empty/invalid orders, insufficient premium, or full cash warehouse.
-        if total_price < 0
-            || amount == 0
-            || product_ids.is_empty()
-            || product_ids.iter().any(|&id| id <= 0)
-            || effective_premium < total_price
-            || free_slots < product_ids.len()
-        {
+        // Order shape must be valid.
+        if amount == 0 || product_ids.is_empty() || product_ids.iter().any(|&id| id <= 0) {
             return Ok(vec![CashShopBuyResponsePacket {
                 result: 31010, // generic cash shop failure
                 real_cash: effective_premium,
@@ -4187,8 +4200,62 @@ impl GameApplication {
             .encode()]);
         }
 
-        // Charge the premium currency.
-        let new_premium = effective_premium.saturating_sub(total_price);
+        // Resolve the server-authoritative price for every product. An unknown or
+        // inactive catalog entry fails the whole order; a client-supplied total is
+        // never trusted for charging.
+        let mut server_total: i64 = 0;
+        for product_id in &product_ids {
+            let price = self
+                .repository
+                .cash_shop_real_price(*product_id).await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+            match price {
+                Some(price) if price >= 0 => server_total += i64::from(price),
+                _ => {
+                    return Ok(vec![CashShopBuyResponsePacket {
+                        result: 31010,
+                        real_cash: effective_premium,
+                        bonus_cash: character.silk,
+                        success_product_ids: Vec::new(),
+                        failed_product_ids: product_ids.clone(),
+                    }
+                    .encode()]);
+                }
+            }
+        }
+
+        // Reject insufficient premium (against the server total) or a full cash warehouse.
+        if i64::from(effective_premium) < server_total || free_slots < product_ids.len() {
+            return Ok(vec![CashShopBuyResponsePacket {
+                result: 31010,
+                real_cash: effective_premium,
+                bonus_cash: character.silk,
+                success_product_ids: Vec::new(),
+                failed_product_ids: product_ids.clone(),
+            }
+            .encode()]);
+        }
+
+        // Replay protection: consume the order id exactly once per character.
+        let purchased_at_unix = current_unix_timestamp();
+        let consumed = self.repository
+            .try_consume_cash_shop_order(character_id, order_id, purchased_at_unix).await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        if !consumed {
+            return Ok(vec![CashShopBuyResponsePacket {
+                result: 31010,
+                real_cash: effective_premium,
+                bonus_cash: character.silk,
+                success_product_ids: Vec::new(),
+                failed_product_ids: product_ids.clone(),
+            }
+            .encode()]);
+        }
+
+        // Charge the server-computed total. The balance check above bounds it to the
+        // premium range, so the narrowing conversion is safe.
+        let charge = server_total.min(i64::from(i32::MAX)) as i32;
+        let new_premium = effective_premium.saturating_sub(charge);
         self.repository
             .update_currencies(character_id, new_premium, character.silk).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
@@ -4200,7 +4267,7 @@ impl GameApplication {
                 order_id: order_id as u32,
                 product_id: *product_id,
                 amount: i16::from(amount),
-                price: total_price,
+                price: charge,
                 purchased_at_unix: current_unix_timestamp(),
             });
         }
@@ -4227,10 +4294,10 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         tracing::info!(
-            "[CASHSHOP] Buy completed character_id={} products={:?} total_price={}",
+            "[CASHSHOP] Buy completed character_id={} products={:?} server_total={}",
             character_id,
             product_ids,
-            total_price
+            server_total
         );
 
         Ok(vec![
@@ -16731,6 +16798,8 @@ mod tests {
         digi_combine_catalog: odmo_types::DigiCombineCatalog,
         union_combine_catalog: odmo_types::UnionCombineCatalog,
         random_box_rewards: Vec<odmo_types::RandomBoxReward>,
+        cash_shop_prices: HashMap<i32, i32>,
+        cash_shop_consumed_orders: RwLock<std::collections::HashSet<(u64, u64)>>,
         npc_shops: Vec<NpcShopDefinition>,
         mails: RwLock<Vec<MailRecord>>,
         next_mail_id: RwLock<u64>,
@@ -17343,6 +17412,8 @@ mod tests {
                 digi_combine_catalog: demo_combine_catalog(),
                 union_combine_catalog: demo_combine_catalog(),
                 random_box_rewards: demo_random_box_rewards(),
+                cash_shop_prices: demo_cash_shop_prices(),
+                cash_shop_consumed_orders: RwLock::new(std::collections::HashSet::new()),
                 npc_shops: Vec::new(),
                 mails: RwLock::new(Vec::new()),
                 next_mail_id: RwLock::new(1),
@@ -18142,6 +18213,34 @@ mod tests {
     impl RandomBoxRepository for InMemoryCharacterRepository {
         async fn random_box_rewards(&self) -> anyhow::Result<Vec<odmo_types::RandomBoxReward>> {
             Ok(self.random_box_rewards.clone())
+        }
+    }
+
+    fn demo_cash_shop_prices() -> HashMap<i32, i32> {
+        let mut prices = HashMap::new();
+        // Seed two entries with known prices so tests can assert exact charges.
+        prices.insert(31_030_042, 185);
+        prices.insert(21_020_001, 27);
+        prices
+    }
+
+    #[async_trait::async_trait]
+    impl CashShopRepository for InMemoryCharacterRepository {
+        async fn cash_shop_real_price(&self, product_id: i32) -> anyhow::Result<Option<i32>> {
+            Ok(self.cash_shop_prices.get(&product_id).copied())
+        }
+
+        async fn try_consume_cash_shop_order(
+            &self,
+            character_id: u64,
+            order_id: u64,
+            _purchased_at_unix: u64,
+        ) -> anyhow::Result<bool> {
+            let mut consumed = self
+                .cash_shop_consumed_orders
+                .write()
+                .expect("repo poisoned");
+            Ok(consumed.insert((character_id, order_id)))
         }
     }
 
