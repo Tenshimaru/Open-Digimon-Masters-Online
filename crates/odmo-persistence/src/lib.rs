@@ -1260,6 +1260,36 @@ impl CharacterRepository for JsonRepository {
         self.mutate_character(character_id, |c| c.tamer_shop_listings = listings)
     }
 
+    async fn consign_buy_from_seller(
+        &self,
+        seller_id: u64,
+        item_id: i32,
+        amount: i32,
+        total_cost: i64,
+    ) -> anyhow::Result<bool> {
+        // One state acquisition spans the stock check, the listing deduction
+        // and the seller bit credit, so two concurrent buyers cannot both
+        // observe and spend the same listing stock.
+        let mut state = self.state.write().expect("repository poisoned");
+        for characters in state.characters_by_account.values_mut() {
+            if let Some(character) = characters.iter_mut().find(|c| c.id == seller_id) {
+                let Some(listing) = character
+                    .tamer_shop_listings
+                    .iter_mut()
+                    .find(|l| l.item_id == item_id && i32::from(l.amount) >= amount)
+                else {
+                    return Ok(false);
+                };
+                listing.amount = (i32::from(listing.amount) - amount).max(0) as i16;
+                character.tamer_shop_listings.retain(|l| l.amount > 0);
+                character.inventory_bits = character.inventory_bits.saturating_add(total_cost);
+                self.persist(&state)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     async fn update_season_pass(
         &self,
         character_id: u64,
