@@ -1292,6 +1292,40 @@ impl Default for RandomBoxReward {
     }
 }
 
+/// One random box product row from the client's byte-exact box list table.
+///
+/// A purchase resolves its product server-side from this catalog: `box_item_id`
+/// names the random box item the client must own, and `field_u16` is the per-unit
+/// consumption multiplier the client enforces before sending a purchase (the
+/// required box amount is `count * field_u16`). `rate` and `group_id` are carried
+/// from the source table for the list response and future grouping.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RandomBoxProduct {
+    /// Product identifier echoed back by the client purchase request.
+    pub product_id: i32,
+    /// The random box item id this product opens.
+    pub box_item_id: i32,
+    /// Boxes consumed per purchase unit (client gate multiplier).
+    pub field_u16: i32,
+    /// Table drop-rate field carried onto the list response.
+    pub rate: i32,
+    /// Table group (tab) identifier.
+    pub group_id: i32,
+}
+
+impl Default for RandomBoxProduct {
+    fn default() -> Self {
+        Self {
+            product_id: 0,
+            box_item_id: 0,
+            field_u16: 1,
+            rate: 0,
+            group_id: 0,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // D-Unit (Union hacking tool) — per character
 // ---------------------------------------------------------------------------
