@@ -1214,6 +1214,28 @@ impl Default for CashShopProduct {
     }
 }
 
+/// One package item delivered by a cash shop product. A product may deliver
+/// several items at once; a purchase grants every row belonging to the bought
+/// product, never the product id itself. Amounts are summed per
+/// `(product_id, item_id)` so the catalog stays a clean primary key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CashShopProductItem {
+    pub product_id: i32,
+    pub item_id: i32,
+    pub amount: i32,
+}
+
+impl Default for CashShopProductItem {
+    fn default() -> Self {
+        Self {
+            product_id: 0,
+            item_id: 0,
+            amount: 1,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // DigiSummon catalog (server-wide random-box data)
 // ---------------------------------------------------------------------------

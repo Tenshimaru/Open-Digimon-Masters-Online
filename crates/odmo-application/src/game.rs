@@ -623,6 +623,15 @@ pub trait CashShopRepository: Send + Sync {
     /// from this catalog, never from a client-supplied total.
     async fn cash_shop_real_price(&self, product_id: i32) -> anyhow::Result<Option<i32>>;
 
+    /// Package contents for a cash shop product: every item (with its amount)
+    /// that purchasing this product delivers. A purchase grants every row for
+    /// the bought product, never the product id itself. An empty list means the
+    /// product carries no deliverable items and cannot be purchased.
+    async fn cash_shop_product_items(
+        &self,
+        product_id: i32,
+    ) -> anyhow::Result<Vec<odmo_types::CashShopProductItem>>;
+
     /// Atomically consume a cash shop order id for replay protection. Returns
     /// `false` when the order id has already been consumed for this character.
     async fn try_consume_cash_shop_order(
@@ -4235,6 +4244,30 @@ impl GameApplication {
             }
         }
 
+        // Resolve the package contents for every product. A product that carries
+        // no deliverable items cannot be purchased; the whole order fails so a
+        // partial grant can never slip through.
+        let mut deliveries: Vec<Vec<odmo_types::CashShopProductItem>> =
+            Vec::with_capacity(product_ids.len());
+        for product_id in &product_ids {
+            let items = self
+                .repository
+                .cash_shop_product_items(*product_id)
+                .await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+            if items.is_empty() {
+                return Ok(vec![CashShopBuyResponsePacket {
+                    result: 31010,
+                    real_cash: effective_premium,
+                    bonus_cash: character.silk,
+                    success_product_ids: Vec::new(),
+                    failed_product_ids: product_ids.clone(),
+                }
+                .encode()]);
+            }
+            deliveries.push(items);
+        }
+
         // Reject insufficient premium (against the server total) or a full cash warehouse.
         if i64::from(effective_premium) < server_total || free_slots < product_ids.len() {
             return Ok(vec![CashShopBuyResponsePacket {
@@ -4245,6 +4278,25 @@ impl GameApplication {
                 failed_product_ids: product_ids.clone(),
             }
             .encode()]);
+        }
+
+        // Deliver the package contents into the Cash Warehouse clone. A delivery
+        // that cannot fit fails the whole order before the order id is consumed or
+        // premium is charged, so the player is never billed for items they cannot
+        // receive.
+        for package in &deliveries {
+            for entry in package {
+                if !add_stackable_inventory_item(&mut warehouse, entry.item_id, entry.amount) {
+                    return Ok(vec![CashShopBuyResponsePacket {
+                        result: 31010,
+                        real_cash: effective_premium,
+                        bonus_cash: character.silk,
+                        success_product_ids: Vec::new(),
+                        failed_product_ids: product_ids.clone(),
+                    }
+                    .encode()]);
+                }
+            }
         }
 
         // Replay protection: consume the order id exactly once per character.
@@ -4291,15 +4343,7 @@ impl GameApplication {
             .update_cash_shop_history(character_id, history).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-        // Deliver purchased items into Cash Warehouse (account_warehouse)
-        for product_id in &product_ids {
-            let new_item = odmo_types::ItemRecord::new(*product_id, i32::from(amount));
-            if let Some(empty_slot) = warehouse.items.iter().position(|it| it.item_id == 0) {
-                warehouse.items[empty_slot] = new_item;
-            } else if warehouse.items.len() < warehouse_cap {
-                warehouse.items.push(new_item);
-            }
-        }
+        // Persist the Cash Warehouse; it already holds the delivered package items.
         self.repository
             .update_account_warehouse(character_id, warehouse).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
@@ -16868,6 +16912,7 @@ mod tests {
         random_box_products: Vec<odmo_types::RandomBoxProduct>,
         cash_shop_prices: HashMap<i32, i32>,
         cash_shop_consumed_orders: RwLock<std::collections::HashSet<(u64, u64)>>,
+        cash_shop_product_items: Vec<odmo_types::CashShopProductItem>,
         npc_shops: Vec<NpcShopDefinition>,
         mails: RwLock<Vec<MailRecord>>,
         next_mail_id: RwLock<u64>,
@@ -17511,6 +17556,7 @@ mod tests {
                 random_box_products: demo_random_box_products(),
                 cash_shop_prices: demo_cash_shop_prices(),
                 cash_shop_consumed_orders: RwLock::new(std::collections::HashSet::new()),
+                cash_shop_product_items: demo_cash_shop_product_items(),
                 npc_shops: Vec::new(),
                 mails: RwLock::new(Vec::new()),
                 next_mail_id: RwLock::new(1),
@@ -18338,10 +18384,31 @@ mod tests {
         prices
     }
 
+    /// Demo cash shop package contents matching the demo prices above. The box
+    /// item keeps the gacha flow exercisable in the in-memory test repository.
+    fn demo_cash_shop_product_items() -> Vec<odmo_types::CashShopProductItem> {
+        vec![
+            odmo_types::CashShopProductItem { product_id: 31_030_042, item_id: 79567, amount: 1 },
+            odmo_types::CashShopProductItem { product_id: 21_020_001, item_id: 5004, amount: 1 },
+        ]
+    }
+
     #[async_trait::async_trait]
     impl CashShopRepository for InMemoryCharacterRepository {
         async fn cash_shop_real_price(&self, product_id: i32) -> anyhow::Result<Option<i32>> {
             Ok(self.cash_shop_prices.get(&product_id).copied())
+        }
+
+        async fn cash_shop_product_items(
+            &self,
+            product_id: i32,
+        ) -> anyhow::Result<Vec<odmo_types::CashShopProductItem>> {
+            Ok(self
+                .cash_shop_product_items
+                .iter()
+                .filter(|item| item.product_id == product_id)
+                .cloned()
+                .collect())
         }
 
         async fn try_consume_cash_shop_order(
