@@ -2154,6 +2154,56 @@ impl CharacterRepository for PgRepository {
         }.await
     }
 
+    async fn consign_buy_from_seller(
+        &self,
+        seller_id: u64,
+        item_id: i32,
+        amount: i32,
+        total_cost: i64,
+    ) -> anyhow::Result<bool> {
+        use sqlx::Row;
+        let seller_id_i64 = u64_to_i64(seller_id, "characters.id")?;
+        let mut tx = self.pool().begin().await?;
+        // Lock the seller row and read the listings and bits together so the
+        // stock check, listing deduction, and seller bit credit form one
+        // atomic step; a concurrent buyer on the same seller blocks on the row
+        // lock and then re-reads the post-deduction stock.
+        let row = sqlx::query(
+            "SELECT tamer_shop_listings, bits FROM characters WHERE id = $1 FOR UPDATE",
+        )
+        .bind(seller_id_i64)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let listings_value: serde_json::Value = row
+            .try_get("tamer_shop_listings")
+            .map_err(|error| anyhow::anyhow!("decode tamer_shop_listings: {error}"))?;
+        let bits: i64 = row
+            .try_get("bits")
+            .map_err(|error| anyhow::anyhow!("decode bits: {error}"))?;
+        let mut listings: Vec<ConsignedShopListing> = serde_json::from_value(listings_value)?;
+        let Some(listing) = listings
+            .iter_mut()
+            .find(|l| l.item_id == item_id && i32::from(l.amount) >= amount)
+        else {
+            return Ok(false);
+        };
+        listing.amount = (i32::from(listing.amount) - amount).max(0) as i16;
+        listings.retain(|l| l.amount > 0);
+        let new_listings = serde_json::to_value(&listings)?;
+        let new_bits = bits.saturating_add(total_cost);
+        sqlx::query("UPDATE characters SET tamer_shop_listings = $1, bits = $2 WHERE id = $3")
+            .bind(new_listings)
+            .bind(new_bits)
+            .bind(seller_id_i64)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     async fn update_season_pass(
         &self,
         character_id: u64,

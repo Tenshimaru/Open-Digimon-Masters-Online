@@ -362,6 +362,23 @@ pub trait CharacterRepository: Send + Sync {
         Ok(())
     }
 
+    /// Atomically apply the seller side of a consigned tamer-shop purchase:
+    /// when the seller holds a listing of `item_id` with at least `amount`
+    /// stock, deduct that stock and credit `total_cost` bits to the seller in
+    /// one atomic step. Returns false when stock is insufficient or the
+    /// listing is gone, so concurrent buyers cannot double-spend one listing.
+    /// The fail-closed default keeps a repository that does not override it
+    /// from granting a purchase it cannot make atomic.
+    async fn consign_buy_from_seller(
+        &self,
+        _seller_id: u64,
+        _item_id: i32,
+        _amount: i32,
+        _total_cost: i64,
+    ) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
     /// Replace the character's season pass state.
     async fn update_season_pass(
         &self,

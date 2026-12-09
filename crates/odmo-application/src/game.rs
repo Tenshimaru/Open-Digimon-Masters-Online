@@ -11346,7 +11346,7 @@ impl GameApplication {
             return Ok(vec![writer.finalize()]);
         }
 
-        // Validate seller and reserve inventory space before debiting buyer bits.
+        // Reserve buyer inventory space before the atomic seller-side step.
         let new_bits = character.inventory_bits.saturating_sub(total_cost);
         let mut inventory = character.inventory.clone();
         let target_slot = inventory.items.iter().position(|i| i.item_id == 0);
@@ -11357,21 +11357,15 @@ impl GameApplication {
             writer.write_u8(0);
             return Ok(vec![writer.finalize()]);
         };
-        let Some(seller) = self
+
+        // Atomically deduct the seller's listing stock and credit the seller
+        // bits in one repository step. A concurrent buyer that reaches the
+        // same listing first makes this fail, closing the double-spend race.
+        if !self
             .repository
-            .character_by_id(owner_id).await
+            .consign_buy_from_seller(owner_id, item_id, i32::from(amount), total_cost)
+            .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
-        else {
-            let mut writer = odmo_protocol::writer::PacketWriter::new(
-                odmo_protocol::opcode::game::TAMER_SHOP_BUY,
-            );
-            writer.write_u8(0);
-            return Ok(vec![writer.finalize()]);
-        };
-        if !seller
-            .tamer_shop_listings
-            .iter()
-            .any(|l| l.item_id == item_id && l.amount >= amount)
         {
             let mut writer = odmo_protocol::writer::PacketWriter::new(
                 odmo_protocol::opcode::game::TAMER_SHOP_BUY,
@@ -11381,26 +11375,11 @@ impl GameApplication {
         }
 
         inventory.items[target_slot] = odmo_types::ItemRecord::new(item_id, amount as i32);
-
         self.repository
             .update_inventory(character_id, inventory).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
             .update_inventory_bits(character_id, new_bits).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-
-        // Deduct from the seller's listing and credit them.
-        let mut listings = seller.tamer_shop_listings.clone();
-        if let Some(l) = listings.iter_mut().find(|l| l.item_id == item_id) {
-            l.amount = (l.amount - amount).max(0);
-        }
-        listings.retain(|l| l.amount > 0);
-        self.repository
-            .update_tamer_shop(owner_id, listings).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        self.repository
-            .update_inventory_bits(owner_id, seller.inventory_bits.saturating_add(total_cost))
-            .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut writer =
@@ -18037,6 +18016,29 @@ mod tests {
                 character.npc_repurchase_log = log;
             }
             Ok(())
+        }
+        async fn consign_buy_from_seller(
+            &self,
+            seller_id: u64,
+            item_id: i32,
+            amount: i32,
+            total_cost: i64,
+        ) -> anyhow::Result<bool> {
+            let mut guard = self.characters.write().expect("repo poisoned");
+            let Some(character) = guard.get_mut(&seller_id) else {
+                return Ok(false);
+            };
+            let Some(listing) = character
+                .tamer_shop_listings
+                .iter_mut()
+                .find(|l| l.item_id == item_id && i32::from(l.amount) >= amount)
+            else {
+                return Ok(false);
+            };
+            listing.amount = (i32::from(listing.amount) - amount).max(0) as i16;
+            character.tamer_shop_listings.retain(|l| l.amount > 0);
+            character.inventory_bits = character.inventory_bits.saturating_add(total_cost);
+            Ok(true)
         }
         async fn update_encyclopedia(
             &self,
@@ -28519,6 +28521,38 @@ mod tests {
         assert_eq!(ch.account_warehouse.as_ref().unwrap().items[0].item_id, 7777);
         assert_eq!(ch.account_warehouse.as_ref().unwrap().items[0].amount, 2);
         assert_eq!(ch.inventory.items[0].item_id, 5005);
+    }
+
+    #[tokio::test]
+    async fn consign_buy_atomic_single_seller_lock_closes_double_spend() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let seller = guard.get_mut(&200).unwrap();
+            seller.tamer_shop_listings = vec![odmo_types::ConsignedShopListing {
+                listing_id: 1,
+                seller_id: 200,
+                seller_name: "SellerTest".to_string(),
+                item_id: 9101,
+                amount: 5,
+                price_per_unit: 100,
+                created_at_unix: 0,
+            }];
+            seller.inventory_bits = 0;
+        }
+        // Two concurrent buyers each attempt to buy the full stock of 5. The
+        // repository's single-acquisition seller-side step lets exactly one
+        // succeed; the other re-reads the exhausted stock and fails, and the
+        // seller is credited exactly once (no double-spend, no double-credit).
+        let (first, second) = tokio::join!(
+            repo.consign_buy_from_seller(200, 9101, 5, 500),
+            repo.consign_buy_from_seller(200, 9101, 5, 500),
+        );
+        let results = [first.unwrap(), second.unwrap()];
+        assert_eq!(results.iter().filter(|&&r| r).count(), 1);
+        let seller = repo.character_by_id(200).await.unwrap().unwrap();
+        assert_eq!(seller.inventory_bits, 500);
+        assert!(seller.tamer_shop_listings.is_empty());
     }
 
     #[tokio::test]
