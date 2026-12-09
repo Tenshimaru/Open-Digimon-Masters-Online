@@ -49,7 +49,7 @@ use odmo_types::{
     DigiCombineCatalog, DigiCombineCeil, DigiCombineRank, DigiCombineReward, DigiSummonProduct,
     DigiSummonReward, DigiSummonTicket, DropSummary, ExtraEvolutionMaterial, ExtraEvolutionNpc,
     ExtraEvolutionRecipe, InventorySnapshot, ItemRecord, MobSummary, PartnerSlotSnapshot,
-    RandomBoxReward,
+    RandomBoxProduct, RandomBoxReward,
 };
 use proptest::prelude::*;
 
@@ -116,6 +116,9 @@ struct CatalogRepository {
     /// Weighted reward pool returned to the random box handlers. Empty by
     /// default; seed it to exercise the list/purchase properties.
     random_box_rewards: RwLock<Vec<RandomBoxReward>>,
+    /// Random box product catalog returned to the random box handlers. Empty by
+    /// default; seed it to exercise the product-resolution/consumption properties.
+    random_box_products: RwLock<Vec<RandomBoxProduct>>,
     /// Cash shop catalog prices returned to the cash shop purchase handler.
     /// Empty by default; seed it to exercise the charge-price properties.
     cash_shop_prices: RwLock<HashMap<i32, i32>>,
@@ -185,15 +188,17 @@ impl CatalogRepository {
         }
     }
 
-    /// Seed a character plus a weighted random box reward pool the random box
-    /// handlers read. Used by the random box property tests.
-    fn with_character_and_random_box_rewards(
+    /// Seed a character plus a weighted random box reward pool and product
+    /// catalog the random box handlers read. Used by the random box properties.
+    fn with_character_and_random_box(
         character: CharacterSummary,
         rewards: Vec<RandomBoxReward>,
+        products: Vec<RandomBoxProduct>,
     ) -> Self {
         Self {
             character: RwLock::new(Some(character)),
             random_box_rewards: RwLock::new(rewards),
+            random_box_products: RwLock::new(products),
             ..Self::default()
         }
     }
@@ -306,6 +311,24 @@ impl RandomBoxRepository for CatalogRepository {
             .read()
             .expect("random box rewards poisoned")
             .clone())
+    }
+
+    async fn random_box_products(&self) -> anyhow::Result<Vec<RandomBoxProduct>> {
+        Ok(self
+            .random_box_products
+            .read()
+            .expect("random box products poisoned")
+            .clone())
+    }
+
+    async fn random_box_product(&self, product_id: i32) -> anyhow::Result<Option<RandomBoxProduct>> {
+        Ok(self
+            .random_box_products
+            .read()
+            .expect("random box products poisoned")
+            .iter()
+            .find(|product| product.product_id == product_id)
+            .cloned())
     }
 }
 
@@ -2011,9 +2034,10 @@ fn app_and_repo_with_random_box(
     name: &str,
     character: CharacterSummary,
     rewards: Vec<RandomBoxReward>,
+    products: Vec<RandomBoxProduct>,
 ) -> (GameApplication, Arc<CatalogRepository>) {
-    let repo = Arc::new(CatalogRepository::with_character_and_random_box_rewards(
-        character, rewards,
+    let repo = Arc::new(CatalogRepository::with_character_and_random_box(
+        character, rewards, products,
     ));
     let app = block_on(GameApplication::new(
         GameServiceConfig {
@@ -2141,6 +2165,12 @@ struct RandomBoxRollScenario {
     zero_weight_id: i32,
     /// How many purchases to drive; each starts from the seeded inventory.
     purchase_count: usize,
+    /// The product row the purchase resolves (seeded into the catalog).
+    product_id: i32,
+    /// The box item the product opens (stocked in the inventory).
+    box_item_id: i32,
+    /// Boxes consumed per purchase unit (the client gate multiplier).
+    field_u16: i32,
 }
 
 fn random_box_roll_scenario_strategy() -> impl Strategy<Value = RandomBoxRollScenario> {
@@ -2149,10 +2179,11 @@ fn random_box_roll_scenario_strategy() -> impl Strategy<Value = RandomBoxRollSce
     (
         2500_i32..3000, // zero_weight_id
         2_usize..=8,    // purchase_count
+        1_i32..=2,      // field_u16 (boxes consumed per purchase unit)
         positives,
         fillers,
     )
-        .prop_map(|(zero_weight_id, purchase_count, positives, fillers)| {
+        .prop_map(|(zero_weight_id, purchase_count, field_u16, positives, fillers)| {
             let mut rewards: Vec<RandomBoxReward> = positives
                 .into_iter()
                 .map(|(item_id, weight, amount)| RandomBoxReward {
@@ -2168,10 +2199,16 @@ fn random_box_roll_scenario_strategy() -> impl Strategy<Value = RandomBoxRollSce
             });
             let member_ids: BTreeSet<i32> = rewards.iter().map(|reward| reward.item_id).collect();
 
-            let items: Vec<ItemRecord> = fillers
+            // The box item and product are fixed synthetic ids disjoint from the
+            // reward/filler ranges; the inventory stocks a generous box stack so
+            // every purchase finds the boxes it consumes.
+            let box_item_id = 5000;
+            let product_id = 0;
+            let mut items: Vec<ItemRecord> = fillers
                 .into_iter()
                 .map(|(id, amount)| ItemRecord::new(id, amount))
                 .collect();
+            items.push(ItemRecord::new(box_item_id, 100));
             let size = (items.len() + 16) as u16;
             let inventory = InventorySnapshot {
                 bits: 0,
@@ -2185,6 +2222,9 @@ fn random_box_roll_scenario_strategy() -> impl Strategy<Value = RandomBoxRollSce
                 member_ids,
                 zero_weight_id,
                 purchase_count,
+                product_id,
+                box_item_id,
+                field_u16,
             }
         })
 }
@@ -3221,10 +3261,18 @@ proptest! {
             inventory: random_box.inventory.clone(),
             ..Default::default()
         };
+        let products = vec![RandomBoxProduct {
+            product_id: random_box.product_id,
+            box_item_id: random_box.box_item_id,
+            field_u16: random_box.field_u16,
+            rate: 100,
+            group_id: 256,
+        }];
         let (box_app, _box_repo) = app_and_repo_with_random_box(
             "random-box-members-prop5",
             box_character,
             random_box.rewards.clone(),
+            products,
         );
 
         let mut box_session = GameSession::new(1);
@@ -3236,8 +3284,8 @@ proptest! {
                     &mut box_session,
                     GameRequest::RandomBoxPurchase {
                         flag: 0,
-                        product_id: 0,
-                        item_uid: 0,
+                        product_id: random_box.product_id,
+                        item_uid: random_box.box_item_id,
                         count: 1,
                         state: 0,
                     },
@@ -3309,10 +3357,15 @@ enum GrantOverflowScenario {
         ceiling_type: u8,
         is_union: bool,
     },
-    /// Random Box: the rolled reward is granted into a full inventory.
+    /// Random Box: the consumed box stack never empties, so the inventory stays
+    /// full when the rolled reward is granted. The product/consumption fields
+    /// seed the catalog and the purchase request.
     RandomBox {
         rewards: Vec<RandomBoxReward>,
         inventory: InventorySnapshot,
+        product_id: i32,
+        box_item_id: i32,
+        field_u16: i32,
     },
 }
 
@@ -3428,12 +3481,23 @@ fn random_box_overflow_scenario_strategy() -> impl Strategy<Value = GrantOverflo
                 weight,
             })
             .collect();
-        let items: Vec<ItemRecord> = fillers
+        // Stock a generous box stack disjoint from the reward/filler ranges so
+        // consuming one box never frees its slot; the inventory stays full when
+        // the reward is granted, forcing the overflow.
+        let box_item_id = 5000;
+        let mut items: Vec<ItemRecord> = fillers
             .into_iter()
             .map(|(id, amount)| ItemRecord::new(id, amount))
             .collect();
+        items.push(ItemRecord::new(box_item_id, 50));
         let inventory = full_inventory(items);
-        GrantOverflowScenario::RandomBox { rewards, inventory }
+        GrantOverflowScenario::RandomBox {
+            rewards,
+            inventory,
+            product_id: 0,
+            box_item_id,
+            field_u16: 1,
+        }
     })
 }
 
@@ -3574,17 +3638,31 @@ proptest! {
                     "an overflow rollback must not persist the inventory"
                 );
             }
-            GrantOverflowScenario::RandomBox { rewards, inventory } => {
+            GrantOverflowScenario::RandomBox {
+                rewards,
+                inventory,
+                product_id,
+                box_item_id,
+                field_u16,
+            } => {
                 let character = CharacterSummary {
                     id: 100,
                     inventory: inventory.clone(),
                     ..Default::default()
                 };
 
+                let products = vec![RandomBoxProduct {
+                    product_id,
+                    box_item_id,
+                    field_u16,
+                    rate: 100,
+                    group_id: 256,
+                }];
                 let (app, repo) = app_and_repo_with_random_box(
                     "random-box-overflow-prop7",
                     character,
                     rewards,
+                    products,
                 );
 
                 let mut session = GameSession::new(1);
@@ -3594,8 +3672,8 @@ proptest! {
                         &mut session,
                         GameRequest::RandomBoxPurchase {
                             flag: 0,
-                            product_id: 0,
-                            item_uid: 0,
+                            product_id,
+                            item_uid: box_item_id,
                             count: 1,
                             state: 0,
                         },
@@ -3621,6 +3699,125 @@ proptest! {
             }
         }
     }
+}
+
+/// Random box purchase exploit closure: the handler resolves the product
+/// server-side, consumes the owned boxes, and persists nothing on rejection.
+///
+/// Covers the success consumption path (`count * field_u16` boxes are consumed and
+/// the reward granted) and the rejection paths (unknown product, mismatched item
+/// uid, insufficient boxes, zero count). Every rejection answers with the empty
+/// result alone and leaves the persisted inventory untouched, so a crafted request
+/// can neither grant a reward nor mutate state without paying the boxes.
+#[test]
+fn random_box_purchase_consumes_and_rejects_without_persisting() {
+    let product = RandomBoxProduct {
+        product_id: 0,
+        box_item_id: 5000,
+        field_u16: 2,
+        rate: 100,
+        group_id: 256,
+    };
+    let rewards = vec![RandomBoxReward {
+        item_id: 1000,
+        amount: 1,
+        weight: 1,
+    }];
+    let box_item_id = 5000;
+    // A filler stack disjoint from the reward/box ids plus the box stack.
+    let stock = |amount: i32| {
+        vec![ItemRecord::new(7000, 5), ItemRecord::new(box_item_id, amount)]
+    };
+
+    // Success: a box stack of 10 with field_u16=2 consumes 2 boxes for one unit.
+    let character = CharacterSummary {
+        id: 100,
+        inventory: InventorySnapshot {
+            bits: 0,
+            size: 8,
+            items: stock(10),
+        },
+        ..Default::default()
+    };
+    let (app, repo) = app_and_repo_with_random_box(
+        "random-box-consume-prop",
+        character,
+        rewards.clone(),
+        vec![product.clone()],
+    );
+    let mut session = GameSession::new(1);
+    session.character_id = Some(100);
+    let responses = app
+        .handle_request_sync(
+            &mut session,
+            GameRequest::RandomBoxPurchase {
+                flag: 0,
+                product_id: 0,
+                item_uid: box_item_id,
+                count: 1,
+                state: 0,
+            },
+        )
+        .expect("purchase should complete");
+    assert_eq!(
+        responses.len(),
+        2,
+        "a successful purchase emits the inventory reload and the response"
+    );
+    let persisted = repo
+        .persisted_inventory()
+        .expect("a successful purchase persists the inventory");
+    let boxes = persisted
+        .items
+        .iter()
+        .filter(|item| item.item_id == box_item_id)
+        .map(|item| item.amount)
+        .sum::<i32>();
+    assert_eq!(boxes, 8, "count * field_u16 = 2 boxes are consumed");
+
+    // Each rejection must answer with the empty result alone and persist nothing.
+    let reject = |name: &str, product_id: i32, item_uid: i32, count: u16, owned: i32| {
+        let character = CharacterSummary {
+            id: 100,
+            inventory: InventorySnapshot {
+                bits: 0,
+                size: 8,
+                items: stock(owned),
+            },
+            ..Default::default()
+        };
+        let (app, repo) = app_and_repo_with_random_box(
+            name,
+            character,
+            rewards.clone(),
+            vec![product.clone()],
+        );
+        let mut session = GameSession::new(1);
+        session.character_id = Some(100);
+        let responses = app
+            .handle_request_sync(
+                &mut session,
+                GameRequest::RandomBoxPurchase {
+                    flag: 0,
+                    product_id,
+                    item_uid,
+                    count,
+                    state: 0,
+                },
+            )
+            .expect("purchase should complete");
+        assert_eq!(responses.len(), 1, "a rejection emits the empty result alone");
+        assert!(
+            repo.persisted_inventory().is_none(),
+            "a rejection must not persist the inventory"
+        );
+    };
+
+    reject("random-box-reject-unknown-product", 999, box_item_id, 1, 10);
+    reject("random-box-reject-uid-mismatch", 0, 9999, 1, 10);
+    // Requires 2 boxes (count 1 * field_u16 2) but owns only 1.
+    reject("random-box-reject-insufficient", 0, box_item_id, 1, 1);
+    reject("random-box-reject-zero-count", 0, box_item_id, 0, 10);
 }
 
 /// Account id used by the routing property; the seeded account shares it so the

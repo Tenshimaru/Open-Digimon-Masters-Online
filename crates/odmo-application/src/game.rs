@@ -71,7 +71,8 @@ use odmo_protocol::{
 };
 use odmo_types::{
     AccountId, CombineCeilingEntry, CombineItemRef, DigiCombineCatalog, DigiCombineReward,
-    ItemRecord, MailRecord, RandomBoxReward, UnionCombineCatalog, UserSettingEntry, MAIL_TYPE_PLAYER,
+    ItemRecord, MailRecord, RandomBoxProduct, RandomBoxReward, UnionCombineCatalog,
+    UserSettingEntry, MAIL_TYPE_PLAYER,
 };
 
 use crate::{
@@ -605,6 +606,14 @@ pub trait UnionCombineRepository: Send + Sync {
 pub trait RandomBoxRepository: Send + Sync {
     /// The weighted reward pool a random box rolls a single reward from.
     async fn random_box_rewards(&self) -> anyhow::Result<Vec<RandomBoxReward>>;
+
+    /// The full random box product catalog. Purchases resolve their product row
+    /// server-side from this catalog and never trust a client-supplied product
+    /// identity or consumption amount.
+    async fn random_box_products(&self) -> anyhow::Result<Vec<RandomBoxProduct>>;
+
+    /// One product row by id; `None` when the product is unknown.
+    async fn random_box_product(&self, product_id: i32) -> anyhow::Result<Option<RandomBoxProduct>>;
 }
 
 #[async_trait::async_trait]
@@ -4087,7 +4096,9 @@ impl GameApplication {
                 grade,
             } => self.handle_union_hack_modify(session, slot, part_id, grade).await,
             GameRequest::RandomBoxList { .. } => self.handle_random_box_list(session).await,
-            GameRequest::RandomBoxPurchase { .. } => self.handle_random_box_purchase(session).await,
+            GameRequest::RandomBoxPurchase { product_id, item_uid, count, .. } => {
+                self.handle_random_box_purchase(session, product_id, item_uid, count).await
+            }
             GameRequest::DigimonToSpirit {
                 slot,
                 validation,
@@ -5498,18 +5509,18 @@ impl GameApplication {
         &self,
         _session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        let rewards = self
+        let products = self
             .repository
-            .random_box_rewards().await
+            .random_box_products().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-        let entries = rewards
+        let entries = products
             .iter()
-            .map(|reward| RandomBoxListEntry {
-                a: reward.item_id,
-                b: i32::from(reward.amount),
-                c: reward.weight as i32,
-                d: 0,
+            .map(|product| RandomBoxListEntry {
+                a: product.product_id,
+                b: product.box_item_id,
+                c: product.rate,
+                d: product.field_u16.clamp(0, 65535) as u16,
             })
             .collect();
 
@@ -5518,30 +5529,22 @@ impl GameApplication {
         ])
     }
 
-    /// Roll and grant one random box reward.
+    /// Resolve a random box purchase server-side and consume the owned boxes.
     ///
-    /// Exactly one reward is selected by relative weight over the server-side
-    /// table and granted to the inventory. If the grant would overflow the
-    /// inventory the snapshot is restored and the purchase is rejected without
-    /// persisting, answering with an empty result block. On success the inventory
-    /// is persisted and the granted reward is projected neutrally onto the result
-    /// list pending the field-semantics decode.
+    /// The product row (box item and per-unit consumption multiplier) is resolved
+    /// from the server catalog, never from the request. The purchase requires the
+    /// player to own `count * field_u16` units of the product's box item and
+    /// consumes them, then rolls one reward per purchase unit from the server
+    /// reward pool. Any failure (zero count, unknown product, mismatched item uid,
+    /// insufficient boxes, or a grant that overflows the inventory) restores the
+    /// snapshot and answers with an empty result block without persisting.
     async fn handle_random_box_purchase(
         &self,
         session: &GameSession,
+        product_id: i32,
+        item_uid: i32,
+        count: u16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let mut character = self
-            .repository
-            .character_by_id(character_id).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?
-            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
-
-        let rewards = self
-            .repository
-            .random_box_rewards().await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-
         let empty_result = || -> Vec<u8> {
             RandomBoxPurchaseResponsePacket {
                 field0: 0,
@@ -5554,18 +5557,76 @@ impl GameApplication {
             .encode()
         };
 
-        let Some(reward) = pick_weighted_random_box_reward(&rewards) else {
+        // A zero-count purchase consumes nothing and grants nothing; reject the shape.
+        let count = match u32::from(count) {
+            0 => return Ok(vec![empty_result()]),
+            value => value,
+        };
+
+        // Resolve the product row server-side; an unknown product is rejected.
+        let Some(product) = self
+            .repository
+            .random_box_product(product_id).await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        else {
             return Ok(vec![empty_result()]);
         };
 
-        let original_inventory = character.inventory.clone();
-        if !add_stackable_inventory_item(
-            &mut character.inventory,
-            reward.item_id,
-            i32::from(reward.amount.max(1)),
-        ) {
-            character.inventory = original_inventory;
+        // The client echoes the listed box item uid; a mismatch means the request
+        // does not reference a known product row.
+        if item_uid != product.box_item_id {
             return Ok(vec![empty_result()]);
+        }
+
+        // The client gates the purchase on the owned box count: the required box
+        // amount is count * field_u16.
+        let required_boxes = i64::from(count) * i64::from(product.field_u16);
+        if required_boxes > i32::MAX as i64 {
+            return Ok(vec![empty_result()]);
+        }
+
+        let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let mut character = self
+            .repository
+            .character_by_id(character_id).await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?
+            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
+
+        let original_inventory = character.inventory.clone();
+
+        // Consume the owned boxes first: the availability check and the consumption
+        // are atomic, so a failed consumption leaves the inventory intact.
+        if !consume_item_across_inventory(
+            &mut character.inventory,
+            product.box_item_id,
+            required_boxes as i32,
+        ) {
+            return Ok(vec![empty_result()]);
+        }
+
+        // Roll one reward per purchase unit from the server reward pool. The seed
+        // varies per roll so a multi-open does not repeat a single draw; for a
+        // count of one the seed equals the raw nanosecond timestamp.
+        let rewards = self
+            .repository
+            .random_box_rewards().await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let base_seed = current_unix_nanos();
+
+        let mut granted: Vec<(i32, i32)> = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let Some(reward) =
+                pick_weighted_random_box_reward_seeded(&rewards, base_seed + u128::from(index))
+            else {
+                character.inventory = original_inventory;
+                return Ok(vec![empty_result()]);
+            };
+            let amount = i32::from(reward.amount.max(1));
+            if !add_stackable_inventory_item(&mut character.inventory, reward.item_id, amount) {
+                character.inventory = original_inventory;
+                return Ok(vec![empty_result()]);
+            }
+            granted.push((reward.item_id, amount));
         }
 
         self.repository
@@ -5582,7 +5643,7 @@ impl GameApplication {
                 field0: 0,
                 field1: 0,
                 field2: 0,
-                list_a: vec![(reward.item_id, i32::from(reward.amount.max(1)))],
+                list_a: granted,
                 list_b: Vec::new(),
                 summary: (0, 0),
             }
@@ -15802,17 +15863,23 @@ fn combine_ceiling_for_type(
 /// Returns `None` for an empty pool. A pool with only zero-weight entries falls
 /// back to a uniform pick, and an entry with zero weight is never chosen while a
 /// positive-weight entry remains.
-fn pick_weighted_random_box_reward(rewards: &[RandomBoxReward]) -> Option<RandomBoxReward> {
+/// Roll one reward from the pool by relative weight using an explicit seed. The
+/// caller supplies the seed so a multi-unit purchase varies the draw per roll;
+/// a single-unit purchase passes the raw nanosecond timestamp.
+fn pick_weighted_random_box_reward_seeded(
+    rewards: &[RandomBoxReward],
+    seed: u128,
+) -> Option<RandomBoxReward> {
     if rewards.is_empty() {
         return None;
     }
     let total_weight: u128 = rewards.iter().map(|reward| u128::from(reward.weight)).sum();
     if total_weight == 0 {
-        let index = (current_unix_nanos() as usize) % rewards.len();
+        let index = (seed as usize) % rewards.len();
         return Some(rewards[index].clone());
     }
 
-    let mut roll = (current_unix_nanos() % total_weight) + 1;
+    let mut roll = (seed % total_weight) + 1;
     for reward in rewards {
         let weight = u128::from(reward.weight);
         if roll <= weight {
@@ -16798,6 +16865,7 @@ mod tests {
         digi_combine_catalog: odmo_types::DigiCombineCatalog,
         union_combine_catalog: odmo_types::UnionCombineCatalog,
         random_box_rewards: Vec<odmo_types::RandomBoxReward>,
+        random_box_products: Vec<odmo_types::RandomBoxProduct>,
         cash_shop_prices: HashMap<i32, i32>,
         cash_shop_consumed_orders: RwLock<std::collections::HashSet<(u64, u64)>>,
         npc_shops: Vec<NpcShopDefinition>,
@@ -16934,6 +17002,34 @@ mod tests {
                 item_id: 5302,
                 amount: 2,
                 weight: 3,
+            },
+        ]
+    }
+
+    /// A few product rows from the byte-exact client box list catalog so the
+    /// mock exercises the real product/consumption shape.
+    fn demo_random_box_products() -> Vec<odmo_types::RandomBoxProduct> {
+        vec![
+            odmo_types::RandomBoxProduct {
+                product_id: 101,
+                box_item_id: 79567,
+                field_u16: 2,
+                rate: 100,
+                group_id: 256,
+            },
+            odmo_types::RandomBoxProduct {
+                product_id: 103,
+                box_item_id: 79567,
+                field_u16: 1,
+                rate: 150,
+                group_id: 256,
+            },
+            odmo_types::RandomBoxProduct {
+                product_id: 104,
+                box_item_id: 151417,
+                field_u16: 1,
+                rate: 10,
+                group_id: 256,
             },
         ]
     }
@@ -17412,6 +17508,7 @@ mod tests {
                 digi_combine_catalog: demo_combine_catalog(),
                 union_combine_catalog: demo_combine_catalog(),
                 random_box_rewards: demo_random_box_rewards(),
+                random_box_products: demo_random_box_products(),
                 cash_shop_prices: demo_cash_shop_prices(),
                 cash_shop_consumed_orders: RwLock::new(std::collections::HashSet::new()),
                 npc_shops: Vec::new(),
@@ -18213,6 +18310,23 @@ mod tests {
     impl RandomBoxRepository for InMemoryCharacterRepository {
         async fn random_box_rewards(&self) -> anyhow::Result<Vec<odmo_types::RandomBoxReward>> {
             Ok(self.random_box_rewards.clone())
+        }
+
+        async fn random_box_products(
+            &self,
+        ) -> anyhow::Result<Vec<odmo_types::RandomBoxProduct>> {
+            Ok(self.random_box_products.clone())
+        }
+
+        async fn random_box_product(
+            &self,
+            product_id: i32,
+        ) -> anyhow::Result<Option<odmo_types::RandomBoxProduct>> {
+            Ok(self
+                .random_box_products
+                .iter()
+                .find(|product| product.product_id == product_id)
+                .cloned())
         }
     }
 
