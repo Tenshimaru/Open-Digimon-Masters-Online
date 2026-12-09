@@ -13464,8 +13464,9 @@ impl GameApplication {
             ]);
         };
 
-        if slot_item.item_id <= 0
-            || (item_id > 0 && slot_item.item_id != item_id)
+        if item_id <= 0
+            || slot_item.item_id <= 0
+            || slot_item.item_id != item_id
             || slot_item.amount < delta
         {
             return Ok(vec![
@@ -27597,6 +27598,13 @@ mod tests {
                 item_slot: 0,
                 points: 10,
                 item_id: 9_101,
+            },
+            // item_id <= 0 must be rejected: it used to skip the identity
+            // check, letting any slot item convert into arena points.
+            GameRequest::ArenaDailyPoints {
+                item_slot: 0,
+                points: 1,
+                item_id: 0,
             },
         ] {
             let res = app.handle_request(&mut session, bad_req).await.unwrap();
