@@ -10648,7 +10648,7 @@ impl GameApplication {
         session: &GameSession,
         npc_idx: u32,
         inven_idx: u32,
-        reset_count: u32,
+        _reset_count: u32,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
@@ -10689,13 +10689,14 @@ impl GameApplication {
             .random_box_rewards()
             .await
             .unwrap_or_default();
-        let (reward_item_id, reward_count): (i32, u16) = if !rewards.is_empty() {
-            let pick = (npc_idx as usize).wrapping_add(reset_count as usize) % rewards.len();
-            let entry = &rewards[pick];
-            (entry.item_id.max(1), entry.amount.max(1))
-        } else {
-            (66_001, 1)
-        };
+        // The draw is server-side: a time-seeded weighted roll over the server
+        // reward pool. The client-supplied npc_idx/reset_count no longer index
+        // the reward, so a run cannot be steered toward a chosen item.
+        let (reward_item_id, reward_count): (i32, u16) =
+            match pick_weighted_random_box_reward_seeded(&rewards, current_unix_nanos()) {
+                Some(entry) => (entry.item_id.max(1), entry.amount.max(1)),
+                None => (66_001, 1),
+            };
 
         if !add_stackable_inventory_item(&mut next_inventory, reward_item_id, i32::from(reward_count))
         {
