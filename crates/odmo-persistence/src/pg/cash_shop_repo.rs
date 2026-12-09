@@ -18,6 +18,29 @@ impl CashShopRepository for PgRepository {
         Ok(row.map(|(real_price,)| real_price))
     }
 
+    async fn cash_shop_product_items(
+        &self,
+        product_id: i32,
+    ) -> anyhow::Result<Vec<odmo_types::CashShopProductItem>> {
+        let pool = self.pool().clone();
+        let rows: Vec<(i32, i32, i32)> = sqlx::query_as(
+            "SELECT product_id, item_id, amount FROM cash_shop_product_items \
+             WHERE product_id = $1 ORDER BY item_id ASC",
+        )
+        .bind(product_id)
+        .fetch_all(&pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(product_id, item_id, amount)| odmo_types::CashShopProductItem {
+                product_id,
+                item_id,
+                amount,
+            })
+            .collect())
+    }
+
     async fn try_consume_cash_shop_order(
         &self,
         character_id: u64,

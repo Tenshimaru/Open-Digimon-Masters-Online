@@ -2035,6 +2035,19 @@ impl CashShopRepository for JsonRepository {
         Ok(state.cash_shop_prices.get(&product_id).copied())
     }
 
+    async fn cash_shop_product_items(
+        &self,
+        product_id: i32,
+    ) -> anyhow::Result<Vec<odmo_types::CashShopProductItem>> {
+        let state = self.state.read().expect("repository poisoned");
+        Ok(state
+            .cash_shop_product_items
+            .iter()
+            .filter(|item| item.product_id == product_id)
+            .cloned()
+            .collect())
+    }
+
     async fn try_consume_cash_shop_order(
         &self,
         character_id: u64,
@@ -2251,6 +2264,8 @@ pub(crate) struct WorldSnapshot {
     pub(crate) cash_shop_prices: HashMap<i32, i32>,
     #[serde(default)]
     pub(crate) cash_shop_consumed_orders: HashSet<(u64, u64)>,
+    #[serde(default)]
+    pub(crate) cash_shop_product_items: Vec<odmo_types::CashShopProductItem>,
     pub(crate) resource_hash_hex: Option<String>,
     #[serde(default)]
     pub(crate) mails: Vec<MailRecord>,
@@ -2608,6 +2623,7 @@ impl WorldSnapshot {
             random_box_products: demo_random_box_products(),
             cash_shop_prices: demo_cash_shop_prices(),
             cash_shop_consumed_orders: HashSet::new(),
+            cash_shop_product_items: demo_cash_shop_product_items(),
             resource_hash_hex: Some("0123456789ABCDEF".to_string()),
             mails: Vec::new(),
             next_mail_id: 1,
@@ -2624,6 +2640,15 @@ fn demo_cash_shop_prices() -> HashMap<i32, i32> {
     prices.insert(31_030_042, 185);
     prices.insert(21_020_001, 27);
     prices
+}
+
+/// Demo cash shop package contents for the offline JSON fallback. The box item
+/// keeps the gacha flow exercisable without a database.
+fn demo_cash_shop_product_items() -> Vec<odmo_types::CashShopProductItem> {
+    vec![
+        odmo_types::CashShopProductItem { product_id: 31_030_042, item_id: 79567, amount: 1 },
+        odmo_types::CashShopProductItem { product_id: 21_020_001, item_id: 5004, amount: 1 },
+    ]
 }
 
 /// Demo random box product catalog seeded from the byte-exact client box list

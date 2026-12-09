@@ -45,8 +45,9 @@ use odmo_application::{
 };
 use odmo_protocol::{GameRequest, PacketReader};
 use odmo_types::{
-    AccessLevel, Account, AccountId, CharacterSummary, CombineCeilingEntry, CombineItemRef,
-    DigiCombineCatalog, DigiCombineCeil, DigiCombineRank, DigiCombineReward, DigiSummonProduct,
+    AccessLevel, Account, AccountId, CashShopProductItem, CharacterSummary, CombineCeilingEntry,
+    CombineItemRef, DigiCombineCatalog, DigiCombineCeil, DigiCombineRank, DigiCombineReward,
+    DigiSummonProduct,
     DigiSummonReward, DigiSummonTicket, DropSummary, ExtraEvolutionMaterial, ExtraEvolutionNpc,
     ExtraEvolutionRecipe, InventorySnapshot, ItemRecord, MobSummary, PartnerSlotSnapshot,
     RandomBoxProduct, RandomBoxReward,
@@ -124,6 +125,12 @@ struct CatalogRepository {
     cash_shop_prices: RwLock<HashMap<i32, i32>>,
     /// Cash shop order ids already consumed for replay protection.
     cash_shop_consumed_orders: RwLock<HashSet<(u64, u64)>>,
+    /// Cash shop package contents returned to the cash shop purchase handler.
+    /// Empty by default; seed it to exercise the package-delivery properties.
+    cash_shop_product_items: RwLock<Vec<CashShopProductItem>>,
+    /// Account warehouse captured from the most recent `update_account_warehouse`
+    /// call, so package-delivery properties can assert the granted items.
+    persisted_warehouse: RwLock<Option<InventorySnapshot>>,
 }
 
 impl CatalogRepository {
@@ -204,14 +211,37 @@ impl CatalogRepository {
     }
 
     /// Seed a character plus a cash shop price catalog the cash shop purchase
-    /// handler reads. Used by the cash shop charge-price property tests.
+    /// handler reads. Used by the cash shop charge-price property tests. Each
+    /// priced product also gets a placeholder package row so delivery succeeds
+    /// without depending on the real catalog contents.
     fn with_character_and_cash_shop_prices(
         character: CharacterSummary,
         prices: HashMap<i32, i32>,
     ) -> Self {
+        let package_items: Vec<CashShopProductItem> = prices
+            .keys()
+            .map(|&product_id| CashShopProductItem { product_id, item_id: 1, amount: 1 })
+            .collect();
         Self {
             character: RwLock::new(Some(character)),
             cash_shop_prices: RwLock::new(prices),
+            cash_shop_product_items: RwLock::new(package_items),
+            ..Self::default()
+        }
+    }
+
+    /// Seed a character with an explicit cash shop price catalog and package
+    /// catalog. Used by the package-delivery property tests that assert exactly
+    /// which items a purchase grants.
+    fn with_character_and_cash_shop_packages(
+        character: CharacterSummary,
+        prices: HashMap<i32, i32>,
+        package_items: Vec<CashShopProductItem>,
+    ) -> Self {
+        Self {
+            character: RwLock::new(Some(character)),
+            cash_shop_prices: RwLock::new(prices),
+            cash_shop_product_items: RwLock::new(package_items),
             ..Self::default()
         }
     }
@@ -221,6 +251,14 @@ impl CatalogRepository {
         self.persisted_inventory
             .read()
             .expect("persisted inventory poisoned")
+            .clone()
+    }
+
+    /// The account warehouse persisted by the handler, if any.
+    fn persisted_warehouse(&self) -> Option<InventorySnapshot> {
+        self.persisted_warehouse
+            .read()
+            .expect("persisted warehouse poisoned")
             .clone()
     }
 
@@ -341,6 +379,20 @@ impl CashShopRepository for CatalogRepository {
             .expect("cash shop prices poisoned")
             .get(&product_id)
             .copied())
+    }
+
+    async fn cash_shop_product_items(
+        &self,
+        product_id: i32,
+    ) -> anyhow::Result<Vec<CashShopProductItem>> {
+        Ok(self
+            .cash_shop_product_items
+            .read()
+            .expect("cash shop product items poisoned")
+            .iter()
+            .filter(|item| item.product_id == product_id)
+            .cloned()
+            .collect())
     }
 
     async fn try_consume_cash_shop_order(
@@ -725,8 +777,12 @@ impl CharacterRepository for CatalogRepository {
     async fn update_account_warehouse(
         &self,
         _character_id: u64,
-        _account_warehouse: odmo_types::InventorySnapshot,
+        account_warehouse: odmo_types::InventorySnapshot,
     ) -> anyhow::Result<()> {
+        *self
+            .persisted_warehouse
+            .write()
+            .expect("persisted warehouse poisoned") = Some(account_warehouse);
         Ok(())
     }
 
@@ -978,6 +1034,29 @@ fn app_and_repo_with_cash_shop_prices(
     let repo = Arc::new(CatalogRepository::with_character_and_cash_shop_prices(
         character,
         prices,
+    ));
+    let app = block_on(GameApplication::new(
+        GameServiceConfig {
+            portal_state_dir: unique_test_dir(name),
+        },
+        repo.clone(),
+    ));
+    (app, repo)
+}
+
+/// Build an app whose cash shop catalog carries explicit package contents, so a
+/// purchase can be asserted to grant exactly those items rather than the product
+/// id.
+fn app_and_repo_with_cash_shop_packages(
+    name: &str,
+    character: CharacterSummary,
+    prices: HashMap<i32, i32>,
+    package_items: Vec<CashShopProductItem>,
+) -> (GameApplication, Arc<CatalogRepository>) {
+    let repo = Arc::new(CatalogRepository::with_character_and_cash_shop_packages(
+        character,
+        prices,
+        package_items,
     ));
     let app = block_on(GameApplication::new(
         GameServiceConfig {
@@ -4137,4 +4216,204 @@ proptest! {
         prop_assert_eq!(real_cash, premium, "the failed order leaves the balance untouched");
         prop_assert_eq!(responses.len(), 1, "the failed order emits a single frame");
     }
+}
+
+/// A purchase grants the product's catalog package items, never the product id.
+#[test]
+fn cash_shop_buy_delivers_catalog_package_items_not_product_id() {
+    const PRODUCT_ID: i32 = 31_030_042;
+    const PRICE: i32 = 185;
+    const BOX_ITEM: i32 = 79567;
+    let character = CharacterSummary { id: 100, premium: 500, ..Default::default() };
+    let mut prices = HashMap::new();
+    prices.insert(PRODUCT_ID, PRICE);
+    let package_items = vec![CashShopProductItem {
+        product_id: PRODUCT_ID,
+        item_id: BOX_ITEM,
+        amount: 2,
+    }];
+    let (app, repo) = app_and_repo_with_cash_shop_packages(
+        "cash-shop-package-delivery",
+        character,
+        prices,
+        package_items,
+    );
+
+    let mut session = GameSession::new(1);
+    session.character_id = Some(100);
+    let responses = app
+        .handle_request_sync(
+            &mut session,
+            GameRequest::CashShopBuy {
+                amount: 1,
+                total_price: 1,
+                order_id: 3,
+                product_ids: vec![PRODUCT_ID],
+            },
+        )
+        .expect("cash shop buy request should complete");
+
+    let raw = PacketReader::from_frame(&responses[0]).expect("response frame decodes");
+    let mut reader = PacketReader::new(raw.payload);
+    let result = reader.read_u16().expect("result");
+    let real_cash = reader.read_i32().expect("real cash");
+    assert_eq!(result, 0u16, "an affordable order succeeds");
+    assert_eq!(real_cash, 500 - PRICE, "the charge equals the catalog price");
+
+    let warehouse = repo.persisted_warehouse().expect("warehouse persisted on success");
+    let box_total: i32 = warehouse
+        .items
+        .iter()
+        .filter(|it| it.item_id == BOX_ITEM)
+        .map(|it| it.amount)
+        .sum();
+    assert_eq!(box_total, 2, "the package item is delivered in full");
+    assert!(
+        !warehouse.items.iter().any(|it| it.item_id == PRODUCT_ID),
+        "the product id is never delivered as an item"
+    );
+}
+
+/// A product with no package rows cannot be purchased; the order fails and
+/// nothing is charged or granted.
+#[test]
+fn cash_shop_buy_rejects_product_without_package_items_without_charging() {
+    const PRODUCT_ID: i32 = 31_030_042;
+    const PRICE: i32 = 185;
+    let character = CharacterSummary { id: 100, premium: 500, ..Default::default() };
+    let mut prices = HashMap::new();
+    prices.insert(PRODUCT_ID, PRICE);
+    let (app, repo) = app_and_repo_with_cash_shop_packages(
+        "cash-shop-empty-package",
+        character,
+        prices,
+        Vec::new(),
+    );
+
+    let mut session = GameSession::new(1);
+    session.character_id = Some(100);
+    let responses = app
+        .handle_request_sync(
+            &mut session,
+            GameRequest::CashShopBuy {
+                amount: 1,
+                total_price: 1,
+                order_id: 5,
+                product_ids: vec![PRODUCT_ID],
+            },
+        )
+        .expect("cash shop buy request should complete");
+
+    let raw = PacketReader::from_frame(&responses[0]).expect("response frame decodes");
+    let mut reader = PacketReader::new(raw.payload);
+    let result = reader.read_u16().expect("result");
+    let real_cash = reader.read_i32().expect("real cash");
+    assert_eq!(result, 31_010u16, "a product with no package items fails as a whole");
+    assert_eq!(real_cash, 500, "the rejected order leaves the balance untouched");
+    assert!(repo.persisted_warehouse().is_none(), "the rejected order grants nothing");
+}
+
+/// A product whose package carries several items delivers every one of them.
+#[test]
+fn cash_shop_buy_delivers_every_item_of_a_multi_item_package() {
+    const PRODUCT_ID: i32 = 31_030_042;
+    const PRICE: i32 = 185;
+    let character = CharacterSummary { id: 100, premium: 500, ..Default::default() };
+    let mut prices = HashMap::new();
+    prices.insert(PRODUCT_ID, PRICE);
+    let package_items = vec![
+        CashShopProductItem { product_id: PRODUCT_ID, item_id: 79567, amount: 2 },
+        CashShopProductItem { product_id: PRODUCT_ID, item_id: 5004, amount: 3 },
+    ];
+    let (app, repo) = app_and_repo_with_cash_shop_packages(
+        "cash-shop-multi-item-package",
+        character,
+        prices,
+        package_items,
+    );
+
+    let mut session = GameSession::new(1);
+    session.character_id = Some(100);
+    let responses = app
+        .handle_request_sync(
+            &mut session,
+            GameRequest::CashShopBuy {
+                amount: 1,
+                total_price: 1,
+                order_id: 7,
+                product_ids: vec![PRODUCT_ID],
+            },
+        )
+        .expect("cash shop buy request should complete");
+
+    let raw = PacketReader::from_frame(&responses[0]).expect("response frame decodes");
+    let mut reader = PacketReader::new(raw.payload);
+    let result = reader.read_u16().expect("result");
+    assert_eq!(result, 0u16, "an affordable order succeeds");
+
+    let warehouse = repo.persisted_warehouse().expect("warehouse persisted on success");
+    let box_amount: i32 = warehouse
+        .items
+        .iter()
+        .filter(|it| it.item_id == 79567)
+        .map(|it| it.amount)
+        .sum();
+    let other_amount: i32 = warehouse
+        .items
+        .iter()
+        .filter(|it| it.item_id == 5004)
+        .map(|it| it.amount)
+        .sum();
+    assert_eq!(box_amount, 2, "the first package item is delivered in full");
+    assert_eq!(other_amount, 3, "the second package item is delivered in full");
+}
+
+/// A package that cannot fit the Cash Warehouse fails the order before the
+/// order id is consumed or premium is charged.
+#[test]
+fn cash_shop_buy_rejects_when_package_cannot_fit_warehouse_without_charging() {
+    const PRODUCT_ID: i32 = 31_030_042;
+    const PRICE: i32 = 185;
+    // A warehouse with a single empty slot: the first package item fills it,
+    // the second has nowhere to go.
+    let mut character = CharacterSummary { id: 100, premium: 500, ..Default::default() };
+    character.account_warehouse = Some(InventorySnapshot {
+        bits: 0,
+        size: 1,
+        items: vec![ItemRecord::default()],
+    });
+    let mut prices = HashMap::new();
+    prices.insert(PRODUCT_ID, PRICE);
+    let package_items = vec![
+        CashShopProductItem { product_id: PRODUCT_ID, item_id: 2001, amount: 1 },
+        CashShopProductItem { product_id: PRODUCT_ID, item_id: 2002, amount: 1 },
+    ];
+    let (app, repo) = app_and_repo_with_cash_shop_packages(
+        "cash-shop-package-overflow",
+        character,
+        prices,
+        package_items,
+    );
+
+    let mut session = GameSession::new(1);
+    session.character_id = Some(100);
+    let responses = app
+        .handle_request_sync(
+            &mut session,
+            GameRequest::CashShopBuy {
+                amount: 1,
+                total_price: 1,
+                order_id: 9,
+                product_ids: vec![PRODUCT_ID],
+            },
+        )
+        .expect("cash shop buy request should complete");
+
+    let raw = PacketReader::from_frame(&responses[0]).expect("response frame decodes");
+    let mut reader = PacketReader::new(raw.payload);
+    let result = reader.read_u16().expect("result");
+    let real_cash = reader.read_i32().expect("real cash");
+    assert_eq!(result, 31_010u16, "a package that cannot fit fails the order");
+    assert_eq!(real_cash, 500, "the rejected order leaves the balance untouched");
+    assert!(repo.persisted_warehouse().is_none(), "the rejected order grants nothing");
 }
