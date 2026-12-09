@@ -10915,7 +10915,7 @@ impl GameApplication {
         session: &GameSession,
         item_slot: i16,
         socket_slot: u8,
-        chip_item_id: i32,
+        src_inven_pos: i32,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
         let mut character = self
@@ -10924,35 +10924,55 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let idx = item_slot as usize;
+        let dst_idx = item_slot as usize;
+        let src_idx = src_inven_pos as usize;
         let cost = 100i64;
+        // The wire carries the chip's source inventory position, not an item
+        // identity. Reject malformed slots and a self-target before touching
+        // inventory state so a phantom (unowned) chip can never be socketed.
         if item_slot < 0
-            || idx >= character.inventory.items.len()
+            || dst_idx >= character.inventory.items.len()
             || socket_slot >= 5
-            || chip_item_id <= 0
+            || src_idx >= character.inventory.items.len()
+            || src_idx == dst_idx
             || character.inventory_bits < cost
         {
             return Ok(Vec::new());
         }
-        let item = &mut character.inventory.items[idx];
-        if item.item_id <= 0 || item.amount <= 0 {
+        let chip_item_id = character.inventory.items[src_idx].item_id;
+        if chip_item_id <= 0 || character.inventory.items[src_idx].amount <= 0 {
             return Ok(Vec::new());
         }
-        item.sync_record();
-        if item.record.len() < 29 {
-            item.record.resize(69, 0);
+
+        {
+            let item = &mut character.inventory.items[dst_idx];
+            if item.item_id <= 0 || item.amount <= 0 {
+                return Ok(Vec::new());
+            }
+            item.sync_record();
+            if item.record.len() < 29 {
+                item.record.resize(69, 0);
+            }
+            let off = 9 + usize::from(socket_slot) * 4;
+            let existing_chip = i32::from_le_bytes([
+                item.record[off],
+                item.record[off + 1],
+                item.record[off + 2],
+                item.record[off + 3],
+            ]);
+            if existing_chip != 0 {
+                return Ok(Vec::new());
+            }
+            item.record[off..off + 4].copy_from_slice(&chip_item_id.to_le_bytes());
         }
-        let off = 9 + usize::from(socket_slot) * 4;
-        let existing_chip = i32::from_le_bytes([
-            item.record[off],
-            item.record[off + 1],
-            item.record[off + 2],
-            item.record[off + 3],
-        ]);
-        if existing_chip != 0 {
-            return Ok(Vec::new());
+
+        // Consume one chip unit from the source stack and keep its packed
+        // record consistent so the client observes the reduced stack.
+        {
+            let src = &mut character.inventory.items[src_idx];
+            src.amount = src.amount.saturating_sub(1);
+            src.sync_record();
         }
-        item.record[off..off + 4].copy_from_slice(&chip_item_id.to_le_bytes());
 
         let new_bits = character.inventory_bits.saturating_sub(cost);
         character.inventory.bits = new_bits;
@@ -26417,6 +26437,7 @@ mod tests {
             ch.inventory.bits = 500;
             ch.inventory.items[0] = odmo_types::ItemRecord::new(60_001, 1);
             ch.inventory.items[1] = odmo_types::ItemRecord::default();
+            ch.inventory.items[2] = odmo_types::ItemRecord::new(77_001, 5);
         }
         let app = GameApplication::new(
             GameServiceConfig {
@@ -26447,10 +26468,20 @@ mod tests {
         let after_reroll = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after_reroll.inventory.items[0].record[7], 4);
 
-        // Socket-in persists chip_item_id and charges 100 bits; duplicate socket-in is rejected.
-        let in_frames = app.handle_item_socket_in(&session, 0, 0, 77_001).await.unwrap();
+        // Phantom-chip guard: a source slot with no owned chip is rejected and
+        // charges nothing (the pre-fix handler socketed any client-supplied id).
+        assert!(app.handle_item_socket_in(&session, 0, 0, 1).await.unwrap().is_empty());
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory_bits, 500);
+
+        // Socket-in consumes one chip from the source slot, stores the chip's
+        // item id in the target socket, and charges 100 bits; a duplicate
+        // socket-in on the occupied socket is rejected without re-consuming.
+        let in_frames = app.handle_item_socket_in(&session, 0, 0, 2).await.unwrap();
         assert_eq!(in_frames.len(), 1);
-        assert!(app.handle_item_socket_in(&session, 0, 0, 77_002).await.unwrap().is_empty());
+        let after_in = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_in.inventory_bits, 400);
+        assert_eq!(after_in.inventory.items[2].amount, 4);
+        assert!(app.handle_item_socket_in(&session, 0, 0, 2).await.unwrap().is_empty());
         assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory_bits, 400);
 
         // Socket-out clears chip and charges 100 bits; second socket-out on empty socket is rejected.
