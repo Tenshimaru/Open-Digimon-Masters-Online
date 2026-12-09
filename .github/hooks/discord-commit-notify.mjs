@@ -228,16 +228,43 @@ export function buildCommitEmbed(commit, config) {
   return embed;
 }
 
-export async function postEmbedToDiscord(webhookUrl, embed, fetchImpl = fetch) {
+function summarizeErrorBody(text) {
+  const compact = (text || "").replace(/\s+/g, " ").trim();
+  return truncate(compact, 300);
+}
+
+export async function postEmbedToDiscord(webhookUrl, embed, fetchImpl = fetch, options = {}) {
   const url = new URL(webhookUrl);
   url.searchParams.set("wait", "true");
+  const maxRetries = options.maxRetries ?? MAX_RETRIES;
+  const baseBackoffMs = options.baseBackoffMs ?? 2000;
+  const timeoutMs = options.timeoutMs ?? 15000;
+  let lastError = null;
 
-  for (let attempt = 1; attempt <= MAX_RETRIES; attempt += 1) {
-    const response = await fetchImpl(url.toString(), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ embeds: [embed] }),
-    });
+  for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
+    let response;
+    try {
+      response = await fetchImpl(url.toString(), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "OpenDigimonMastersOnline-Webhook/1.0",
+        },
+        body: JSON.stringify({ embeds: [embed] }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      lastError = err;
+      if (attempt === maxRetries) {
+        throw new Error(`Discord webhook network error after ${maxRetries} attempts: ${err.message}`);
+      }
+      const waitMs = baseBackoffMs * 2 ** (attempt - 1);
+      console.warn(
+        `Discord webhook network error (attempt ${attempt}/${maxRetries}): ${err.message}; retrying in ${waitMs}ms.`,
+      );
+      await delay(waitMs);
+      continue;
+    }
 
     if (response.status === 429) {
       let retrySeconds = Number.parseFloat(response.headers.get("retry-after") || "1");
@@ -249,14 +276,31 @@ export async function postEmbedToDiscord(webhookUrl, embed, fetchImpl = fetch) {
       } catch {
         // Keep header fallback when body is not JSON.
       }
+      if (attempt === maxRetries) {
+        throw new Error(`Discord webhook exceeded ${maxRetries} rate-limit retries.`);
+      }
       const waitMs = Math.ceil(retrySeconds * 1000) + 100;
-      console.warn(`Discord rate limit hit (attempt ${attempt}/${MAX_RETRIES}); waiting ${waitMs}ms.`);
+      console.warn(`Discord rate limit hit (attempt ${attempt}/${maxRetries}); waiting ${waitMs}ms.`);
+      await delay(waitMs);
+      continue;
+    }
+
+    if (response.status >= 500) {
+      const errorText = summarizeErrorBody(await response.text());
+      lastError = new Error(`Discord webhook failed (${response.status}): ${errorText}`);
+      if (attempt === maxRetries) {
+        throw lastError;
+      }
+      const waitMs = baseBackoffMs * 2 ** (attempt - 1);
+      console.warn(
+        `Discord transient ${response.status} error (attempt ${attempt}/${maxRetries}); retrying in ${waitMs}ms.`,
+      );
       await delay(waitMs);
       continue;
     }
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorText = summarizeErrorBody(await response.text());
       throw new Error(`Discord webhook failed (${response.status}): ${errorText}`);
     }
 
@@ -269,7 +313,7 @@ export async function postEmbedToDiscord(webhookUrl, embed, fetchImpl = fetch) {
     return;
   }
 
-  throw new Error(`Discord webhook exceeded ${MAX_RETRIES} rate-limit retries.`);
+  throw lastError || new Error(`Discord webhook failed after ${maxRetries} attempts.`);
 }
 
 async function main() {
