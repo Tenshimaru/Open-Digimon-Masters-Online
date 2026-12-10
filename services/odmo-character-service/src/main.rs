@@ -10,6 +10,7 @@ use odmo_application::character::{
     CharacterApplication, CharacterFlowError, CharacterServiceConfig, CharacterSessionFactory,
 };
 use odmo_persistence::ServiceRole;
+use odmo_protocol::character::{CharacterCreationFailedPacket, CharacterCreationFailure};
 use odmo_protocol::{CharacterRequest, PacketReader};
 use odmo_types::GameServerTarget;
 
@@ -242,6 +243,7 @@ async fn serve_client(
             }
         };
 
+        let creating_character = matches!(request, CharacterRequest::CreateCharacter { .. });
         match app.handle_request(session, request).await {
             Ok(responses) => {
                 info!("sending {} character response(s)", responses.len());
@@ -253,6 +255,13 @@ async fn serve_client(
             }
             Err(error) => {
                 warn!("character request rejected: {error}");
+                if creating_character && matches!(error, CharacterFlowError::Storage(_)) {
+                    let failure = CharacterCreationFailedPacket {
+                        result: CharacterCreationFailure::Generic,
+                    }
+                    .encode();
+                    socket.write_all(&ensure_modern_frame(&failure)).await?;
+                }
                 if matches!(
                     error,
                     CharacterFlowError::Unauthenticated
@@ -440,6 +449,95 @@ mod tests {
         server_task.await??;
 
         assert_eq!(telemetry.snapshot(), (1, 0, 0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_character_create_write_returns_generic_failure() -> anyhow::Result<()> {
+        use odmo_application::portal::PortalBridge;
+        use odmo_protocol::{opcode::character, writer::PacketWriter};
+        use odmo_types::TransferTicket;
+
+        let test_dir = std::env::temp_dir().join(format!(
+            "odmo-character-create-write-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let db_path = test_dir.join("db.json");
+        let repo = std::sync::Arc::new(odmo_persistence::JsonRepository::open_or_create(
+            db_path.clone(),
+        )?);
+        let portal = PortalBridge::from_json(test_dir.join("portal"))?;
+        let transfer_code = u32::MAX;
+        portal
+            .store_transfer_ticket(&TransferTicket {
+                account_id: 1,
+                server_id: 1,
+                token: transfer_code.to_string(),
+            })
+            .await?;
+        let app = CharacterApplication::new(
+            CharacterServiceConfig {
+                game_server: GameServerTarget {
+                    address: String::new(),
+                    port: 0,
+                },
+                portal_state_dir: test_dir.join("portal"),
+            },
+            repo.clone(),
+            repo,
+        )
+        .with_portal_bridge(portal);
+
+        std::fs::remove_file(&db_path)?;
+        std::fs::create_dir(&db_path)?;
+
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let mut client = TcpStream::connect(listener.local_addr()?).await?;
+        let (server, _) = listener.accept().await?;
+        let server_task = tokio::spawn(async move {
+            let mut session = CharacterSessionFactory::new().create();
+            let telemetry = std::sync::Arc::new(ServiceTelemetry::default());
+            serve_client(server, &app, &mut session, &telemetry).await
+        });
+
+        let exchange = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            read_frame(&mut client).await?;
+            let mut list = PacketWriter::new(character::REQUEST_CHARACTERS);
+            list.write_u32(0);
+            list.write_u32(1);
+            list.write_u32(transfer_code);
+            client
+                .write_all(&ensure_modern_frame(&list.finalize()))
+                .await?;
+            let list_reply = PacketReader::from_frame(&read_frame(&mut client).await?)?;
+            assert_eq!(list_reply.packet_type, character::CHARACTER_LIST);
+
+            let mut create = PacketWriter::new(character::CREATE_CHARACTER);
+            create.write_u8(3);
+            create.write_i32(80_001);
+            create.write_bytes(&[b'A'; 8]);
+            create.write_bytes(&[0; 25]);
+            create.write_i32(31_001);
+            create.write_bytes(&[b'B'; 8]);
+            create.write_bytes(&[0; 25]);
+            client
+                .write_all(&ensure_modern_frame(&create.finalize()))
+                .await?;
+            let reply = PacketReader::from_frame(&read_frame(&mut client).await?)?;
+            assert_eq!(reply.packet_type, character::CHARACTER_CREATION_FAILED);
+            assert_eq!(
+                reply.payload,
+                (CharacterCreationFailure::Generic as u32).to_le_bytes()
+            );
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        drop(client);
+        server_task.await??;
+        std::fs::remove_dir_all(&test_dir)?;
+        exchange??;
         Ok(())
     }
 
