@@ -7,7 +7,7 @@ use crate::{
     writer::PacketWriter,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CharacterRequest {
     Connection {
         kind: u8,
@@ -36,6 +36,50 @@ pub enum CharacterRequest {
         name: String,
     },
 }
+
+// Keep transfer codes and delete validation out of request logs.
+impl std::fmt::Debug for CharacterRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connection { kind } => f.debug_struct("Connection").field("kind", kind).finish(),
+            Self::KeepConnection => f.write_str("KeepConnection"),
+            Self::RequestCharacters { account_id, .. } => f
+                .debug_struct("RequestCharacters")
+                .field("account_id", account_id)
+                .field("access_code", &"<redacted>")
+                .finish(),
+            Self::CreateCharacter {
+                slot,
+                tamer_model,
+                tamer_name,
+                partner_model,
+                partner_name,
+            } => f
+                .debug_struct("CreateCharacter")
+                .field("slot", slot)
+                .field("tamer_model", tamer_model)
+                .field("tamer_name", tamer_name)
+                .field("partner_model", partner_model)
+                .field("partner_name", partner_name)
+                .finish(),
+            Self::DeleteCharacter { slot, .. } => f
+                .debug_struct("DeleteCharacter")
+                .field("slot", slot)
+                .field("validation", &"<redacted>")
+                .finish(),
+            Self::GetCharacterPosition { slot } => f
+                .debug_struct("GetCharacterPosition")
+                .field("slot", slot)
+                .finish(),
+            Self::ConnectGameServer => f.write_str("ConnectGameServer"),
+            Self::CheckNameDuplicity { name } => f
+                .debug_struct("CheckNameDuplicity")
+                .field("name", name)
+                .finish(),
+        }
+    }
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteCharacterResult {
@@ -325,6 +369,27 @@ fn read_fixed_ascii(reader: &mut PacketReader, len: usize) -> Result<String, Pro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn character_request_debug_redacts_validation_and_transfer_code() {
+        let list = CharacterRequest::RequestCharacters {
+            account_id: 42,
+            access_code: u32::MAX,
+        };
+        let delete = CharacterRequest::DeleteCharacter {
+            slot: 2,
+            validation: "fixture".to_string(),
+        };
+
+        assert_eq!(
+            format!("{list:?}"),
+            r#"RequestCharacters { account_id: 42, access_code: "<redacted>" }"#
+        );
+        assert_eq!(
+            format!("{delete:?}"),
+            r#"DeleteCharacter { slot: 2, validation: "<redacted>" }"#
+        );
+    }
     use crate::reader::PacketReader;
     use odmo_types::{DEFAULT_PARTNER_MODEL_ID, DEFAULT_TAMER_MODEL_ID};
 
