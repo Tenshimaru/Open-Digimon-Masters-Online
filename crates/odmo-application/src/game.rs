@@ -8166,8 +8166,12 @@ impl GameApplication {
                 .insert(cd_key, now_unix.saturating_add(cd_secs));
         }
 
+        // Keep a defeated mob in the killer's view until reconciliation sends its unload.
+        if let Some(viewed) = session.viewed_mobs.get_mut(&mob.id) {
+            viewed.current_hp = new_hp;
+        }
+
         if lethal {
-            session.viewed_mobs.remove(&mob.id);
             let mob_key = (mob.map_id, mob.channel, mob.handler);
             self.mob_aggro_targets
                 .write()
@@ -8184,9 +8188,6 @@ impl GameApplication {
                 .write()
                 .expect("mob aggro poisoned")
                 .insert((mob.map_id, mob.channel, mob.handler), character.id);
-            if let Some(viewed) = session.viewed_mobs.get_mut(&mob.id) {
-                viewed.current_hp = new_hp;
-            }
         }
 
         let mut session_packets: Vec<Vec<u8>> = Vec::new();
@@ -23341,6 +23342,23 @@ mod tests {
             PacketReader::from_frame(f).expect("frame").packet_type
                 == odmo_protocol::opcode::game::KILL_ON_SKILL
         }));
+
+        let defeated_mob = repo
+            .mobs_by_map(DEFAULT_START_MAP_ID, 0)
+            .await
+            .expect("mobs")
+            .into_iter()
+            .find(|mob| mob.id == 400)
+            .expect("defeated mob");
+        let unload = UnloadMobsPacket { mob: defeated_mob }.encode();
+        let next_res = app
+            .handle_request(&mut session, GameRequest::KeepConnection).await
+            .expect("reconcile defeated mob");
+        assert_eq!(next_res.iter().filter(|frame| **frame == unload).count(), 1);
+        let following_res = app
+            .handle_request(&mut session, GameRequest::KeepConnection).await
+            .expect("reconcile again");
+        assert!(!following_res.contains(&unload));
 
         let spawned = repo
             .drops_by_map(DEFAULT_START_MAP_ID, 0)
