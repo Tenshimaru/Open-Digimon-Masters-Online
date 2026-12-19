@@ -61,6 +61,13 @@ pub trait CharacterRepository: Send + Sync {
         slot: u8,
     ) -> anyhow::Result<Option<CharacterSummary>>;
     async fn character_by_id(&self, character_id: u64) -> anyhow::Result<Option<CharacterSummary>>;
+    /// Read the committed character at the boundary between selection and game services.
+    async fn character_for_game_entry(
+        &self,
+        character_id: u64,
+    ) -> anyhow::Result<Option<CharacterSummary>> {
+        self.character_by_id(character_id).await
+    }
     async fn character_by_name(&self, name: &str) -> anyhow::Result<Option<CharacterSummary>>;
     async fn is_name_available(&self, name: &str) -> anyhow::Result<bool>;
     async fn create_character(
