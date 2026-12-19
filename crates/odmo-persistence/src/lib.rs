@@ -415,10 +415,7 @@ impl JsonRepository {
         }
 
         let mut snapshot = if path.exists() {
-            let payload = fs::read(&path)
-                .with_context(|| format!("failed to read repository {}", path.display()))?;
-            serde_json::from_slice(&payload)
-                .with_context(|| format!("failed to decode repository {}", path.display()))?
+            Self::read_snapshot(&path)?
         } else {
             let seed = WorldSnapshot::demo();
             fs::write(&path, serde_json::to_vec_pretty(&seed)?)
@@ -438,11 +435,24 @@ impl JsonRepository {
         })
     }
 
-    fn persist(&self, snapshot: &WorldSnapshot) -> anyhow::Result<()> {
-        let payload = serde_json::to_vec_pretty(snapshot)?;
-        fs::write(&self.path, payload)
-            .with_context(|| format!("failed to persist repository {}", self.path.display()))?;
+    fn read_snapshot(path: &Path) -> anyhow::Result<WorldSnapshot> {
+        let payload = fs::read(path)
+            .with_context(|| format!("failed to read repository {}", path.display()))?;
+        serde_json::from_slice(&payload)
+            .with_context(|| format!("failed to decode repository {}", path.display()))
+    }
+
+    fn refresh_for_handoff(&self) -> anyhow::Result<()> {
+        // Each local service has its own cache. Refresh only at session boundaries.
+        let mut state = self.state.write().expect("repository poisoned");
+        let mut snapshot = Self::read_snapshot(&self.path)?;
+        normalize_legacy_snapshot(&mut snapshot);
+        *state = snapshot;
         Ok(())
+    }
+
+    fn persist(&self, snapshot: &WorldSnapshot) -> anyhow::Result<()> {
+        self.persist_atomically(snapshot)
     }
 
     pub fn path(&self) -> &Path {
@@ -547,6 +557,21 @@ impl AccountRepository for JsonRepository {
         Ok(state.servers.clone())
     }
 
+    async fn servers_for_account(
+        &self,
+        account_id: AccountId,
+    ) -> anyhow::Result<Vec<ServerDescriptor>> {
+        self.refresh_for_handoff()?;
+        let state = self.state.read().expect("repository poisoned");
+        // All local servers share the same account roster.
+        let count = state.characters_by_account.get(&account_id).map_or(0, Vec::len);
+        let mut servers = state.servers.clone();
+        for server in &mut servers {
+            server.character_count = u8::try_from(count).context("account roster exceeds u8")?;
+        }
+        Ok(servers)
+    }
+
     async fn resource_hash_hex(&self) -> anyhow::Result<Option<String>> {
         let state = self.state.read().expect("repository poisoned");
         Ok(state.resource_hash_hex.clone())
@@ -555,10 +580,19 @@ impl AccountRepository for JsonRepository {
 
 #[async_trait::async_trait]
 impl CharacterRepository for JsonRepository {
+    async fn character_for_game_entry(
+        &self,
+        character_id: u64,
+    ) -> anyhow::Result<Option<CharacterSummary>> {
+        self.refresh_for_handoff()?;
+        self.character_by_id(character_id).await
+    }
+
     async fn list_characters_by_account(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Vec<CharacterSummary>> {
+        self.refresh_for_handoff()?;
         let state = self.state.read().expect("repository poisoned");
         Ok(state
             .characters_by_account
@@ -3291,6 +3325,40 @@ fn add_inventory_item(items: &mut Vec<ItemRecord>, size: u16, drop: &DropSummary
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn game_entry_sees_a_partner_created_by_another_service() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("odmo-handoff-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("world.json");
+        let game = JsonRepository::open_or_create(path.clone())?;
+        let account = JsonRepository::open_or_create(path.clone())?;
+        let before = account.servers_for_account(1).await?;
+        assert!(!before.is_empty());
+        let select = JsonRepository::open_or_create(path)?;
+        let created = select
+            .create_character(
+                1,
+                1,
+                "Handoff".into(),
+                DEFAULT_TAMER_MODEL_ID,
+                "Solaryn".into(),
+                31001,
+            )
+            .await?;
+        let after = account.servers_for_account(1).await?;
+        assert_eq!(after.len(), before.len());
+        for (old, new) in before.iter().zip(after) {
+            assert_eq!(new.character_count, old.character_count + 1);
+        }
+        let found = game.character_for_game_entry(created.id).await?;
+        fs::remove_file(dir.join("world.json"))?;
+        fs::remove_dir(dir)?;
+        let found = found.expect("new character must be visible without restarting the game service");
+        assert_eq!(found.partner_name, "Solaryn");
+        assert_eq!(found.partner_slots[0].model, 31001);
+        Ok(())
+    }
 
     #[test]
     fn normalize_legacy_character_upgrades_demo_channels_below_three() {

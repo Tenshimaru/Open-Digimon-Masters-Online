@@ -1324,7 +1324,7 @@ impl GameApplication {
 
                 let character = self
                     .repository
-                    .character_by_id(ticket.character_id).await
+                    .character_for_game_entry(ticket.character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(ticket.character_id))?;
                 if character.account_id != account_id {

@@ -60,6 +60,12 @@ pub trait AccountRepository: Send + Sync {
         password: String,
     ) -> anyhow::Result<()>;
     async fn list_servers(&self) -> anyhow::Result<Vec<ServerDescriptor>>;
+    async fn servers_for_account(
+        &self,
+        _account_id: AccountId,
+    ) -> anyhow::Result<Vec<ServerDescriptor>> {
+        self.list_servers().await
+    }
     async fn resource_hash_hex(&self) -> anyhow::Result<Option<String>>;
 }
 
@@ -213,12 +219,12 @@ impl AccountApplication {
                 ])
             }
             AccountRequest::LoadServerList => {
-                self.require_fully_authenticated(session)?;
+                let account_id = self.require_fully_authenticated(session)?;
                 Ok(vec![
                     ServerListPacket {
                         servers: self
                             .repository
-                            .list_servers()
+                            .servers_for_account(account_id)
                             .await
                             .map_err(|error| AccountFlowError::Storage(error.to_string()))?,
                     }
