@@ -126,6 +126,11 @@ fn apply_runtime_catalogs(
             app = app.with_quest_catalog_json_file(&dir_quests)?;
             info!(path = %dir_quests.display(), "loaded runtime quest catalog");
         }
+        let dir_table_catalog = dir.join("pack03_ground_truth.json");
+        if dir_table_catalog.exists() {
+            app = app.with_table_catalog_json_file(&dir_table_catalog)?;
+            info!(path = %dir_table_catalog.display(), "loaded runtime table catalog");
+        }
     }
     if let Some(path) = map_list_path {
         app = app.with_map_list_json_file(path)?;
@@ -304,13 +309,36 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .map(std::path::PathBuf::from);
-    let app = apply_runtime_catalogs(
+    let mut app = apply_runtime_catalogs(
         app,
         catalog_dir.as_deref(),
         map_list_path.as_deref(),
         portal_catalog_path.as_deref(),
         quest_catalog_path.as_deref(),
     )?;
+    if let Some(table_path) = std::env::var("ODMO_TABLE_CATALOG_JSON")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(std::path::PathBuf::from)
+    {
+        app = app.with_table_catalog_json_file(&table_path)?;
+        info!(path = %table_path.display(), "loaded runtime table catalog");
+    } else if catalog_dir.is_none() {
+        let workspace_default = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/catalogs/pack03_ground_truth.json");
+        let cwd_default = std::path::PathBuf::from("data/catalogs/pack03_ground_truth.json");
+        let candidate = if cwd_default.is_file() {
+            Some(cwd_default)
+        } else if workspace_default.is_file() {
+            Some(workspace_default)
+        } else {
+            None
+        };
+        if let Some(path) = candidate {
+            app = app.with_table_catalog_json_file(&path)?;
+            info!(path = %path.display(), "loaded default runtime table catalog");
+        }
+    }
 
     let maintenance_task = backend.pg_repository().map(|pg| {
         let interval_secs = std::env::var("ODMO_PG_RETENTION_INTERVAL_SECS")

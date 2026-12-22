@@ -176,6 +176,8 @@ impl PortalStore for JsonPortalBridge {
             .with_context(|| format!("failed to read game session ticket {}", path.display()))?;
         let ticket = serde_json::from_slice(&payload)
             .with_context(|| format!("failed to decode game session ticket {}", path.display()))?;
+        fs::remove_file(&path)
+            .with_context(|| format!("failed to remove consumed game session ticket {}", path.display()))?;
         Ok(Some(ticket))
     }
 
@@ -399,13 +401,10 @@ mod tests {
         bridge.store_game_session_ticket(&game_ticket).await?;
         assert_eq!(
             bridge.consume_game_session_ticket(42).await?,
-            Some(game_ticket.clone())
-        );
-        // Game session tickets remain reusable across map-transition reconnects.
-        assert_eq!(
-            bridge.consume_game_session_ticket(42).await?,
             Some(game_ticket)
         );
+        // Game session tickets are one-shot and must be re-issued explicitly on map swaps.
+        assert_eq!(bridge.consume_game_session_ticket(42).await?, None);
         assert_eq!(bridge.consume_game_session_ticket(999).await?, None);
 
         let n1 = SocialNotification {

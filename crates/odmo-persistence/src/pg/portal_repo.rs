@@ -61,19 +61,22 @@ impl PgRepository {
         let mut tx = self.pool().begin().await?;
         for quest in quests {
             let items_json = serde_json::to_value(&quest.reward_items)?;
+            let goals_json = serde_json::to_value(&quest.required_goals)?;
             sqlx::query(
-                "INSERT INTO quest_catalog (quest_id, reward_exp, reward_bits, reward_items, updated_at)
-                 VALUES ($1, $2, $3, $4, NOW())
+                "INSERT INTO quest_catalog (quest_id, reward_exp, reward_bits, reward_items, required_goals, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, NOW())
                  ON CONFLICT (quest_id)
                  DO UPDATE SET reward_exp = EXCLUDED.reward_exp,
                                reward_bits = EXCLUDED.reward_bits,
                                reward_items = EXCLUDED.reward_items,
+                               required_goals = EXCLUDED.required_goals,
                                updated_at = NOW()",
             )
             .bind(quest.quest_id)
             .bind(quest.reward_exp.max(0))
             .bind(quest.reward_bits.max(0))
             .bind(items_json)
+            .bind(goals_json)
             .execute(&mut *tx)
             .await?;
         }
@@ -86,8 +89,8 @@ impl PgRepository {
         &self,
         quest_id: i32,
     ) -> anyhow::Result<Option<QuestCatalogEntry>> {
-        let row: Option<(i32, i64, i64, serde_json::Value)> = sqlx::query_as(
-            "SELECT quest_id, reward_exp, reward_bits, reward_items
+        let row: Option<(i32, i64, i64, serde_json::Value, serde_json::Value)> = sqlx::query_as(
+            "SELECT quest_id, reward_exp, reward_bits, reward_items, required_goals
              FROM quest_catalog
              WHERE quest_id = $1",
         )
@@ -95,13 +98,16 @@ impl PgRepository {
         .fetch_optional(self.pool())
         .await?;
         match row {
-            Some((quest_id, reward_exp, reward_bits, items_val)) => {
+            Some((quest_id, reward_exp, reward_bits, items_val, goals_val)) => {
                 let reward_items: Vec<QuestRewardItemEntry> = serde_json::from_value(items_val)?;
+                let required_goals: Vec<QuestGoalRequirementEntry> =
+                    serde_json::from_value(goals_val)?;
                 Ok(Some(QuestCatalogEntry {
                     quest_id,
                     reward_exp,
                     reward_bits,
                     reward_items,
+                    required_goals,
                 }))
             }
             None => Ok(None),
@@ -109,13 +115,20 @@ impl PgRepository {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestGoalRequirementEntry {
+    pub goal_type: u8,
+    pub target_id: i32,
+    pub required_count: i32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestRewardItemEntry {
     pub item_id: i32,
     pub amount: i32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestCatalogEntry {
     pub quest_id: i32,
     #[serde(default)]
@@ -124,6 +137,8 @@ pub struct QuestCatalogEntry {
     pub reward_bits: i64,
     #[serde(default)]
     pub reward_items: Vec<QuestRewardItemEntry>,
+    #[serde(default)]
+    pub required_goals: Vec<QuestGoalRequirementEntry>,
 }
 
 /// Parses a JSON array of quest catalog entries, rejecting non-positive `quest_id`

@@ -129,13 +129,13 @@ pub fn apply_jump_booster(
     character.partner_y = request.dest_y;
     character.partner_z = 0.0;
 
-    if character.map_region.len() < 319 {
-        character.map_region.resize(319, 0);
+    if character.map_region.len() < crate::limit_info::REGION_BITMAP_LEN {
+        character
+            .map_region
+            .resize(crate::limit_info::REGION_BITMAP_LEN, 0);
     }
-    if let Ok(idx) = usize::try_from(request.dest_map_id)
-        && idx < 319
-    {
-        character.map_region[idx] |= 1;
+    if let Some(idx) = crate::limit_info::map_region_index(i32::from(request.dest_map_id)) {
+        character.map_region[idx] |= crate::limit_info::REGION_VISITED_BIT;
     }
 
     Ok(consumed_inventory)
@@ -381,7 +381,10 @@ mod tests {
         assert_eq!(character.map_id, 105);
         assert_eq!((character.x, character.y), (39_375, 30_935));
         assert_eq!((character.partner_x, character.partner_y), (39_375, 30_935));
-        assert_eq!(character.map_region[105] & 1, 1);
+        assert_eq!(
+            character.map_region[48] & crate::limit_info::REGION_VISITED_BIT,
+            crate::limit_info::REGION_VISITED_BIT
+        );
     }
 
     #[test]
@@ -465,6 +468,10 @@ mod tests {
         assert_eq!(ok, Ok(true));
         assert_eq!(character.map_id, 2104);
         assert_eq!(character.map_region.len(), 319);
+        assert_eq!(
+            character.map_region[45] & crate::limit_info::REGION_VISITED_BIT,
+            crate::limit_info::REGION_VISITED_BIT
+        );
         assert!(matches!(
             jump_booster_error(JumpBoosterRejected { result_code: 3 }.into()),
             GameFlowError::JumpBoosterRejected(3)
