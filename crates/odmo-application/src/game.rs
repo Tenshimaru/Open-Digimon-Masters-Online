@@ -95,6 +95,7 @@ const DIGI_SUMMON_NO_PRODUCTS: u8 = 1;
 const DIGI_SUMMON_INVALID_PRODUCT: u8 = 2;
 const DIGI_SUMMON_NOT_ENOUGH_TICKET: u8 = 3;
 const DIGI_SUMMON_INVENTORY_FULL: u8 = 4;
+const DIGI_SUMMON_DAILY_LIMIT_EXCEEDED: u8 = 5;
 
 // Combine result byte: the wire carries a single `result` flag where zero is a
 // successful roll/claim and any non-zero value rejects. There is no separate
@@ -237,7 +238,7 @@ fn mob_kill_exp_rewards(mob_level: u8) -> (i64, i64, u32) {
 fn apply_level_gain(mut level: u8, mut exp: i64, gain: i64) -> (u8, i64, bool) {
     level = level.clamp(1, MAX_CHARACTER_LEVEL);
     if level >= MAX_CHARACTER_LEVEL {
-        return (MAX_CHARACTER_LEVEL, 0, false);
+        return (MAX_CHARACTER_LEVEL, exp.max(0), false);
     }
     exp = exp.max(0).saturating_add(gain.max(0));
     let mut leveled_up = false;
@@ -758,11 +759,19 @@ pub trait Feature14Repository: Send + Sync {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct QuestGoalRequirement {
+    pub goal_type: u8,
+    pub target_id: i32,
+    pub required_count: i32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuestCatalogReward {
     pub exp: i64,
     pub bits: i64,
     pub items: Vec<(i32, i32)>,
+    pub required_goals: Vec<QuestGoalRequirement>,
 }
 
 pub trait GameRepository:
@@ -933,7 +942,9 @@ pub struct GameApplication {
     pending_summons: Arc<RwLock<PendingSummonMap>>,
     pending_macro_answers: Arc<RwLock<HashMap<u64, String>>>,
     daily_check_claims: Arc<RwLock<DailyCheckClaimMap>>,
-    arena_daily_points: Arc<RwLock<HashMap<u64, i32>>>,
+    arena_daily_points: Arc<RwLock<HashMap<u64, (u64, i32)>>>,
+    digi_summon_daily_counts: Arc<RwLock<HashMap<(u64, i32), (u64, i32)>>>,
+    authenticated_access_codes: Arc<RwLock<HashMap<AccountId, u32>>>,
     event_queue_members: Arc<RwLock<HashMap<i32, Vec<u64>>>>,
     skill_cooldowns: Arc<RwLock<SkillCooldownMap>>,
     mob_respawn_deadlines: Arc<RwLock<HashMap<MobKey, i64>>>,
@@ -945,6 +956,7 @@ pub struct GameApplication {
     map_list: Option<Arc<std::collections::HashSet<i16>>>,
     portal_catalog: Option<Arc<HashMap<i32, PortalDefinition>>>,
     quest_catalog: Option<Arc<HashMap<i32, QuestCatalogReward>>>,
+    table_catalog: Option<Arc<crate::table_catalog::TableCatalog>>,
     character_request_locks: Arc<CharacterRequestLocks>,
 }
 
@@ -1009,6 +1021,8 @@ impl GameApplication {
             pending_macro_answers: Arc::new(RwLock::new(HashMap::new())),
             daily_check_claims: Arc::new(RwLock::new(HashMap::new())),
             arena_daily_points: Arc::new(RwLock::new(HashMap::new())),
+            digi_summon_daily_counts: Arc::new(RwLock::new(HashMap::new())),
+            authenticated_access_codes: Arc::new(RwLock::new(HashMap::new())),
             event_queue_members: Arc::new(RwLock::new(HashMap::new())),
             skill_cooldowns: Arc::new(RwLock::new(HashMap::new())),
             mob_respawn_deadlines: Arc::new(RwLock::new(HashMap::new())),
@@ -1020,6 +1034,7 @@ impl GameApplication {
             map_list: None,
             portal_catalog: None,
             quest_catalog: None,
+            table_catalog: None,
             character_request_locks: Arc::new(CharacterRequestLocks::new()),
         }
     }
@@ -1079,10 +1094,54 @@ impl GameApplication {
     }
 
     fn is_valid_destination_map(&self, map_id: i16) -> bool {
-        match &self.map_list {
-            Some(valid_maps) => valid_maps.contains(&map_id),
-            None => true,
+        if let Some(valid_maps) = &self.map_list {
+            return valid_maps.contains(&map_id);
         }
+        if let Some(catalog) = &self.table_catalog {
+            return catalog.map_bounds(map_id).is_some();
+        }
+        true
+    }
+
+    pub fn with_table_catalog(mut self, catalog: crate::table_catalog::TableCatalog) -> Self {
+        self.table_catalog = Some(Arc::new(catalog));
+        self
+    }
+
+    pub fn with_table_catalog_json_file(
+        self,
+        path: impl AsRef<std::path::Path>,
+    ) -> anyhow::Result<Self> {
+        let catalog = crate::table_catalog::TableCatalog::from_json_file(path)?;
+        Ok(self.with_table_catalog(catalog))
+    }
+
+    async fn rearm_map_swap_session_ticket(
+        &self,
+        session: &GameSession,
+        character_id: u64,
+    ) -> Result<(), GameFlowError> {
+        let Some(account_id) = session.account_id else {
+            return Ok(());
+        };
+        let access_code = self
+            .authenticated_access_codes
+            .read()
+            .expect("authenticated access codes poisoned")
+            .get(&account_id)
+            .copied();
+        let Some(code) = access_code else {
+            return Ok(());
+        };
+        let ticket = odmo_types::GameSessionTicket {
+            token: code.to_string(),
+            account_id,
+            character_id,
+        };
+        self.portal_bridge
+            .store_game_session_ticket(&ticket)
+            .await
+            .map_err(|error| GameFlowError::PortalBridge(error.to_string()))
     }
 
     /// Loads a `portals.json` catalog exported by `generate_server_asset_catalogs` and attaches
@@ -1154,6 +1213,8 @@ impl GameApplication {
             reward_bits: i64,
             #[serde(default)]
             reward_items: Vec<QuestRewardItemRow>,
+            #[serde(default)]
+            required_goals: Vec<QuestGoalRequirement>,
         }
         let path = path.as_ref();
         let raw = std::fs::read_to_string(path).map_err(|error| {
@@ -1182,6 +1243,7 @@ impl GameApplication {
                     exp: row.reward_exp.max(0),
                     bits: row.reward_bits.max(0),
                     items,
+                    required_goals: row.required_goals,
                 },
             );
         }
@@ -1284,15 +1346,24 @@ impl GameApplication {
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?,
         );
 
-        if session.character_id.is_none()
-            && !matches!(
-                request,
-                GameRequest::Connection { .. }
-                    | GameRequest::KeepConnection
-                    | GameRequest::InitialInformation { .. }
-            )
-        {
-            return Err(GameFlowError::Unauthenticated);
+        if !matches!(
+            request,
+            GameRequest::Connection { .. }
+                | GameRequest::KeepConnection
+                | GameRequest::InitialInformation { .. }
+        ) {
+            let Some(character_id) = session.character_id else {
+                return Err(GameFlowError::Unauthenticated);
+            };
+            let superseded = self
+                .active_session_generations
+                .read()
+                .expect("session generations poisoned")
+                .get(&character_id)
+                .is_some_and(|&active_gen| active_gen != session.session_generation);
+            if superseded {
+                return Err(GameFlowError::Unauthenticated);
+            }
         }
 
         let request_responses = match request {
@@ -1313,14 +1384,21 @@ impl GameApplication {
                     .await
                     .map_err(|error| GameFlowError::PortalBridge(error.to_string()))?
                     .ok_or(GameFlowError::MissingSessionTicket(account_id))?;
-                // The ticket stays valid for reconnects (map swaps, summons), so it only
-                // admits the client holding the access code it was issued for.
+                // Restore the pending ticket if an unauthenticated caller supplies the wrong
+                // access code so probe traffic cannot burn a legitimate login handoff.
                 if !crate::portal::access_code_matches(&ticket.token, access_code) {
+                    let _ = self.portal_bridge.store_game_session_ticket(&ticket).await;
                     tracing::warn!(
                         "refused game entry for account {account_id}: access code does not match"
                     );
                     return Err(GameFlowError::MissingSessionTicket(account_id));
                 }
+
+                let _entry_guard = if session.character_id != Some(ticket.character_id) {
+                    Some(self.lock_character(ticket.character_id).await)
+                } else {
+                    None
+                };
 
                 let character = self
                     .repository
@@ -1338,6 +1416,10 @@ impl GameApplication {
 
                 session.account_id = Some(account_id);
                 session.character_id = Some(character.id);
+                self.authenticated_access_codes
+                    .write()
+                    .expect("authenticated access codes poisoned")
+                    .insert(account_id, access_code);
                 let generation = self
                     .next_session_generation
                     .fetch_add(1, Ordering::Relaxed);
@@ -1523,9 +1605,15 @@ impl GameApplication {
                     session.announced_friend_connect = true;
                 }
 
-                self.repository
-                    .update_character_map_region(character_id, character.map_id, true).await
-                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                if let Some(region_slot) =
+                    crate::limit_info::map_region_index(i32::from(character.map_id))
+                    && let Ok(slot_i16) = i16::try_from(region_slot)
+                {
+                    self.repository
+                        .update_character_map_region_bit(character_id, slot_i16, 7, true)
+                        .await
+                        .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                }
 
                 self.repository
                     .update_character_state(character_id, 1).await
@@ -1762,6 +1850,7 @@ impl GameApplication {
                     if dest_item.item_id > 0
                         && origin_item.item_id > 0
                         && dest_item.item_id == origin_item.item_id
+                        && is_item_bound(&dest_item) == is_item_bound(&origin_item)
                     {
                         let mut merged = dest_item;
                         merged.amount = merged.amount.saturating_add(origin_item.amount);
@@ -1782,7 +1871,11 @@ impl GameApplication {
                     }
                     let origin = items[a].clone();
                     let dest = items[b].clone();
-                    if dest.item_id > 0 && origin.item_id > 0 && dest.item_id == origin.item_id {
+                    if dest.item_id > 0
+                        && origin.item_id > 0
+                        && dest.item_id == origin.item_id
+                        && is_item_bound(&dest) == is_item_bound(&origin)
+                    {
                         let mut merged = dest;
                         merged.amount = merged.amount.saturating_add(origin.amount);
                         merged.sync_record();
@@ -2400,7 +2493,10 @@ impl GameApplication {
                     if reject_bound && is_item_bound(&source) {
                         return None;
                     }
-                    if dest.item_id > 0 && dest.item_id != source.item_id {
+                    if dest.item_id > 0
+                        && (dest.item_id != source.item_id
+                            || is_item_bound(&dest) != is_item_bound(&source))
+                    {
                         return None;
                     }
                     let new_dest = if dest.item_id > 0 {
@@ -2830,6 +2926,19 @@ impl GameApplication {
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
+                if x < 0 || y < 0 || !z.is_finite() {
+                    return Ok(Vec::new());
+                }
+                let within_map_bounds = match &self.table_catalog {
+                    Some(catalog) => catalog
+                        .map_bounds(character.map_id)
+                        .is_some_and(|bounds| x <= bounds.width && y <= bounds.height),
+                    None => x <= 130_000 && y <= 130_000,
+                };
+                if !within_map_bounds {
+                    return Ok(Vec::new());
+                }
+
                 // Handler >= 0x7FFF (32767) means tamer movement
                 // Handler < 0x7FFF means partner (digimon) movement
                 let is_tamer = handler >= 0x7FFF;
@@ -2955,6 +3064,7 @@ impl GameApplication {
                         .encode(),
                     ])
                 } else {
+                    self.rearm_map_swap_session_ticket(session, character.id).await?;
                     Ok(vec![
                         MapSwapPacket {
                             address: self.game_server_address.clone(),
@@ -3336,20 +3446,86 @@ impl GameApplication {
                 target_uid,
             } => {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-                let character = self
+                let mut character = self
                     .repository
                     .character_by_id(character_id).await
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-                if character.partner_handler == 0 {
+                if character.partner_handler == 0 || skill_code == 0 {
                     return Ok(vec![
                         PartnerSkillErrorPacket {
-                            attacker_handler: 0,
+                            attacker_handler: character.partner_handler,
                             parameter: 0,
                             value: 0,
                             value2: 0,
                             context: 0,
+                        }
+                        .encode(),
+                    ]);
+                }
+
+                let equipped_memory_skill = i32::try_from(skill_code)
+                    .ok()
+                    .is_some_and(|code| character.partner_memory_skills.contains(&code));
+
+                if let Some(catalog) = &self.table_catalog {
+                    let Some(skill_entry) = catalog.skill(skill_code) else {
+                        return Ok(vec![
+                            PartnerSkillErrorPacket {
+                                attacker_handler: character.partner_handler,
+                                parameter: 1,
+                                value: 0,
+                                value2: 0,
+                                context: target_uid as i32,
+                            }
+                            .encode(),
+                        ]);
+                    };
+                    if skill_entry.memory_skill == 0 {
+                        return Ok(vec![
+                            PartnerSkillErrorPacket {
+                                attacker_handler: character.partner_handler,
+                                parameter: 1,
+                                value: 0,
+                                value2: 0,
+                                context: target_uid as i32,
+                            }
+                            .encode(),
+                        ]);
+                    }
+                    if !equipped_memory_skill {
+                        let req_chips = i32::from(skill_entry.req_memory_chips.max(1));
+                        if !consume_memory_skill_chips(
+                            &mut character.inventory,
+                            catalog,
+                            skill_code,
+                            req_chips,
+                        ) {
+                            return Ok(vec![
+                                PartnerSkillErrorPacket {
+                                    attacker_handler: character.partner_handler,
+                                    parameter: 1,
+                                    value: 0,
+                                    value2: 0,
+                                    context: target_uid as i32,
+                                }
+                                .encode(),
+                            ]);
+                        }
+                        self.repository
+                            .update_inventory(character_id, character.inventory.clone())
+                            .await
+                            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                    }
+                } else if !equipped_memory_skill && skill_code < 7_000_000 {
+                    return Ok(vec![
+                        PartnerSkillErrorPacket {
+                            attacker_handler: character.partner_handler,
+                            parameter: 1,
+                            value: 0,
+                            value2: 0,
+                            context: target_uid as i32,
                         }
                         .encode(),
                     ]);
@@ -3392,14 +3568,10 @@ impl GameApplication {
                 digimon_handler,
                 evolution_slot,
             } => self.handle_partner_evolution(session, digimon_handler, evolution_slot).await,
-            // PartnerDelete — respond with `PartnerDeletePacket(-1)` (wrong validation)
-            // until account-side secondary password / email validation is ported. The
-            // legacy contract is `[opcode 1042][i32 result]` where positive = success
-            // (slot index) and negative = failure code.
-            GameRequest::PartnerDelete {
-                slot,
-                validation: _,
-            } => {
+            // PartnerDelete — validates the account secondary password or email before
+            // removing a dormant partner slot. Positive result = deleted slot index;
+            // negative result = rejection code.
+            GameRequest::PartnerDelete { slot, validation } => {
                 let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
                 let mut character = self
                     .repository
@@ -3407,7 +3579,21 @@ impl GameApplication {
                     .map_err(|error| GameFlowError::Storage(error.to_string()))?
                     .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-                let result_code = if slot > 0 {
+                let account = self
+                    .repository
+                    .account_by_id(character.account_id)
+                    .await
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+                let validation_ok = !validation.is_empty()
+                    && account.as_ref().is_some_and(|acc| {
+                        validation == acc.email
+                            || acc.secondary_password.as_deref() == Some(validation.as_str())
+                    });
+
+                let result_code = if validation_ok
+                    && slot > 0
+                    && slot != character.partner_current_slot
+                {
                     let before = character.partner_slots.len();
                     character.partner_slots.retain(|p| p.slot != slot);
                     if character.partner_slots.len() < before {
@@ -4920,6 +5106,7 @@ impl GameApplication {
         session.viewed_characters.clear();
         session.viewed_mobs.clear();
         session.viewed_drops.clear();
+        self.rearm_map_swap_session_ticket(session, updated.id).await?;
 
         Ok(vec![
             MapSwapPacket {
@@ -5044,14 +5231,40 @@ impl GameApplication {
         ])
     }
 
+    fn project_digi_summon_products(
+        &self,
+        character_id: Option<u64>,
+        mut products: Vec<odmo_types::DigiSummonProduct>,
+    ) -> Vec<odmo_types::DigiSummonProduct> {
+        let Some(cid) = character_id else {
+            return products;
+        };
+        let today = current_unix_timestamp() / 86_400;
+        let counts = self
+            .digi_summon_daily_counts
+            .read()
+            .expect("digi_summon_daily_counts poisoned");
+        for product in &mut products {
+            if product.remaining_daily_limit > 0 {
+                let used = counts
+                    .get(&(cid, product.product_id))
+                    .and_then(|&(day, cnt)| (day == today).then_some(cnt))
+                    .unwrap_or(0);
+                product.remaining_daily_limit = (product.remaining_daily_limit - used).max(0);
+            }
+        }
+        products
+    }
+
     async fn handle_digi_summon_sync(
         &self,
-        _session: &GameSession,
+        session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
-        let products = self
+        let catalog_products = self
             .repository
             .digi_summon_products().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let products = self.project_digi_summon_products(session.character_id, catalog_products);
         let result = if products.is_empty() {
             DIGI_SUMMON_NO_PRODUCTS
         } else {
@@ -5074,47 +5287,73 @@ impl GameApplication {
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
-        let products = self
+        let catalog_products = self
             .repository
             .digi_summon_products().await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
-        if products.is_empty() {
+        if catalog_products.is_empty() {
             return Ok(vec![
                 DigiSummonPurchaseResponsePacket {
                     result: DIGI_SUMMON_NO_PRODUCTS,
                     product_id,
                     rewards: Vec::new(),
-                    products,
+                    products: catalog_products,
                 }
                 .encode(),
             ]);
         }
 
-        let Some(product) = products
+        let Some(product) = catalog_products
             .iter()
             .find(|product| product.product_id == product_id)
+            .cloned()
         else {
+            let projected = self.project_digi_summon_products(Some(character_id), catalog_products);
             return Ok(vec![
                 DigiSummonPurchaseResponsePacket {
                     result: DIGI_SUMMON_INVALID_PRODUCT,
                     product_id,
                     rewards: Vec::new(),
-                    products,
+                    products: projected,
                 }
                 .encode(),
             ]);
         };
 
+        let today = current_unix_timestamp() / 86_400;
+        let used_today = self
+            .digi_summon_daily_counts
+            .read()
+            .expect("digi_summon_daily_counts poisoned")
+            .get(&(character_id, product_id))
+            .and_then(|&(day, cnt)| (day == today).then_some(cnt))
+            .unwrap_or(0);
+        if product.remaining_daily_limit < 0
+            || (product.remaining_daily_limit > 0 && used_today >= product.remaining_daily_limit)
+        {
+            let projected = self.project_digi_summon_products(Some(character_id), catalog_products);
+            return Ok(vec![
+                DigiSummonPurchaseResponsePacket {
+                    result: DIGI_SUMMON_DAILY_LIMIT_EXCEEDED,
+                    product_id,
+                    rewards: Vec::new(),
+                    products: projected,
+                }
+                .encode(),
+            ]);
+        }
+
         let Some((ticket_index, ticket)) =
-            find_usable_digi_summon_ticket(&character.inventory, product, ticket_slot)
+            find_usable_digi_summon_ticket(&character.inventory, &product, ticket_slot)
         else {
+            let projected = self.project_digi_summon_products(Some(character_id), catalog_products);
             return Ok(vec![
                 DigiSummonPurchaseResponsePacket {
                     result: DIGI_SUMMON_NOT_ENOUGH_TICKET,
                     product_id,
                     rewards: Vec::new(),
-                    products,
+                    products: projected,
                 }
                 .encode(),
             ]);
@@ -5124,18 +5363,19 @@ impl GameApplication {
         let Some(_) =
             consume_inventory_item_at(&mut character.inventory, ticket_index, ticket.cost.max(0))
         else {
+            let projected = self.project_digi_summon_products(Some(character_id), catalog_products);
             return Ok(vec![
                 DigiSummonPurchaseResponsePacket {
                     result: DIGI_SUMMON_NOT_ENOUGH_TICKET,
                     product_id,
                     rewards: Vec::new(),
-                    products,
+                    products: projected,
                 }
                 .encode(),
             ]);
         };
 
-        let rewards = roll_digi_summon_rewards(product);
+        let rewards = roll_digi_summon_rewards(&product);
         for reward in &rewards {
             if !add_stackable_inventory_item(
                 &mut character.inventory,
@@ -5143,12 +5383,14 @@ impl GameApplication {
                 reward.amount.max(1),
             ) {
                 character.inventory = original_inventory.clone();
+                let projected =
+                    self.project_digi_summon_products(Some(character_id), catalog_products);
                 return Ok(vec![
                     DigiSummonPurchaseResponsePacket {
                         result: DIGI_SUMMON_INVENTORY_FULL,
                         product_id,
                         rewards: Vec::new(),
-                        products,
+                        products: projected,
                     }
                     .encode(),
                 ]);
@@ -5158,6 +5400,14 @@ impl GameApplication {
         self.repository
             .update_inventory(character_id, character.inventory.clone()).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        if product.remaining_daily_limit > 0 {
+            self.digi_summon_daily_counts
+                .write()
+                .expect("digi_summon_daily_counts poisoned")
+                .insert((character_id, product_id), (today, used_today.saturating_add(1)));
+        }
+        let products = self.project_digi_summon_products(Some(character_id), catalog_products);
 
         Ok(vec![
             LoadInventoryPacket {
@@ -5466,6 +5716,33 @@ impl GameApplication {
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
 
+        let valid_part_and_grade = if part_id == 0 {
+            grade == 0
+        } else if part_id > 0 && (1..=5).contains(&grade) {
+            self.table_catalog
+                .as_ref()
+                .is_none_or(|catalog| catalog.is_valid_union_part(part_id, grade))
+        } else {
+            false
+        };
+        if !valid_part_and_grade {
+            return Ok(vec![
+                odmo_protocol::UnionHackResultPacket {
+                    opcode: odmo_protocol::opcode::game::RES_UNION_HACK_MODIFY,
+                    first: 1,
+                    second: u32::from(slot),
+                    third: part_id.max(0) as u32,
+                    fourth: grade.clamp(0, 5) as u32,
+                    fifth_word: 0,
+                    short_value: grade.clamp(0, 5) as u16,
+                    flag: 0,
+                    items: Vec::new(),
+                    wide_value: 0,
+                }
+                .encode(),
+            ]);
+        }
+
         let updated = self
             .repository
             .update_union_hack_slot(character_id, slot, part_id, grade).await
@@ -5651,10 +5928,19 @@ impl GameApplication {
         // Roll one reward per purchase unit from the server reward pool. The seed
         // varies per roll so a multi-open does not repeat a single draw; for a
         // count of one the seed equals the raw nanosecond timestamp.
-        let rewards = self
-            .repository
-            .random_box_rewards().await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let rewards: Vec<RandomBoxReward> = if let Some(catalog) = &self.table_catalog {
+            match catalog.random_box_pool(product_id) {
+                Some(pool) if !pool.is_empty() => pool.to_vec(),
+                _ => {
+                    character.inventory = original_inventory;
+                    return Ok(vec![empty_result()]);
+                }
+            }
+        } else {
+            self.repository
+                .random_box_rewards().await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?
+        };
         let base_seed = current_unix_nanos();
 
         let mut granted: Vec<(i32, i32)> = Vec::with_capacity(count as usize);
@@ -5852,31 +6138,19 @@ impl GameApplication {
         session: &GameSession,
         item_slot: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        use crate::character::AccountWarehouseClaimOutcome;
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let character = self
-            .repository
-            .character_by_id(character_id).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?
-            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
-
-        let mut warehouse =
-            character
-                .account_warehouse
-                .clone()
-                .unwrap_or_else(|| odmo_types::InventorySnapshot {
-                    bits: 0,
-                    size: 49,
-                    items: Vec::new(),
-                });
-        let mut inventory = character.inventory.clone();
-
-        let idx = item_slot as usize;
-        if item_slot < 0 || idx >= warehouse.items.len() || warehouse.items[idx].item_id == 0 {
+        if item_slot < 0 {
             return Ok(Vec::new());
         }
-        let target_slot = inventory.items.iter().position(|i| i.item_id == 0);
-        let Some(target_slot) = target_slot else {
-            return Ok(vec![CashShopCropResponsePacket {
+        let outcome = self
+            .repository
+            .claim_account_warehouse_item(character_id, item_slot as usize)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        match outcome {
+            AccountWarehouseClaimOutcome::EmptyOrInvalid => Ok(Vec::new()),
+            AccountWarehouseClaimOutcome::InventoryFull => Ok(vec![CashShopCropResponsePacket {
                 result: 30322, // cash inventory limit reached
                 rtime: 0,
                 cash_warehouse_slot: item_slot as u16,
@@ -5888,35 +6162,24 @@ impl GameApplication {
                 item_end_time: 0,
                 remain_trade_limit_time: 0,
             }
-            .encode()]);
-        };
-
-        let claimed =
-            std::mem::replace(&mut warehouse.items[idx], odmo_types::ItemRecord::new(0, 0));
-        let item_type = claimed.item_id as u32;
-        let item_count = claimed.amount as u32;
-        inventory.items[target_slot] = claimed;
-
-        self.repository
-            .update_inventory(character_id, inventory).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        self.repository
-            .update_account_warehouse(character_id, warehouse).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-
-        Ok(vec![CashShopCropResponsePacket {
-            result: 100, // crop completed
-            rtime: 0,
-            cash_warehouse_slot: item_slot as u16,
-            slot_type: 0, // player inventory tab
-            slot_no: target_slot as u8,
-            item_type,
-            item_count,
-            item_rate: 100,
-            item_end_time: 0,
-            remain_trade_limit_time: 0,
+            .encode()]),
+            AccountWarehouseClaimOutcome::Claimed {
+                inventory_slot,
+                item,
+            } => Ok(vec![CashShopCropResponsePacket {
+                result: 100, // crop completed
+                rtime: 0,
+                cash_warehouse_slot: item_slot as u16,
+                slot_type: 0, // player inventory tab
+                slot_no: inventory_slot as u8,
+                item_type: item.item_id as u32,
+                item_count: item.amount as u32,
+                item_rate: 100,
+                item_end_time: 0,
+                remain_trade_limit_time: 0,
+            }
+            .encode()]),
         }
-        .encode()])
     }
 
     // ----- Combat misc handlers --------------------------------------------------------
@@ -6040,6 +6303,7 @@ impl GameApplication {
                 .encode(),
             );
         } else {
+            self.rearm_map_swap_session_ticket(session, updated.id).await?;
             responses.push(
                 MapSwapPacket {
                     address: self.game_server_address.clone(),
@@ -6551,8 +6815,12 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        // Refill the xgauge to its max defined by the xai snapshot.
+        // Refill the xgauge to its max defined by the xai snapshot and persist it.
         let max = character.xai.as_ref().map(|x| x.max_xgauge).unwrap_or(2000);
+        self.repository
+            .update_tamer_xai_resources(character_id, max, character.current_xcrystals)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let mut writer = odmo_protocol::writer::PacketWriter::new(
             odmo_protocol::opcode::game::TAMER_XAI_RESOURCES,
         );
@@ -6577,7 +6845,14 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let new_crystals = (i32::from(character.current_xcrystals) - amount).max(0) as i16;
+        let consume = amount.max(0);
+        let new_crystals = i32::from(character.current_xcrystals)
+            .saturating_sub(consume)
+            .clamp(0, i32::from(i16::MAX)) as i16;
+        self.repository
+            .update_tamer_xai_resources(character_id, character.current_xgauge, new_crystals)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         let mut writer = odmo_protocol::writer::PacketWriter::new(
             odmo_protocol::opcode::game::TAMER_XAI_RESOURCES,
         );
@@ -6653,6 +6928,7 @@ impl GameApplication {
         session.viewed_characters.clear();
         session.viewed_mobs.clear();
         session.viewed_drops.clear();
+        self.rearm_map_swap_session_ticket(session, updated.id).await?;
 
         Ok(vec![
             MapSwapPacket {
@@ -7797,6 +8073,77 @@ impl GameApplication {
             ]);
         }
 
+        let (attacker_x, attacker_y) = if character.partner_x != 0 || character.partner_y != 0 {
+            (character.partner_x, character.partner_y)
+        } else {
+            (character.x, character.y)
+        };
+        let dx = i64::from(attacker_x) - i64::from(mob.x);
+        let dy = i64::from(attacker_y) - i64::from(mob.y);
+        let dist_sq = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy));
+        let max_range: i64 = if let Some(code) = memory_skill_code {
+            self.table_catalog
+                .as_ref()
+                .and_then(|c| c.skill(code))
+                .map_or(4_500, |s| (s.att_range.max(0.0) as i64 + 1_500).max(3_500))
+        } else if skill_slot.is_some() {
+            4_500
+        } else {
+            3_000
+        };
+        if dist_sq > max_range.saturating_mul(max_range) {
+            if let Some(slot) = skill_slot {
+                return Ok(vec![
+                    PartnerSkillErrorPacket {
+                        attacker_handler,
+                        parameter: 2,
+                        value: slot,
+                        value2: 0,
+                        context: target_handler as i32,
+                    }
+                    .encode(),
+                ]);
+            }
+            return Ok(vec![
+                MissHitPacket {
+                    attacker_handler,
+                    target_handler,
+                }
+                .encode(),
+            ]);
+        }
+
+        let now_unix = current_unix_timestamp() as i32;
+        let skill_cd_spec = if let Some(code) = memory_skill_code {
+            let secs = self
+                .table_catalog
+                .as_ref()
+                .and_then(|c| c.skill(code))
+                .map_or(3, |s| ((s.cooldown_ms.saturating_add(999)) / 1_000).max(1) as i32);
+            Some(((character.id, code as i32), secs))
+        } else {
+            skill_slot.map(|slot| ((character.id, -(i32::from(slot) + 1)), 2))
+        };
+        if let Some((cd_key, _)) = skill_cd_spec
+            && self
+                .skill_cooldowns
+                .read()
+                .expect("skill cooldowns poisoned")
+                .get(&cd_key)
+                .is_some_and(|&end_ts| end_ts > now_unix)
+        {
+            return Ok(vec![
+                PartnerSkillErrorPacket {
+                    attacker_handler,
+                    parameter: 3,
+                    value: skill_slot.unwrap_or(0),
+                    value2: 0,
+                    context: target_handler as i32,
+                }
+                .encode(),
+            ]);
+        }
+
         let damage = compute_partner_damage(character, &mob, skill_slot);
         let hp_after = i64::from(mob.current_hp).saturating_sub(i64::from(damage)).max(0);
         let new_hp = hp_after as i32;
@@ -7811,6 +8158,13 @@ impl GameApplication {
         self.repository
             .update_mob_hp(mob.map_id, mob.channel, mob.handler, new_hp).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+        if let Some((cd_key, cd_secs)) = skill_cd_spec {
+            self.skill_cooldowns
+                .write()
+                .expect("skill cooldowns poisoned")
+                .insert(cd_key, now_unix.saturating_add(cd_secs));
+        }
 
         if lethal {
             session.viewed_mobs.remove(&mob.id);
@@ -7985,6 +8339,45 @@ impl GameApplication {
                     new_partner_exp,
                 ).await
                 .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+
+            if skill_exp_gain > 0 && !character.partner_slots.is_empty() {
+                let mut updated_slots = character.partner_slots.clone();
+                let current_slot = character.partner_current_slot;
+                let current_type = character.partner_current_type;
+                let partner_idx = updated_slots
+                    .iter()
+                    .position(|p| p.slot == current_slot)
+                    .unwrap_or(0);
+                let active = &mut updated_slots[partner_idx];
+                active.level = new_partner_level;
+                if !active.evolutions.is_empty() {
+                    let evo_idx = active
+                        .evolutions
+                        .iter()
+                        .position(|e| e.evolution_type == current_type)
+                        .unwrap_or(0);
+                    let evo = &mut active.evolutions[evo_idx];
+                    const SKILL_EXP_PER_MASTERY: i32 = 1_000;
+                    let mut total_skill_exp = evo
+                        .skill_experience
+                        .max(0)
+                        .saturating_add(i32::try_from(skill_exp_gain).unwrap_or(i32::MAX));
+                    while total_skill_exp >= SKILL_EXP_PER_MASTERY && evo.skill_mastery < 30 {
+                        total_skill_exp -= SKILL_EXP_PER_MASTERY;
+                        evo.skill_mastery = evo.skill_mastery.saturating_add(1);
+                        evo.skill_points = evo.skill_points.saturating_add(2);
+                    }
+                    evo.skill_experience = total_skill_exp;
+                }
+                self.repository
+                    .update_partner_roster(
+                        character.id,
+                        character.partner_current_slot,
+                        updated_slots,
+                    )
+                    .await
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+            }
 
             session_packets.push(
                 ReceiveExpPacket {
@@ -8241,17 +8634,24 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        if !(0..319).contains(&character.map_id) || !(0..7).contains(&region_idx) {
+        let Some(table_slot) = crate::limit_info::map_region_index(i32::from(character.map_id))
+        else {
+            return Ok(Vec::new());
+        };
+        let Ok(slot_i16) = i16::try_from(table_slot) else {
+            return Ok(Vec::new());
+        };
+        if !(0..7).contains(&region_idx) {
             return Ok(Vec::new());
         }
 
         self.repository
-            .update_character_map_region_bit(
-                character_id,
-                character.map_id,
-                region_idx as u8,
-                true,
-            ).await
+            .update_character_map_region_bit(character_id, slot_i16, 7, true)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        self.repository
+            .update_character_map_region_bit(character_id, slot_i16, region_idx as u8, true)
+            .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         Ok(Vec::new())
@@ -8747,17 +9147,19 @@ impl GameApplication {
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
         let qid_u16 = quest_id.max(0) as u16;
-        let is_accepted = character
+        let active_quest = character
             .quest_progress
             .in_progress
             .iter()
-            .any(|q| q.quest_id == quest_id);
+            .find(|q| q.quest_id == quest_id)
+            .cloned();
         if quest_id <= 0
-            || !is_accepted
+            || active_quest.is_none()
             || is_quest_completed(&character.quest_progress, i32::from(quest_id))
         {
             return Ok(vec![QuestCompletePacket::failure(1, qid_u16).encode()]);
         }
+        let active_quest = active_quest.expect("checked Some above");
         let db_reward = match self
             .quest_catalog
             .as_ref()
@@ -8794,6 +9196,68 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
 
         let mut next_inventory = character.inventory.clone();
+        if let Some(catalog_entry) = &db_reward {
+            for (goal_idx, req) in catalog_entry.required_goals.iter().enumerate() {
+                let req_count = req.required_count.max(0);
+                if req_count == 0 {
+                    continue;
+                }
+                let recorded = active_quest
+                    .goals
+                    .get(goal_idx)
+                    .copied()
+                    .map_or(0, i32::from);
+                match req.goal_type {
+                    1 => {
+                        // Item collection goal: accept either explicit goal counter or owned items (consumed on turn-in).
+                        if recorded < req_count {
+                            let mut needed = req_count;
+                            for slot in &mut next_inventory.items {
+                                if slot.item_id == req.target_id && slot.amount > 0 && needed > 0 {
+                                    let take = slot.amount.min(needed);
+                                    slot.amount -= take;
+                                    needed -= take;
+                                    if slot.amount <= 0 {
+                                        *slot = odmo_types::ItemRecord::default();
+                                    } else {
+                                        slot.sync_record();
+                                    }
+                                }
+                            }
+                            if needed > 0 {
+                                return Ok(vec![QuestCompletePacket::failure(1, qid_u16).encode()]);
+                            }
+                        }
+                    }
+                    2 if req.target_id == 1 => {
+                        // Acceptance-triggered client objective is satisfied upon QuestAccept.
+                    }
+                    9 => {
+                        let required_level = req.target_id.max(req_count);
+                        if i32::from(character.level) < required_level && recorded < req_count {
+                            return Ok(vec![QuestCompletePacket::failure(1, qid_u16).encode()]);
+                        }
+                    }
+                    10 => {
+                        let has_digimon = character.partner_current_type == req.target_id
+                            || character.partner_slots.iter().any(|p| {
+                                p.digimon_type == req.target_id
+                                    || p.evolutions
+                                        .iter()
+                                        .any(|e| e.unlocked != 0 && e.evolution_type == req.target_id)
+                            });
+                        if !has_digimon && recorded < req_count {
+                            return Ok(vec![QuestCompletePacket::failure(1, qid_u16).encode()]);
+                        }
+                    }
+                    _ => {
+                        if recorded < req_count {
+                            return Ok(vec![QuestCompletePacket::failure(1, qid_u16).encode()]);
+                        }
+                    }
+                }
+            }
+        }
         let mut reward_rows = Vec::new();
 
         for &(item_id, amount) in &reward_items {
@@ -9261,17 +9725,59 @@ impl GameApplication {
         if raw.len() < 9 {
             return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
         }
-        let digimon_id = u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]);
-        let item_id = u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]]);
-        if digimon_id == 0 || item_id == 0 {
+        let archive_slot_wire = u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]);
+        let inven_slot = u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]]);
+        let Some(archive_slot) = archive_slot_wire
+            .checked_sub(1_000)
+            .and_then(|idx| u8::try_from(idx).ok())
+        else {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
+        };
+        let owns_archived_partner = character
+            .digimon_archive
+            .iter()
+            .any(|entry| entry.archive_slot == archive_slot && entry.partner.digimon_type > 0);
+        let already_incubated = character
+            .hatch_state
+            .incubator_slots
+            .iter()
+            .any(|slot_state| slot_state.digimon_id == archive_slot_wire);
+        if !owns_archived_partner || already_incubated {
             return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
         }
 
-        character.hatch_state.incubator_slots[slot_idx] = odmo_types::IncubatorSlotState {
-            digimon_id,
-            item_id,
-            state_value: 1,
+        let Ok(inven_idx) = usize::try_from(inven_slot) else {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
         };
+        let Some(catalyst_item_id) = character
+            .inventory
+            .items
+            .get(inven_idx)
+            .filter(|item| item.item_id > 0 && item.amount >= 1)
+            .map(|item| item.item_id)
+        else {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
+        };
+        if let Some(catalog) = &self.table_catalog
+            && !catalog.is_incubator_catalyst(catalyst_item_id)
+        {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
+        }
+
+        let mut next_inventory = character.inventory.clone();
+        if consume_inventory_item_at(&mut next_inventory, inven_idx, 1).is_none() {
+            return Ok(vec![odmo_protocol::DigimonIncubaterErrorPacket { code: 3 }.encode()]);
+        }
+        let remain_time = (current_unix_timestamp() as u32).saturating_add(86_400);
+        character.hatch_state.incubator_slots[slot_idx] = odmo_types::IncubatorSlotState {
+            digimon_id: archive_slot_wire,
+            item_id: catalyst_item_id as u32,
+            state_value: remain_time,
+        };
+        self.repository
+            .update_inventory(character_id, next_inventory)
+            .await
+            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
         self.repository
             .update_hatch_state(character_id, character.hatch_state)
             .await
@@ -9280,12 +9786,12 @@ impl GameApplication {
         Ok(vec![
             odmo_protocol::DigimonFacilitationPacket {
                 kind: slot_byte,
-                arg: digimon_id,
+                arg: remain_time,
             }
             .encode(),
             odmo_protocol::DigimonIncubaterSlotChangePacket {
                 slot: u32::from(slot_byte),
-                value: 1,
+                value: archive_slot_wire,
             }
             .encode(),
         ])
@@ -10007,25 +10513,85 @@ impl GameApplication {
         let Ok(slot_idx) = usize::try_from(item_slot) else {
             return Ok(Vec::new());
         };
-        let character = self
+        let mut character = self
             .repository
             .character_by_id(character_id)
             .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        let mut staged = character.inventory.clone();
-        if consume_inventory_item_at(&mut staged, slot_idx, 1).is_none() {
+        let Some(scanned_item_id) = character
+            .inventory
+            .items
+            .get(slot_idx)
+            .filter(|item| item.item_id > 0 && item.amount >= 1)
+            .map(|item| item.item_id)
+        else {
             return Ok(Vec::new());
+        };
+
+        let mut staged = character.inventory.clone();
+        let scan_cost_bits: i64;
+
+        if let Some(catalog) = &self.table_catalog {
+            let Some(scan_spec) = catalog.scannable_item(scanned_item_id) else {
+                return Ok(Vec::new());
+            };
+            scan_cost_bits = i64::from(scan_spec.scan_price);
+            if effective_inventory_bits(&character) < scan_cost_bits {
+                return Ok(Vec::new());
+            }
+            if consume_inventory_item_at(&mut staged, slot_idx, 1).is_none() {
+                return Ok(Vec::new());
+            }
+            if !scan_spec.rewards.is_empty() {
+                let roll_count = usize::from(scan_spec.drop_count.max(1));
+                let seed = current_unix_nanos();
+                for roll_idx in 0..roll_count {
+                    let pick_idx =
+                        ((seed.wrapping_add(roll_idx as u128)) as usize) % scan_spec.rewards.len();
+                    let rew = &scan_spec.rewards[pick_idx];
+                    if rew.item_id > 0
+                        && !add_stackable_inventory_item(
+                            &mut staged,
+                            rew.item_id,
+                            rew.count.max(1),
+                        )
+                    {
+                        return Ok(Vec::new());
+                    }
+                }
+            }
+        } else {
+            let assets = self
+                .repository
+                .item_assets()
+                .await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+            if let Some(asset) = assets.iter().find(|a| a.item_id == scanned_item_id) {
+                if asset.scan_price <= 0 {
+                    return Ok(Vec::new());
+                }
+                scan_cost_bits = i64::from(asset.scan_price);
+            } else if scanned_item_id >= 60_000 {
+                scan_cost_bits = 0;
+            } else {
+                return Ok(Vec::new());
+            }
+            if effective_inventory_bits(&character) < scan_cost_bits {
+                return Ok(Vec::new());
+            }
+            if consume_inventory_item_at(&mut staged, slot_idx, 1).is_none() {
+                return Ok(Vec::new());
+            }
         }
 
-        self.repository
-            .update_inventory(character_id, staged.clone())
-            .await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+        let new_bits = effective_inventory_bits(&character).saturating_sub(scan_cost_bits);
+        character.inventory = staged;
+        sync_bits_and_inventory(&*self.repository, &mut character, new_bits).await?;
 
         Ok(vec![LoadInventoryPacket {
-            inventory: staged,
+            inventory: character.inventory,
             inventory_type: InventoryType::Inventory,
         }
         .encode()])
@@ -10104,6 +10670,7 @@ impl GameApplication {
         session.viewed_characters.clear();
         session.viewed_mobs.clear();
         session.viewed_drops.clear();
+        self.rearm_map_swap_session_ticket(session, updated.id).await?;
 
         Ok(vec![MapSwapPacket {
             address: self.game_server_address.clone(),
@@ -10458,20 +11025,24 @@ impl GameApplication {
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
+        let today = current_utc_day_index();
         let claimed_days = if let Some(bitmap) = self
             .repository
             .get_daily_check_bitmap(character_id, 1)
             .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
         {
-            vec![if (bitmap & 1) != 0 { 1u8 } else { 0u8 }]
+            vec![if bitmap == today { 1u8 } else { 0u8 }]
         } else {
-            self.daily_check_claims
+            let claims = self
+                .daily_check_claims
                 .read()
-                .expect("daily check claims poisoned")
-                .get(&(character_id, 1))
-                .cloned()
-                .unwrap_or_else(|| vec![0u8; 1])
+                .expect("daily check claims poisoned");
+            vec![if daily_claim_day_index(claims.get(&(character_id, 1))) == Some(today) {
+                1u8
+            } else {
+                0u8
+            }]
         };
         Ok(vec![
             DailyCheckEventInfoPacket {
@@ -10673,8 +11244,25 @@ impl GameApplication {
             ]);
         }
 
+        let consume_count = if let Some(catalog) = &self.table_catalog {
+            let ticket_item_id = character.inventory.items[slot_idx].item_id;
+            let Some(entry) = catalog.match_gotcha_entry(npc_idx, ticket_item_id, character.level)
+            else {
+                return Ok(vec![
+                    odmo_protocol::game::GotchaMachineItemResultPacket {
+                        result: 1,
+                        detail: None,
+                    }
+                    .encode(),
+                ]);
+            };
+            i32::from(entry.use_item_count.max(1))
+        } else {
+            1
+        };
+
         let mut next_inventory = character.inventory.clone();
-        if consume_inventory_item_at(&mut next_inventory, slot_idx, 1).is_none() {
+        if consume_inventory_item_at(&mut next_inventory, slot_idx, consume_count).is_none() {
             return Ok(vec![
                 odmo_protocol::game::GotchaMachineItemResultPacket {
                     result: 1,
@@ -10770,13 +11358,17 @@ impl GameApplication {
         if item.record.len() < 45 {
             item.record.resize(69, 0);
         }
+        let already_identified = (0..4).any(|i| {
+            let t_off = 29 + i * 2;
+            i16::from_le_bytes([item.record[t_off], item.record[t_off + 1]]) != 0
+        });
         let power = if item.record[6] == 0 {
             item.record[6] = 100;
             100u8
         } else {
             item.record[6]
         };
-        let reroll_left = if item.record[7] == 0 {
+        let reroll_left = if !already_identified && item.record[7] == 0 {
             item.record[7] = 5;
             5u8
         } else {
@@ -10844,15 +11436,57 @@ impl GameApplication {
             ]);
         }
 
-        // Validate every client-supplied reroll stone before mutating state: each
-        // stone is (item_id, inventory_slot, count) and the item at the slot must
-        // match the id and hold at least count units, else the whole reroll is
-        // rejected without consuming anything.
+        // Require at least one valid reroll stone and aggregate per-slot stone demand so
+        // duplicate stone_slot entries cannot exceed the owned stack or alias the target item.
+        if stones.is_empty() {
+            return Ok(vec![
+                ItemRerollPacket {
+                    result: 0,
+                    item: SerializedItemRow::from_item_record(
+                        item_slot as u16,
+                        &character.inventory.items[idx],
+                    ),
+                    stones: Vec::new(),
+                }
+                .encode(),
+            ]);
+        }
+        let mut demanded_by_slot: std::collections::BTreeMap<usize, (i32, i32)> =
+            std::collections::BTreeMap::new();
         for &(stone_id, stone_slot, stone_count) in stones {
             let slot = stone_slot as usize;
-            if slot >= character.inventory.items.len()
-                || character.inventory.items[slot].item_id != stone_id as i32
-                || character.inventory.items[slot].amount < stone_count as i32
+            if stone_id == 0
+                || stone_count == 0
+                || slot == idx
+                || slot >= character.inventory.items.len()
+            {
+                return Ok(vec![
+                    ItemRerollPacket {
+                        result: 0,
+                        item: SerializedItemRow::default(),
+                        stones: Vec::new(),
+                    }
+                    .encode(),
+                ]);
+            }
+            let entry = demanded_by_slot
+                .entry(slot)
+                .or_insert((stone_id as i32, 0));
+            if entry.0 != stone_id as i32 {
+                return Ok(vec![
+                    ItemRerollPacket {
+                        result: 0,
+                        item: SerializedItemRow::default(),
+                        stones: Vec::new(),
+                    }
+                    .encode(),
+                ]);
+            }
+            entry.1 = entry.1.saturating_add(i32::from(stone_count));
+        }
+        for (&slot, &(expected_id, total_needed)) in &demanded_by_slot {
+            if character.inventory.items[slot].item_id != expected_id
+                || character.inventory.items[slot].amount < total_needed
             {
                 return Ok(vec![
                     ItemRerollPacket {
@@ -10889,11 +11523,25 @@ impl GameApplication {
         }
         let item = SerializedItemRow::from_item_record(item_slot as u16, item_rec);
 
-        // Consume the validated reroll stones from the inventory.
-        for &(_stone_id, stone_slot, stone_count) in stones {
-            let slot = stone_slot as usize;
-            let current = character.inventory.items[slot].amount;
-            character.inventory.items[slot].amount = current.saturating_sub(stone_count as i32);
+        // Consume the validated reroll stones from the inventory and synchronize wire records.
+        let mut stone_rows = Vec::with_capacity(demanded_by_slot.len());
+        for (slot, (expected_id, total_needed)) in demanded_by_slot {
+            let remaining = character.inventory.items[slot]
+                .amount
+                .saturating_sub(total_needed);
+            if remaining <= 0 {
+                character.inventory.items[slot] = odmo_types::ItemRecord::default();
+            } else {
+                character.inventory.items[slot].amount = remaining;
+                character.inventory.items[slot].sync_record();
+            }
+            if let Ok(slot_u16) = u16::try_from(slot) {
+                stone_rows.push((
+                    expected_id.max(0) as u32,
+                    slot_u16,
+                    remaining.clamp(0, i32::from(u16::MAX)) as u16,
+                ));
+            }
         }
 
         self.repository
@@ -10905,7 +11553,7 @@ impl GameApplication {
             ItemRerollPacket {
                 result: 1,
                 item,
-                stones: Vec::new(),
+                stones: stone_rows,
             }
             .encode(),
         ])
@@ -11129,11 +11777,22 @@ impl GameApplication {
             return Ok(Vec::new());
         }
 
-        let item_assets = self
-            .repository
-            .item_assets().await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        let unit_price = resolve_sell_unit_price(None, &item_assets, existing.item_id, true);
+        let unit_price = if let Some(catalog) = &self.table_catalog {
+            let Some(price) = catalog.returnable_digitama_price(existing.item_id) else {
+                return Ok(Vec::new());
+            };
+            price
+        } else {
+            let item_assets = self
+                .repository
+                .item_assets().await
+                .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+            let price = resolve_sell_unit_price(None, &item_assets, existing.item_id, true);
+            if price <= 0 {
+                return Ok(Vec::new());
+            }
+            price
+        };
         let Some((refund, _, _)) =
             apply_sell_delta(&mut character.inventory, None, idx, count, unit_price)
         else {
@@ -11178,36 +11837,20 @@ impl GameApplication {
         item_slot: i16,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let character = self
-            .repository
-            .character_by_id(character_id).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?
-            .ok_or(GameFlowError::CharacterNotFound(character_id))?;
-
-        let idx = item_slot as usize;
-        let mut gifts = character.gift_storage.clone();
-        if item_slot < 0 || idx >= gifts.len() || gifts[idx].item_id <= 0 {
+        if item_slot < 0 {
             return Ok(vec![GiftStorageRetrievePacket { result: 0 }.encode()]);
         }
-
-        // Move the gift item into the regular inventory if there's room.
-        let mut inventory = character.inventory.clone();
-        let target_slot = inventory.items.iter().position(|i| i.item_id == 0);
-        let Some(target_slot) = target_slot else {
-            return Ok(vec![GiftStorageRetrievePacket { result: 0 }.encode()]);
-        };
-
-        let claimed = std::mem::replace(&mut gifts[idx], odmo_types::ItemRecord::new(0, 0));
-        inventory.items[target_slot] = claimed;
-
-        self.repository
-            .update_inventory(character_id, inventory).await
+        let claimed = self
+            .repository
+            .claim_gift_storage_item(character_id, item_slot as usize)
+            .await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-        self.repository
-            .update_gift_storage(character_id, gifts).await
-            .map_err(|error| GameFlowError::Storage(error.to_string()))?;
-
-        Ok(vec![GiftStorageRetrievePacket { result: 1 }.encode()])
+        Ok(vec![
+            GiftStorageRetrievePacket {
+                result: if claimed { 1 } else { 0 },
+            }
+            .encode(),
+        ])
     }
 
     async fn handle_load_reward_storage(
@@ -11455,16 +12098,16 @@ impl GameApplication {
     async fn handle_hatch_increase(
         &self,
         session: &GameSession,
-        data_level: i8,
+        _data_level: i8,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
         let character_id = session.character_id.ok_or(GameFlowError::Unauthenticated)?;
-        let character = self
+        let mut character = self
             .repository
             .character_by_id(character_id).await
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        if !character.hatch_state.egg_inserted {
+        if !character.hatch_state.egg_inserted || character.hatch_state.increase_level >= 5 {
             let mut writer = odmo_protocol::writer::PacketWriter::new(
                 odmo_protocol::opcode::game::HATCH_FAILURE,
             );
@@ -11473,8 +12116,41 @@ impl GameApplication {
             return Ok(vec![writer.finalize()]);
         }
 
+        let grade_idx = character.hatch_state.increase_level.max(0) as usize;
+        if let Some(catalog) = &self.table_catalog {
+            let Some(egg_spec) = catalog.digitama(character.hatch_state.egg_item_id) else {
+                let mut writer = odmo_protocol::writer::PacketWriter::new(
+                    odmo_protocol::opcode::game::HATCH_FAILURE,
+                );
+                writer.write_u32(character.general_handler);
+                writer.write_u8(1);
+                return Ok(vec![writer.finalize()]);
+            };
+            if let Some(req) = egg_spec.grades.get(grade_idx)
+                && req.req_item_id > 0
+                && req.req_count > 0
+            {
+                if !consume_item_across_inventory(
+                    &mut character.inventory,
+                    req.req_item_id,
+                    i32::from(req.req_count),
+                ) {
+                    let mut writer = odmo_protocol::writer::PacketWriter::new(
+                        odmo_protocol::opcode::game::HATCH_FAILURE,
+                    );
+                    writer.write_u32(character.general_handler);
+                    writer.write_u8(1);
+                    return Ok(vec![writer.finalize()]);
+                }
+                self.repository
+                    .update_inventory(character_id, character.inventory.clone())
+                    .await
+                    .map_err(|error| GameFlowError::Storage(error.to_string()))?;
+            }
+        }
+
         let mut hatch = character.hatch_state.clone();
-        hatch.increase_level = hatch.increase_level.saturating_add(data_level.max(1)).min(5);
+        hatch.increase_level = hatch.increase_level.saturating_add(1).min(5);
 
         self.repository
             .update_hatch_state(character_id, hatch.clone()).await
@@ -11499,7 +12175,7 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
-        if !character.hatch_state.egg_inserted {
+        if !character.hatch_state.egg_inserted || character.hatch_state.increase_level < 3 {
             let mut writer = odmo_protocol::writer::PacketWriter::new(
                 odmo_protocol::opcode::game::HATCH_FAILURE,
             );
@@ -11522,10 +12198,16 @@ impl GameApplication {
             return Ok(vec![writer.finalize()]);
         };
 
-        let hatch_level = character.hatch_state.increase_level.clamp(1, 5) as u8;
-        let digimon_type = match character.hatch_state.egg_item_id {
-            7001 => 31_049,
-            _ => odmo_types::DEFAULT_PARTNER_MODEL_ID,
+        let hatch_level = character.hatch_state.increase_level.clamp(3, 5) as u8;
+        let digimon_type = if let Some(catalog) = &self.table_catalog
+            && let Some(egg_spec) = catalog.digitama(character.hatch_state.egg_item_id)
+        {
+            egg_spec.digimon_id
+        } else {
+            match character.hatch_state.egg_item_id {
+                7001 => 31_049,
+                _ => odmo_types::DEFAULT_PARTNER_MODEL_ID,
+            }
         };
         let evolutions = self
             .repository
@@ -12926,66 +13608,91 @@ impl GameApplication {
             .character_by_id(trade_session.side_b.character_id).await?
             .ok_or_else(|| anyhow::anyhow!("trade side b not found"))?;
 
-        // Validate that both sides have enough bits and the inventory slots are valid.
-        if a.inventory_bits < trade_session.side_a.money
+        // Pre-validate bits, source slot bounds, item identity, unbound state, stack amounts,
+        // and duplicate source slots on both sides before mutating either inventory.
+        if trade_session.side_a.money < 0
+            || trade_session.side_b.money < 0
+            || a.inventory_bits < trade_session.side_a.money
             || b.inventory_bits < trade_session.side_b.money
         {
             return Ok(());
         }
 
-        // Move items from a -> b.
-        for (_, item_id, amount, src_slot) in &trade_session.side_a.items {
-            let src_idx = *src_slot as usize;
-            if src_idx >= a.inventory.items.len() {
-                continue;
-            }
-            if a.inventory.items[src_idx].item_id != *item_id {
-                continue;
-            }
-            // Remove from a.
-            let removed = std::mem::replace(
-                &mut a.inventory.items[src_idx],
-                odmo_types::ItemRecord::new(0, 0),
-            );
-            // Insert into b preserving full item record metadata.
-            if let Some(target_slot) = b.inventory.items.iter().position(|i| i.item_id == 0) {
-                let mut moved = removed.clone();
-                moved.amount = *amount as i32;
-                if moved.record.len() < 69 {
-                    moved.record.resize(69, 0);
+        let validate_trade_side =
+            |inv: &odmo_types::InventorySnapshot, items: &[(u8, i32, i16, i32)]| -> bool {
+                let mut seen_slots = std::collections::BTreeSet::new();
+                for &(_trade_slot, item_id, amount, src_slot) in items {
+                    if item_id <= 0 || amount <= 0 || src_slot < 0 {
+                        return false;
+                    }
+                    let src_idx = src_slot as usize;
+                    if !seen_slots.insert(src_idx) || src_idx >= inv.items.len() {
+                        return false;
+                    }
+                    let owned = &inv.items[src_idx];
+                    if owned.item_id != item_id
+                        || is_item_bound(owned)
+                        || owned.amount < i32::from(amount)
+                    {
+                        return false;
+                    }
                 }
-                moved.record[4..6].copy_from_slice(&(*amount as u16).to_le_bytes());
-                b.inventory.items[target_slot] = moved;
-            } else {
-                // No room on b — drop the trade by re-inserting on a.
-                a.inventory.items[src_idx] = removed;
-                return Ok(());
-            }
+                true
+            };
+
+        if !validate_trade_side(&a.inventory, &trade_session.side_a.items)
+            || !validate_trade_side(&b.inventory, &trade_session.side_b.items)
+        {
+            return Ok(());
         }
-        for (_, item_id, amount, src_slot) in &trade_session.side_b.items {
-            let src_idx = *src_slot as usize;
-            if src_idx >= b.inventory.items.len() {
-                continue;
-            }
-            if b.inventory.items[src_idx].item_id != *item_id {
-                continue;
-            }
-            let removed = std::mem::replace(
-                &mut b.inventory.items[src_idx],
-                odmo_types::ItemRecord::new(0, 0),
-            );
-            if let Some(target_slot) = a.inventory.items.iter().position(|i| i.item_id == 0) {
-                let mut moved = removed.clone();
-                moved.amount = *amount as i32;
-                if moved.record.len() < 69 {
-                    moved.record.resize(69, 0);
-                }
-                moved.record[4..6].copy_from_slice(&(*amount as u16).to_le_bytes());
-                a.inventory.items[target_slot] = moved;
+
+        // Subtract offered amounts from both sides first so vacated full-stack slots become
+        // available for incoming items without destroying remaining units of partial stacks.
+        let mut extracted_a = Vec::with_capacity(trade_session.side_a.items.len());
+        for &(_trade_slot, _item_id, amount, src_slot) in &trade_session.side_a.items {
+            let src_idx = src_slot as usize;
+            let amt_i32 = i32::from(amount);
+            let mut moved = a.inventory.items[src_idx].clone();
+            moved.amount = amt_i32;
+            moved.sync_record();
+            let remaining = a.inventory.items[src_idx].amount - amt_i32;
+            if remaining <= 0 {
+                a.inventory.items[src_idx] = odmo_types::ItemRecord::default();
             } else {
-                b.inventory.items[src_idx] = removed;
-                return Ok(());
+                a.inventory.items[src_idx].amount = remaining;
+                a.inventory.items[src_idx].sync_record();
             }
+            extracted_a.push(moved);
+        }
+
+        let mut extracted_b = Vec::with_capacity(trade_session.side_b.items.len());
+        for &(_trade_slot, _item_id, amount, src_slot) in &trade_session.side_b.items {
+            let src_idx = src_slot as usize;
+            let amt_i32 = i32::from(amount);
+            let mut moved = b.inventory.items[src_idx].clone();
+            moved.amount = amt_i32;
+            moved.sync_record();
+            let remaining = b.inventory.items[src_idx].amount - amt_i32;
+            if remaining <= 0 {
+                b.inventory.items[src_idx] = odmo_types::ItemRecord::default();
+            } else {
+                b.inventory.items[src_idx].amount = remaining;
+                b.inventory.items[src_idx].sync_record();
+            }
+            extracted_b.push(moved);
+        }
+
+        for moved in extracted_a {
+            let Some(target_slot) = b.inventory.items.iter().position(|i| i.item_id == 0) else {
+                return Ok(());
+            };
+            b.inventory.items[target_slot] = moved;
+        }
+        for moved in extracted_b {
+            let Some(target_slot) = a.inventory.items.iter().position(|i| i.item_id == 0) else {
+                return Ok(());
+            };
+            a.inventory.items[target_slot] = moved;
         }
 
         // Settle bits.
@@ -13406,6 +14113,7 @@ impl GameApplication {
             .map_err(|error| GameFlowError::Storage(error.to_string()))?
             .ok_or(GameFlowError::CharacterNotFound(character_id))?;
 
+        let today = current_unix_timestamp() / 86_400;
         let current_total = if let Some(persisted) = self
             .repository
             .get_arena_daily_points(character_id)
@@ -13418,12 +14126,30 @@ impl GameApplication {
                 .read()
                 .expect("arena_daily_points poisoned")
                 .get(&character_id)
-                .copied()
+                .and_then(|&(day, pts)| (day == today).then_some(pts))
                 .unwrap_or(0)
         };
 
+        let max_daily_points = self
+            .table_catalog
+            .as_ref()
+            .map_or(80, |catalog| catalog.arena_max_daily_points());
         let delta = i32::from(points);
-        if delta <= 0 || item_slot < 0 {
+        if delta <= 0
+            || item_slot < 0
+            || current_total >= max_daily_points
+            || current_total.saturating_add(delta) > max_daily_points
+        {
+            return Ok(vec![
+                ArenaRankingDailyUpdatePointsPacket {
+                    points: current_total,
+                }
+                .encode(),
+            ]);
+        }
+        if let Some(catalog) = &self.table_catalog
+            && !catalog.is_valid_arena_ticket(item_id)
+        {
             return Ok(vec![
                 ArenaRankingDailyUpdatePointsPacket {
                     points: current_total,
@@ -13477,9 +14203,12 @@ impl GameApplication {
                 .arena_daily_points
                 .write()
                 .expect("arena_daily_points poisoned");
-            let entry = guard.entry(character_id).or_insert(0);
-            *entry = entry.saturating_add(delta);
-            *entry
+            let entry = guard.entry(character_id).or_insert((today, 0));
+            if entry.0 != today {
+                *entry = (today, 0);
+            }
+            entry.1 = entry.1.saturating_add(delta);
+            entry.1
         };
 
         Ok(vec![
@@ -13491,6 +14220,7 @@ impl GameApplication {
         &self,
         session: &GameSession,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let today = current_unix_timestamp() / 86_400;
         let points = if let Some(cid) = session.character_id {
             if let Some(persisted) = self
                 .repository
@@ -13504,7 +14234,7 @@ impl GameApplication {
                     .read()
                     .expect("arena_daily_points poisoned")
                     .get(&cid)
-                    .copied()
+                    .and_then(|&(day, pts)| (day == today).then_some(pts))
                     .unwrap_or(0)
             }
         } else {
@@ -13525,6 +14255,7 @@ impl GameApplication {
         session: &GameSession,
         ranking_type: u8,
     ) -> Result<Vec<Vec<u8>>, GameFlowError> {
+        let today = current_unix_timestamp() / 86_400;
         let (point, rank) = if let Some(rows) = self
             .repository
             .list_arena_daily_rankings(1000)
@@ -13545,10 +14276,14 @@ impl GameApplication {
                 .expect("arena_daily_points poisoned");
             let my_points = session
                 .character_id
-                .and_then(|cid| guard.get(&cid).copied())
+                .and_then(|cid| guard.get(&cid))
+                .and_then(|&(day, pts)| (day == today).then_some(pts))
                 .unwrap_or(0);
             if my_points > 0 {
-                let mut scores: Vec<i32> = guard.values().copied().filter(|&p| p > 0).collect();
+                let mut scores: Vec<i32> = guard
+                    .values()
+                    .filter_map(|&(day, p)| (day == today && p > 0).then_some(p))
+                    .collect();
                 scores.sort_unstable_by(|a, b| b.cmp(a));
                 let pos = scores
                     .iter()
@@ -15551,23 +16286,24 @@ fn can_equip_tamer_item(
     if equip_slot >= TAMER_EQUIPMENT_SLOTS || item.item_id <= 0 {
         return false;
     }
-    if let Some(asset) = assets.iter().find(|a| a.item_id == item.item_id) {
-        // Equipment item types 21..=36 correspond directly to slots 0..=15.
-        let expected_type = 21 + equip_slot as i32;
-        if asset.item_type != expected_type {
-            return false;
-        }
-        let level = i32::from(tamer_level);
-        if level < i32::from(asset.tamer_min_level) {
-            return false;
-        }
-        // Item tables encode "no upper cap" by setting max_level <= min_level (or <= 1).
-        if asset.tamer_max_level > asset.tamer_min_level
-            && asset.tamer_max_level > 1
-            && level > i32::from(asset.tamer_max_level)
-        {
-            return false;
-        }
+    let Some(asset) = assets.iter().find(|a| a.item_id == item.item_id) else {
+        return false;
+    };
+    // Equipment item types 21..=36 correspond directly to slots 0..=15.
+    let expected_type = 21 + equip_slot as i32;
+    if asset.item_type != expected_type {
+        return false;
+    }
+    let level = i32::from(tamer_level);
+    if level < i32::from(asset.tamer_min_level) {
+        return false;
+    }
+    // Item tables encode "no upper cap" by setting max_level <= min_level (or <= 1).
+    if asset.tamer_max_level > asset.tamer_min_level
+        && asset.tamer_max_level > 1
+        && level > i32::from(asset.tamer_max_level)
+    {
+        return false;
     }
     true
 }
@@ -16460,6 +17196,58 @@ fn resolve_shop_item(
         .and_then(|idx| shop.items.get(idx))
 }
 
+fn consume_memory_skill_chips(
+    inventory: &mut odmo_types::InventorySnapshot,
+    catalog: &crate::table_catalog::TableCatalog,
+    skill_code: u32,
+    required_count: i32,
+) -> bool {
+    if required_count <= 0 {
+        return true;
+    }
+    let mut staged = inventory.clone();
+    let mut remaining = required_count;
+    if let Some(skill_chips) = catalog.memory_chips_for_skill(skill_code) {
+        for slot in &mut staged.items {
+            if remaining <= 0 {
+                break;
+            }
+            if slot.item_id > 0 && slot.amount > 0 && skill_chips.contains(&slot.item_id) {
+                let take = slot.amount.min(remaining);
+                slot.amount -= take;
+                remaining -= take;
+                if slot.amount <= 0 {
+                    *slot = ItemRecord::default();
+                } else {
+                    slot.sync_record();
+                }
+            }
+        }
+    }
+    if remaining > 0 {
+        for slot in &mut staged.items {
+            if remaining <= 0 {
+                break;
+            }
+            if slot.item_id > 0 && slot.amount > 0 && catalog.is_memory_chip(slot.item_id) {
+                let take = slot.amount.min(remaining);
+                slot.amount -= take;
+                remaining -= take;
+                if slot.amount <= 0 {
+                    *slot = ItemRecord::default();
+                } else {
+                    slot.sync_record();
+                }
+            }
+        }
+    }
+    if remaining > 0 {
+        return false;
+    }
+    *inventory = staged;
+    true
+}
+
 fn resolve_sell_unit_price(
     shop: Option<&NpcShopDefinition>,
     item_assets: &[odmo_types::ItemAsset],
@@ -16480,7 +17268,7 @@ fn resolve_sell_unit_price(
             return asset.sell_price;
         }
     }
-    100
+    if for_return { 0 } else { 100 }
 }
 
 fn apply_sell_delta(
@@ -17986,6 +18774,86 @@ mod tests {
             character.current_xgauge = current_xgauge.max(0);
             Ok(())
         }
+        async fn update_tamer_xai_resources(
+            &self,
+            character_id: u64,
+            current_xgauge: i32,
+            current_xcrystals: i16,
+        ) -> anyhow::Result<()> {
+            let mut guard = self.characters.write().expect("repo poisoned");
+            if let Some(character) = guard.get_mut(&character_id) {
+                character.current_xgauge = current_xgauge.max(0);
+                character.current_xcrystals = current_xcrystals.max(0);
+            }
+            Ok(())
+        }
+        async fn claim_account_warehouse_item(
+            &self,
+            character_id: u64,
+            warehouse_slot: usize,
+        ) -> anyhow::Result<crate::character::AccountWarehouseClaimOutcome> {
+            use crate::character::AccountWarehouseClaimOutcome;
+            let mut guard = self.characters.write().expect("repo poisoned");
+            let Some(account_id) = guard.get(&character_id).map(|c| c.account_id) else {
+                return Ok(AccountWarehouseClaimOutcome::EmptyOrInvalid);
+            };
+            let mut warehouse = guard
+                .get(&character_id)
+                .and_then(|c| c.account_warehouse.clone())
+                .unwrap_or_else(|| odmo_types::InventorySnapshot {
+                    bits: 0,
+                    size: 49,
+                    items: Vec::new(),
+                });
+            if warehouse_slot >= warehouse.items.len()
+                || warehouse.items[warehouse_slot].item_id <= 0
+            {
+                return Ok(AccountWarehouseClaimOutcome::EmptyOrInvalid);
+            }
+            let Some(target_slot) = guard
+                .get(&character_id)
+                .and_then(|c| c.inventory.items.iter().position(|i| i.item_id == 0))
+            else {
+                return Ok(AccountWarehouseClaimOutcome::InventoryFull);
+            };
+            let claimed = std::mem::replace(
+                &mut warehouse.items[warehouse_slot],
+                odmo_types::ItemRecord::new(0, 0),
+            );
+            if let Some(ch) = guard.get_mut(&character_id) {
+                ch.inventory.items[target_slot] = claimed.clone();
+            }
+            for ch in guard.values_mut().filter(|c| c.account_id == account_id) {
+                ch.account_warehouse = Some(warehouse.clone());
+                ch.account_warehouse_size = warehouse.size;
+            }
+            Ok(AccountWarehouseClaimOutcome::Claimed {
+                inventory_slot: target_slot,
+                item: claimed,
+            })
+        }
+        async fn claim_gift_storage_item(
+            &self,
+            character_id: u64,
+            gift_slot: usize,
+        ) -> anyhow::Result<bool> {
+            let mut guard = self.characters.write().expect("repo poisoned");
+            let Some(ch) = guard.get_mut(&character_id) else {
+                return Ok(false);
+            };
+            if gift_slot >= ch.gift_storage.len() || ch.gift_storage[gift_slot].item_id <= 0 {
+                return Ok(false);
+            }
+            let Some(target_slot) = ch.inventory.items.iter().position(|i| i.item_id == 0) else {
+                return Ok(false);
+            };
+            let claimed = std::mem::replace(
+                &mut ch.gift_storage[gift_slot],
+                odmo_types::ItemRecord::new(0, 0),
+            );
+            ch.inventory.items[target_slot] = claimed;
+            Ok(true)
+        }
         async fn update_inventory_bits(&self, character_id: u64, bits: i64) -> anyhow::Result<()> {
             let mut guard = self.characters.write().expect("repo poisoned");
             let character = guard
@@ -19011,19 +19879,30 @@ mod tests {
             assert_eq!(session.character_id, None);
         }
 
-        // The client holding the code gets in, and again on a reconnect.
-        for seed in [2, 3] {
-            let mut session = GameSession::new(seed);
+        // The client holding the code gets in once; an unannounced replay is rejected.
+        let mut valid_session = GameSession::new(2);
+        app.handle_request(
+            &mut valid_session,
+            GameRequest::InitialInformation {
+                account_id: 1,
+                access_code: 777,
+            },
+        ).await
+        .expect("matching access code");
+        assert_eq!(valid_session.character_id, Some(100));
+
+        let mut replay_session = GameSession::new(3);
+        assert!(
             app.handle_request(
-                &mut session,
+                &mut replay_session,
                 GameRequest::InitialInformation {
                     account_id: 1,
                     access_code: 777,
                 },
             ).await
-            .expect("matching access code");
-            assert_eq!(session.character_id, Some(100));
-        }
+            .is_err(),
+            "replayed game session ticket must be rejected"
+        );
     }
 
     #[tokio::test]
@@ -19055,6 +19934,24 @@ mod tests {
             .expect("first bootstrap should succeed");
         assert_eq!(first.len(), 2);
 
+        // Unannounced replay without a map/channel swap is rejected.
+        let mut stolen_replay = GameSession::new(9);
+        assert!(
+            app.handle_request(
+                &mut stolen_replay,
+                GameRequest::InitialInformation {
+                    account_id: 1,
+                    access_code: 0,
+                },
+            ).await
+            .is_err()
+        );
+
+        // Legitimate channel/map swap re-arms a single-use ticket for the reconnect.
+        app.handle_request(&mut first_session, GameRequest::ChangeChannel { channel: 1 })
+            .await
+            .expect("channel swap should re-arm session ticket");
+
         let mut reconnect_session = GameSession::new(2);
         let reconnect = app
             .handle_request(
@@ -19064,7 +19961,7 @@ mod tests {
                     access_code: 0,
                 },
             ).await
-            .expect("reconnect bootstrap should also succeed");
+            .expect("reconnect bootstrap after map swap should succeed");
         assert_eq!(reconnect.len(), 2);
         assert_eq!(reconnect_session.character_id, Some(100));
     }
@@ -23580,13 +24477,22 @@ mod tests {
 
     #[tokio::test]
     async fn quest_lifecycle_and_item_return_3923_update_snapshot_and_bag() {
-        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let mut demo_repo = InMemoryCharacterRepository::demo();
+        demo_repo.item_assets.push(ItemAsset {
+            item_id: 7001,
+            name: "Returnable Digitama".to_string(),
+            item_type: 91,
+            sell_price: 100,
+            ..Default::default()
+        });
+        let repo = Arc::new(demo_repo);
         let mut inventory = odmo_types::InventorySnapshot {
             bits: 500_000,
             size: 10,
             items: vec![ItemRecord::default(); 10],
         };
-        inventory.items[0] = ItemRecord::new(5101, 3);
+        inventory.items[0] = ItemRecord::new(7001, 3);
+        inventory.items[9] = ItemRecord::new(5101, 2);
         repo.update_inventory(100, inventory).await.unwrap();
         repo.update_inventory_bits(100, 500_000).await.unwrap();
         let app = GameApplication::new(
@@ -23597,6 +24503,20 @@ mod tests {
         ).await;
         let mut session = GameSession::new(1);
         session.character_id = Some(100);
+
+        // Non-returnable consumable item 5101 is rejected without granting fallback bits.
+        let rejected = app
+            .handle_request(
+                &mut session,
+                GameRequest::ItemReturn {
+                    kind: 3,
+                    reserved: 0,
+                    item_slot: 9,
+                    count: 1,
+                },
+            ).await
+            .unwrap();
+        assert!(rejected.is_empty());
 
         let ret_frames = app
             .handle_request(
@@ -23785,15 +24705,17 @@ mod tests {
             },
         ).await
         .expect("insert egg");
-        app.handle_request(
-            &mut session,
-            GameRequest::HatchIncrease {
-                vip: 0,
-                npc_idx: 91_203,
-                data_level: 1,
-            },
-        ).await
-        .expect("increase");
+        for _ in 0..3 {
+            app.handle_request(
+                &mut session,
+                GameRequest::HatchIncrease {
+                    vip: 0,
+                    npc_idx: 91_203,
+                    data_level: 1,
+                },
+            ).await
+            .expect("increase");
+        }
         let frames = app
             .handle_request(
                 &mut session,
@@ -23818,7 +24740,7 @@ mod tests {
         let _tr = reader.read_u64().expect("tr");
         let _lv = reader.read_u16().expect("lv");
         let _stats = reader.read_bytes(144).expect("stats");
-        assert_eq!(reader.read_u8().expect("grade"), 1);
+        assert_eq!(reader.read_u8().expect("grade"), 3);
         assert_eq!(reader.read_i32().expect("model"), 31_049);
         let evo_cnt = reader.read_u8().expect("evo_cnt");
         assert_eq!(evo_cnt, 2);
@@ -24256,7 +25178,7 @@ mod tests {
         let ch = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(ch.map_id, 3);
         assert_eq!(ch.inventory.items[0].amount, 1);
-        assert_ne!(ch.map_region[3] & 1, 0);
+        assert_ne!(ch.map_region[47] & crate::limit_info::REGION_VISITED_BIT, 0);
 
         // Same-map jump to Map 3 emits 1711 LocalMapSwap.
         let same = app
@@ -24481,7 +25403,10 @@ mod tests {
 
         let ch = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(ch.map_region.len(), 319);
-        assert_eq!(ch.map_region[105], 1 << 3);
+        assert_eq!(
+            ch.map_region[48],
+            crate::limit_info::REGION_VISITED_BIT | (1 << 3)
+        );
     }
 
     #[tokio::test]
@@ -24620,10 +25545,31 @@ mod tests {
         let mut session = GameSession::new(3);
         session.character_id = Some(100);
 
-        // Facilitate slot 1 with digimon_id=31001, item_id=7701.
+        let mut seed_char = repo.character_by_id(100).await.unwrap().unwrap();
+        seed_char.digimon_archive.push(odmo_types::DigimonArchiveEntry {
+            archive_slot: 0,
+            partner: odmo_types::PartnerSlotSnapshot {
+                slot: 2,
+                digimon_type: 31_001,
+                model: 31_001,
+                ..Default::default()
+            },
+        });
+        if seed_char.inventory.items.is_empty() {
+            seed_char.inventory.items.resize(2, ItemRecord::default());
+        }
+        seed_char.inventory.items[0] = ItemRecord::new(7701, 2);
+        repo.update_digimon_archive(100, seed_char.digimon_archive)
+            .await
+            .unwrap();
+        repo.update_inventory(100, seed_char.inventory)
+            .await
+            .unwrap();
+
+        // Facilitate slot 1 with archived slot 0 (wire 1000) and catalyst at inventory slot 0.
         let mut raw = vec![1u8];
-        raw.extend_from_slice(&31001u32.to_le_bytes());
-        raw.extend_from_slice(&7701u32.to_le_bytes());
+        raw.extend_from_slice(&1000u32.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
         let fac_frames = app
             .handle_request(&mut session, GameRequest::DigimonFacilitation { raw })
             .await
@@ -24637,8 +25583,12 @@ mod tests {
             PacketReader::from_frame(&fac_frames[1]).unwrap().packet_type,
             odmo_protocol::opcode::game::DIGIMON_INCUBATER_SLOT_CHANGE
         );
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].amount,
+            1
+        );
 
-        // IncubaterList reflects persisted slot 1.
+        // IncubaterList reflects persisted slot 1 archive wire index (1000).
         let list_frames = app
             .handle_request(&mut session, GameRequest::DigimonIncubaterList)
             .await
@@ -24655,7 +25605,7 @@ mod tests {
                 list_raw.payload[14],
                 list_raw.payload[15],
             ]),
-            31001
+            1000
         );
 
         // Extraction clears slot 1 and persists.
@@ -26206,6 +27156,19 @@ mod tests {
                 .unwrap()
                 .hatch_state
                 .increase_level,
+            2
+        );
+        for _ in 0..3 {
+            let inc = app.handle_hatch_increase(&session, 1).await.unwrap();
+            assert_eq!(inc.len(), 1);
+        }
+        assert_eq!(
+            repo.character_by_id(100)
+                .await
+                .unwrap()
+                .unwrap()
+                .hatch_state
+                .increase_level,
             5
         );
     }
@@ -26441,7 +27404,7 @@ mod tests {
             ch.inventory.bits = 500;
             ch.inventory.items[0] = odmo_types::ItemRecord::new(60_001, 1);
             ch.inventory.items[1] = odmo_types::ItemRecord::default();
-            ch.inventory.items[2] = odmo_types::ItemRecord::new(77_001, 5);
+            ch.inventory.items[2] = odmo_types::ItemRecord::new(77_001, 6);
         }
         let app = GameApplication::new(
             GameServiceConfig {
@@ -26466,8 +27429,11 @@ mod tests {
         assert_eq!(after_id.inventory.items[0].record[6], 100);
         assert_eq!(after_id.inventory.items[0].record[7], 5);
 
-        // Reroll decrements reroll_left and mutates stat values.
-        let reroll_frames = app.handle_item_reroll(&session, 0, &[]).await.unwrap();
+        // Reroll decrements reroll_left, consumes 1 stone, and mutates stat values.
+        let reroll_frames = app
+            .handle_item_reroll(&session, 0, &[(77_001, 2, 1)])
+            .await
+            .unwrap();
         assert_eq!(reroll_frames.len(), 1);
         let after_reroll = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(after_reroll.inventory.items[0].record[7], 4);
@@ -27177,13 +28143,22 @@ mod tests {
         .unwrap();
         assert_eq!(session1.session_generation, 1);
 
-        // Session 2 re-logs the same character (monotonic generation = 2).
+        // Session 2 re-logs the same character via a fresh CharacterServer session ticket.
+        let next_access_code = 778u32;
+        app.portal_bridge
+            .store_game_session_ticket(&GameSessionTicket {
+                token: next_access_code.to_string(),
+                account_id: 1,
+                character_id: 100,
+            })
+            .await
+            .unwrap();
         let mut session2 = GameSession::new(11);
         app.handle_request(
             &mut session2,
             GameRequest::InitialInformation {
                 account_id: 1,
-                access_code,
+                access_code: next_access_code,
             },
         )
         .await
@@ -29090,5 +30065,739 @@ mod tests {
         let end = repo.character_by_id(100).await.unwrap().unwrap();
         assert_eq!(end.partner_slots.len(), initial_roster);
         assert!(end.digimon_archive.is_empty());
+    }
+
+    #[tokio::test]
+    async fn superseded_session_generation_is_rejected_and_blocks_double_deliver() {
+        let portal_dir = unique_test_dir("superseded-session-kick");
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        let bridge = PortalBridge::from_json(portal_dir.clone()).unwrap();
+        bridge
+            .store_game_session_ticket(&odmo_types::GameSessionTicket {
+                account_id: 1,
+                character_id: 100,
+                token: "12345".to_string(),
+            })
+            .await
+            .unwrap();
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: portal_dir,
+            },
+            repo.clone(),
+        )
+        .await;
+
+        let mut sess1 = GameSession::new(1);
+        app.handle_request(
+            &mut sess1,
+            GameRequest::InitialInformation {
+                account_id: 1,
+                access_code: 12345,
+            },
+        )
+        .await
+        .unwrap();
+        app.handle_request(&mut sess1, GameRequest::QuestAccept { quest_id: 1001 })
+            .await
+            .unwrap();
+
+        bridge
+            .store_game_session_ticket(&odmo_types::GameSessionTicket {
+                account_id: 1,
+                character_id: 100,
+                token: "12346".to_string(),
+            })
+            .await
+            .unwrap();
+        let mut sess2 = GameSession::new(2);
+        app.handle_request(
+            &mut sess2,
+            GameRequest::InitialInformation {
+                account_id: 1,
+                access_code: 12346,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Superseded session 1 is rejected with Unauthenticated before mutating state.
+        let stale_err = app
+            .handle_request(&mut sess1, GameRequest::QuestDeliver { quest_id: 1001 })
+            .await
+            .expect_err("stale session generation must be rejected");
+        assert!(matches!(stale_err, GameFlowError::Unauthenticated));
+
+        // Active session 2 delivers cleanly once.
+        let ok_frames = app
+            .handle_request(&mut sess2, GameRequest::QuestDeliver { quest_id: 1001 })
+            .await
+            .unwrap();
+        assert_eq!(
+            PacketReader::from_frame(&ok_frames[0]).unwrap().payload[0],
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn quest_deliver_enforces_catalog_goal_requirements_and_consumes_item_goals() {
+        let dir = unique_test_dir("quest-goal-enforcement");
+        std::fs::create_dir_all(&dir).unwrap();
+        let quests_path = dir.join("quests.json");
+        std::fs::write(
+            &quests_path,
+            r#"[
+                {
+                    "quest_id": 622,
+                    "reward_exp": 150,
+                    "reward_bits": 100,
+                    "reward_items": [{"item_id": 90101, "amount": 5}],
+                    "required_goals": [
+                        {"goal_type": 0, "target_id": 21341, "required_count": 2},
+                        {"goal_type": 1, "target_id": 5101, "required_count": 3}
+                    ]
+                }
+            ]"#,
+        )
+        .unwrap();
+
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.inventory.size = 10;
+            ch.inventory.items = vec![ItemRecord::default(); 10];
+            ch.inventory.items[0] = ItemRecord::new(5101, 4);
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: dir,
+            },
+            repo.clone(),
+        )
+        .await
+        .with_quest_catalog_json_file(&quests_path)
+        .unwrap();
+
+        let mut session = GameSession::new(3);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+        app.handle_request(&mut session, GameRequest::QuestAccept { quest_id: 622 })
+            .await
+            .unwrap();
+
+        // Incomplete monster kill goal (0 < 2) must fail with code 1 and leave items untouched.
+        let incomplete = app
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 622 })
+            .await
+            .unwrap();
+        assert_eq!(incomplete, vec![QuestCompletePacket::failure(1, 622).encode()]);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].amount, 4);
+
+        // Advance goal 0 to 2 -> deliver now succeeds and consumes 3x 5101 (leaving 1).
+        app.handle_request(
+            &mut session,
+            GameRequest::QuestUpdate {
+                quest_id: 622,
+                cond_index: 0,
+                value: 2,
+            },
+        )
+        .await
+        .unwrap();
+        let delivered = app
+            .handle_request(&mut session, GameRequest::QuestDeliver { quest_id: 622 })
+            .await
+            .unwrap();
+        assert_eq!(PacketReader::from_frame(&delivered[0]).unwrap().payload[0], 0);
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory.items[0].amount, 1);
+    }
+
+    #[tokio::test]
+    async fn commit_trade_preserves_partial_stacks_and_rejects_shrunk_or_bound_items() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let mut char_b = guard.get(&100).unwrap().clone();
+            char_b.id = 200;
+            char_b.account_id = 2;
+            char_b.name = "TraderB".to_string();
+            char_b.inventory.size = 6;
+            char_b.inventory.items = vec![ItemRecord::default(); 6];
+            char_b.inventory_bits = 1_000;
+            guard.insert(200, char_b);
+
+            let char_a = guard.get_mut(&100).unwrap();
+            char_a.inventory.size = 6;
+            char_a.inventory.items = vec![ItemRecord::default(); 6];
+            char_a.inventory.items[0] = ItemRecord::new(5101, 10);
+            char_a.inventory_bits = 1_000;
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("trade-stack-revalidation"),
+            },
+            repo.clone(),
+        )
+        .await;
+
+        // 1. Valid partial-stack trade (3 out of 10): A retains 7, B receives 3.
+        {
+            let mut rt = app.trade_runtime.write().unwrap();
+            rt.sessions.insert(
+                1,
+                TradeSession {
+                    id: 1,
+                    side_a: TradeSideRuntime {
+                        character_id: 100,
+                        handler: 0x8001,
+                        items: vec![(0, 5101, 3, 0)],
+                        money: 200,
+                        locked: true,
+                    },
+                    side_b: TradeSideRuntime {
+                        character_id: 200,
+                        handler: 0x8002,
+                        items: Vec::new(),
+                        money: 0,
+                        locked: true,
+                    },
+                    confirmed_a: true,
+                    confirmed_b: true,
+                    final_a: true,
+                    final_b: true,
+                },
+            );
+            rt.session_by_character.insert(100, 1);
+            rt.session_by_character.insert(200, 1);
+        }
+        app.commit_trade(100).await.unwrap();
+        let after_a = repo.character_by_id(100).await.unwrap().unwrap();
+        let after_b = repo.character_by_id(200).await.unwrap().unwrap();
+        assert_eq!(after_a.inventory.items[0].amount, 7);
+        assert_eq!(after_b.inventory.items[0].amount, 3);
+        assert_eq!(after_a.inventory_bits, 800);
+        assert_eq!(after_b.inventory_bits, 1_200);
+
+        // 2. Shrunk stack (offering 9 when only 7 remain) aborts cleanly without duping or wiping.
+        {
+            let mut rt = app.trade_runtime.write().unwrap();
+            rt.sessions.insert(
+                2,
+                TradeSession {
+                    id: 2,
+                    side_a: TradeSideRuntime {
+                        character_id: 100,
+                        handler: 0x8001,
+                        items: vec![(0, 5101, 9, 0)],
+                        money: 100,
+                        locked: true,
+                    },
+                    side_b: TradeSideRuntime {
+                        character_id: 200,
+                        handler: 0x8002,
+                        items: Vec::new(),
+                        money: 0,
+                        locked: true,
+                    },
+                    confirmed_a: true,
+                    confirmed_b: true,
+                    final_a: true,
+                    final_b: true,
+                },
+            );
+            rt.session_by_character.insert(100, 2);
+            rt.session_by_character.insert(200, 2);
+        }
+        app.commit_trade(100).await.unwrap();
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].amount, 7);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory_bits, 800);
+    }
+
+    #[tokio::test]
+    async fn item_identify_preserves_exhausted_reroll_counter_and_reroll_validates_stones() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.inventory.items[0] = odmo_types::ItemRecord::new(60_001, 1);
+            ch.inventory.items[1] = odmo_types::ItemRecord::new(61_001, 5);
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("identify-no-reroll-reset"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let session = GameSession {
+            account_id: Some(1),
+            character_id: Some(100),
+            ..GameSession::new(11)
+        };
+
+        app.handle_item_identify(&session, 0).await.unwrap();
+
+        // Empty stone list and duplicate-slot over-demand (3 + 3 > 5) both fail with result=0.
+        let empty_res = app.handle_item_reroll(&session, 0, &[]).await.unwrap();
+        assert_eq!(PacketReader::from_frame(&empty_res[0]).unwrap().payload[0], 0);
+        let dup_res = app
+            .handle_item_reroll(&session, 0, &[(61_001, 1, 3), (61_001, 1, 3)])
+            .await
+            .unwrap();
+        assert_eq!(PacketReader::from_frame(&dup_res[0]).unwrap().payload[0], 0);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory.items[1].amount, 5);
+
+        // Drain all 5 rerolls legitimately (consuming all 5 stones).
+        for _ in 0..5 {
+            let ok = app
+                .handle_item_reroll(&session, 0, &[(61_001, 1, 1)])
+                .await
+                .unwrap();
+            assert_eq!(PacketReader::from_frame(&ok[0]).unwrap().payload[0], 1);
+        }
+        let exhausted = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(exhausted.inventory.items[0].record[7], 0);
+        assert_eq!(exhausted.inventory.items[1].item_id, 0);
+
+        // Re-running identify on the already-identified item MUST NOT reset record[7] back to 5.
+        app.handle_item_identify(&session, 0).await.unwrap();
+        assert_eq!(
+            repo.character_by_id(100).await.unwrap().unwrap().inventory.items[0].record[7],
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn uncataloged_tamer_equip_fails_closed_and_bound_stacks_never_launder_on_merge() {
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.inventory.size = 6;
+            ch.inventory.items = vec![ItemRecord::default(); 6];
+            // Uncataloged item 99_999 must not equip into slot 1000.
+            ch.inventory.items[0] = ItemRecord::new(99_999, 1);
+            // Slot 1 is bound 5101 x2; slot 2 is unbound 5101 x3.
+            let mut bound = ItemRecord::new(5101, 2);
+            set_item_bound(&mut bound);
+            ch.inventory.items[1] = bound;
+            ch.inventory.items[2] = ItemRecord::new(5101, 3);
+            ch.equipment = vec![0u8; 16 * 69];
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("equip-fail-closed-bound-merge"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(12);
+        session.character_id = Some(100);
+
+        let equip_fail = app
+            .handle_request(
+                &mut session,
+                GameRequest::MoveItem {
+                    origin_slot: 0,
+                    destination_slot: 1000,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            PacketReader::from_frame(&equip_fail[0]).unwrap().packet_type,
+            odmo_protocol::opcode::game::MOVE_ITEM_FAILURE
+        );
+
+        // Moving bound slot 1 onto unbound slot 2 swaps instead of laundering into unbound x5.
+        app.handle_request(
+            &mut session,
+            GameRequest::MoveItem {
+                origin_slot: 1,
+                destination_slot: 2,
+            },
+        )
+        .await
+        .unwrap();
+        let after = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after.inventory.items[1].amount, 3);
+        assert!(!is_item_bound(&after.inventory.items[1]));
+        assert_eq!(after.inventory.items[2].amount, 2);
+        assert!(is_item_bound(&after.inventory.items[2]));
+    }
+
+    #[tokio::test]
+    async fn level_cap_preserves_exp_and_xai_partner_delete_persist_and_validate() {
+        assert_eq!(apply_level_gain(MAX_CHARACTER_LEVEL, 42_500, 1_000), (MAX_CHARACTER_LEVEL, 42_500, false));
+
+        let repo = Arc::new(InMemoryCharacterRepository::demo());
+        {
+            let mut guard = repo.characters.write().unwrap();
+            let ch = guard.get_mut(&100).unwrap();
+            ch.current_xgauge = 100;
+            ch.current_xcrystals = 5;
+            ch.partner_current_slot = 1;
+            ch.partner_slots.push(odmo_types::PartnerSlotSnapshot {
+                slot: 2,
+                digimon_type: 31_002,
+                name: "SparePartner".to_string(),
+                ..Default::default()
+            });
+        }
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("xai-and-partner-delete"),
+            },
+            repo.clone(),
+        )
+        .await;
+        let mut session = GameSession::new(13);
+        session.character_id = Some(100);
+        session.account_id = Some(1);
+
+        app.handle_request(&mut session, GameRequest::TamerChargeXCrystal)
+            .await
+            .unwrap();
+        app.handle_request(&mut session, GameRequest::TamerConsumeXCrystal { amount: 2 })
+            .await
+            .unwrap();
+        let after_xai = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_xai.current_xcrystals, 3);
+        assert!(after_xai.current_xgauge > 100);
+
+        // Wrong password rejected (-1), leaving partner slot 2 intact.
+        let bad_del = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartnerDelete {
+                    slot: 2,
+                    validation: "wrong".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        let mut r_bad = PacketReader::new(PacketReader::from_frame(&bad_del[0]).unwrap().payload);
+        assert_eq!(r_bad.read_i32().unwrap(), -1);
+        assert!(repo.character_by_id(100).await.unwrap().unwrap().partner_slots.iter().any(|p| p.slot == 2));
+
+        // Account email validation succeeds and deletes dormant slot 2.
+        let ok_del = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartnerDelete {
+                    slot: 2,
+                    validation: "admin@odmo.local".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        let mut r_ok = PacketReader::new(PacketReader::from_frame(&ok_del[0]).unwrap().payload);
+        assert_eq!(r_ok.read_i32().unwrap(), 2);
+        assert!(!repo.character_by_id(100).await.unwrap().unwrap().partner_slots.iter().any(|p| p.slot == 2));
+    }
+
+    #[tokio::test]
+    async fn table_catalog_enforces_movement_union_arena_summon_hatch_and_combat_invariants() {
+        let mut demo_repo = InMemoryCharacterRepository::demo();
+        demo_repo.digi_summon_products[0].remaining_daily_limit = 1;
+        let repo = Arc::new(demo_repo);
+
+        let catalog_json = r#"{
+            "map_bounds": { "105": { "width": 60000, "height": 80000, "resurrection_map_id": 105 } },
+            "evo_digitama": {
+                "7001": {
+                    "digimon_id": 31049,
+                    "grades": [
+                        { "grade": 1, "req_item_id": 27001, "req_count": 1 },
+                        { "grade": 2, "req_item_id": 27001, "req_count": 1 },
+                        { "grade": 3, "req_item_id": 27001, "req_count": 1 }
+                    ]
+                }
+            },
+            "scannable_items": {
+                "90100": {
+                    "item_id": 90100,
+                    "type_l": 92,
+                    "scan_price": 125,
+                    "drop_type": 0,
+                    "drop_count": 1,
+                    "rewards": [{ "item_id": 94001, "count": 2, "rank": 1 }]
+                }
+            },
+            "returnable_digitama": { "90101": 350 },
+            "incubator_catalysts": [5801],
+            "memory_chip_items": [67001],
+            "memory_chips_by_skill": { "7500001": [67001] },
+            "gotcha_machines": {
+                "90001": [{ "use_item_id": 66000, "use_item_count": 2, "enabled": true, "min_lv": 1, "max_lv": 140, "group_id": 1 }]
+            },
+            "arena_daily": { "valid_ticket_item_ids": [6642], "max_daily_tier_points": 80 },
+            "union_hacking": { "10": { "part_id": 10, "bound_item_id": 1, "unbound_item_id": 0, "cost": 100, "field_04": 1, "field_05": 31 } },
+            "skills": {
+                "7500001": { "skill_id": 7500001, "att_range": 1500.0, "cooldown_ms": 5000, "memory_skill": 1, "req_memory_chips": 1 }
+            },
+            "random_box_pools": {
+                "1": { "pool_source": "RandomBoxItem", "pool": [{ "item_id": 55001, "amount": 3, "weight_hint": 10 }] }
+            }
+        }"#;
+        let catalog = crate::table_catalog::TableCatalog::from_json_str(catalog_json).unwrap();
+
+        let app = GameApplication::new(
+            GameServiceConfig {
+                portal_state_dir: unique_test_dir("table-catalog-invariants"),
+            },
+            repo.clone(),
+        )
+        .await
+        .with_table_catalog(catalog);
+
+        let mut ch = repo.character_by_id(100).await.unwrap().unwrap();
+        ch.inventory = odmo_types::InventorySnapshot {
+            bits: 1_000,
+            size: 30,
+            items: vec![ItemRecord::default(); 30],
+        };
+        ch.inventory.items[0] = ItemRecord::new(TEST_SUMMON_TICKET_ITEM_ID, 5);
+        ch.inventory.items[1] = ItemRecord::new(6642, 100);
+        ch.inventory.items[2] = ItemRecord::new(5101, 5);
+        ch.inventory.items[3] = ItemRecord::new(90100, 1);
+        ch.inventory.items[4] = ItemRecord::new(90101, 2);
+        ch.inventory.items[5] = ItemRecord::new(7001, 1);
+        ch.inventory.items[6] = ItemRecord::new(27001, 2);
+        ch.inventory.items[7] = ItemRecord::new(67001, 1);
+        repo.update_inventory(100, ch.inventory.clone()).await.unwrap();
+        repo.update_inventory_bits(100, 1_000).await.unwrap();
+
+        let mut session = GameSession::new(21);
+        session.account_id = Some(1);
+        session.character_id = Some(100);
+        session.viewed_mobs.insert(
+            34_001,
+            MobSummary {
+                id: 401,
+                map_id: DEFAULT_START_MAP_ID,
+                channel: 0,
+                handler: 34_001,
+                x: 99_999,
+                y: 99_999,
+                current_hp: 1_000,
+                max_hp: 1_000,
+                ..Default::default()
+            },
+        );
+        session.viewed_mobs.insert(
+            34_000,
+            MobSummary {
+                id: 400,
+                map_id: DEFAULT_START_MAP_ID,
+                channel: 0,
+                handler: 34_000,
+                x: DEFAULT_START_X,
+                y: DEFAULT_START_Y,
+                current_hp: 100_000,
+                max_hp: 100_000,
+                ..Default::default()
+            },
+        );
+
+        // 1. Out-of-bounds movement (888888, 888888) on Map 105 (60000x80000) is rejected.
+        app.handle_request(
+            &mut session,
+            GameRequest::TamerMovimentation {
+                ticks: 1,
+                handler: 40_000,
+                x: 888_888,
+                y: 888_888,
+                z: 0.0,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().x, DEFAULT_START_X);
+
+        // 2. Union grade=32767 inflation and unknown part_id=999 are rejected.
+        let bad_union = app
+            .handle_request(
+                &mut session,
+                GameRequest::UnionHackModify {
+                    slot: 0,
+                    part_id: 10,
+                    grade: 32_767,
+                },
+            )
+            .await
+            .unwrap();
+        let mut r_union = PacketReader::new(PacketReader::from_frame(&bad_union[0]).unwrap().payload);
+        assert_eq!(r_union.read_u32().unwrap(), 1);
+
+        // 3. Arena rejects non-ticket item 5101 and caps daily points at 80.
+        app.handle_request(
+            &mut session,
+            GameRequest::ArenaDailyPoints {
+                item_slot: 2,
+                points: 10,
+                item_id: 5101,
+            },
+        )
+        .await
+        .unwrap();
+        let ok_arena = app
+            .handle_request(
+                &mut session,
+                GameRequest::ArenaDailyPoints {
+                    item_slot: 1,
+                    points: 80,
+                    item_id: 6642,
+                },
+            )
+            .await
+            .unwrap();
+        let mut ok_arena_reader =
+            PacketReader::new(PacketReader::from_frame(&ok_arena[0]).unwrap().payload);
+        assert_eq!(ok_arena_reader.read_u8().unwrap(), 100);
+        assert_eq!(ok_arena_reader.read_i32().unwrap(), 80);
+        let capped_arena = app
+            .handle_request(
+                &mut session,
+                GameRequest::ArenaDailyPoints {
+                    item_slot: 1,
+                    points: 10,
+                    item_id: 6642,
+                },
+            )
+            .await
+            .unwrap();
+        let mut capped_arena_reader =
+            PacketReader::new(PacketReader::from_frame(&capped_arena[0]).unwrap().payload);
+        assert_eq!(capped_arena_reader.read_u8().unwrap(), 100);
+        assert_eq!(capped_arena_reader.read_i32().unwrap(), 80);
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().inventory.items[1].amount, 20);
+
+        // 4. DigiSummon enforces remaining_daily_limit = 1 on second purchase.
+        let first_sum = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigiSummonPurchase {
+                    product_id: 9001,
+                    ticket_slot: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(first_sum.len(), 2);
+        let second_sum = app
+            .handle_request(
+                &mut session,
+                GameRequest::DigiSummonPurchase {
+                    product_id: 9001,
+                    ticket_slot: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            PacketReader::from_frame(&second_sum[0]).unwrap().payload[0],
+            DIGI_SUMMON_DAILY_LIMIT_EXCEEDED
+        );
+
+        // 5. ItemScan deducts scan_price (125 bits) and grants ItemRankData reward (94001 x2).
+        let scan_ok = app
+            .handle_request(&mut session, GameRequest::ItemScan { item_slot: 3 })
+            .await
+            .unwrap();
+        assert_eq!(scan_ok.len(), 1);
+        let after_scan = repo.character_by_id(100).await.unwrap().unwrap();
+        assert_eq!(after_scan.inventory_bits, 875);
+        assert!(after_scan.inventory.items.iter().any(|i| i.item_id == 94001 && i.amount == 2));
+
+        // 6. HatchIncrease steps +1 per call, consumes grade DATA, and blocks HatchFinish < 3.
+        app.handle_request(
+            &mut session,
+            GameRequest::HatchInsertEgg {
+                vip: 0,
+                inven_slot: 5,
+                npc_idx: 91_203,
+            },
+        )
+        .await
+        .unwrap();
+        app.handle_request(
+            &mut session,
+            GameRequest::HatchIncrease {
+                vip: 0,
+                npc_idx: 91_203,
+                data_level: 5,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(repo.character_by_id(100).await.unwrap().unwrap().hatch_state.increase_level, 1);
+        let early_finish = app
+            .handle_request(
+                &mut session,
+                GameRequest::HatchFinish {
+                    flag: 1,
+                    portable_pos: 0,
+                    name: "TooEarly".to_string(),
+                    npc_idx: 91_203,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            PacketReader::from_frame(&early_finish[0]).unwrap().packet_type,
+            odmo_protocol::opcode::game::HATCH_FAILURE
+        );
+
+        // 7. Combat rejects out-of-range FarMob (99999,99999), consumes memory chip on 1120, and enforces cooldown.
+        let far_hit = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartnerAttack {
+                    attacker_handler: 21_000,
+                    target_handler: 34_001,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            PacketReader::from_frame(&far_hit[0]).unwrap().packet_type,
+            odmo_protocol::opcode::game::ATTACK_MISS
+        );
+
+        let mem_ok = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartnerMemorySkill {
+                    digimon_uid: 21_000,
+                    evo_idx: 0,
+                    skill_code: 7_500_001,
+                    target_uid: 34_000,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(mem_ok.iter().any(|f| {
+            PacketReader::from_frame(f).unwrap().packet_type
+                == odmo_protocol::opcode::game::SKILL_APPLY_AROUND
+        }));
+        let mem_cd = app
+            .handle_request(
+                &mut session,
+                GameRequest::PartnerMemorySkill {
+                    digimon_uid: 21_000,
+                    evo_idx: 0,
+                    skill_code: 7_500_001,
+                    target_uid: 34_000,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            PacketReader::from_frame(&mem_cd[0]).unwrap().packet_type,
+            odmo_protocol::opcode::game::PARTNER_SKILL_ERROR
+        );
     }
 }

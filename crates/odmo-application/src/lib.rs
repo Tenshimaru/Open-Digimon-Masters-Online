@@ -5,8 +5,10 @@ pub mod cycle16_notices;
 pub mod game;
 pub use game::Feature14Repository;
 mod jump_booster;
+pub mod limit_info;
 pub mod map_departure;
 pub mod portal;
+pub mod table_catalog;
 
 pub fn bootstrap_message() -> &'static str {
     "odmo application layer"
@@ -117,9 +119,7 @@ impl OnlineMapState {
         &self,
         account_id: u64,
     ) -> Option<odmo_types::GameSessionTicket> {
-        self.game_session_tickets
-            .get(&account_id)
-            .map(|entry| entry.value().clone())
+        self.game_session_tickets.remove(&account_id).map(|(_, v)| v)
     }
 }
 

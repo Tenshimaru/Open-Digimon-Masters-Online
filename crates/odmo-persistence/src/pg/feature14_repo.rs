@@ -211,6 +211,15 @@ impl Feature14Repository for PgRepository {
                         .into_iter()
                         .map(|item| (item.item_id, item.amount))
                         .collect(),
+                    required_goals: entry
+                        .required_goals
+                        .into_iter()
+                        .map(|g| odmo_application::game::QuestGoalRequirement {
+                            goal_type: g.goal_type,
+                            target_id: g.target_id,
+                            required_count: g.required_count,
+                        })
+                        .collect(),
                 }),
         )
     }
@@ -226,8 +235,13 @@ impl PgRepository {
             "INSERT INTO character_arena_daily_points (character_id, points, updated_at)
              VALUES ($1, GREATEST($2, 0), NOW())
              ON CONFLICT (character_id)
-             DO UPDATE SET points = character_arena_daily_points.points + GREATEST($2, 0),
-                           updated_at = NOW()
+             DO UPDATE SET points = CASE
+                 WHEN (character_arena_daily_points.updated_at AT TIME ZONE 'UTC')::date
+                    = (NOW() AT TIME ZONE 'UTC')::date
+                 THEN character_arena_daily_points.points + GREATEST($2, 0)
+                 ELSE GREATEST($2, 0)
+             END,
+             updated_at = NOW()
              RETURNING points",
         )
         .bind(character_id as i64)
@@ -239,7 +253,10 @@ impl PgRepository {
 
     pub async fn get_arena_daily_points(&self, character_id: u64) -> anyhow::Result<i32> {
         let points: Option<i32> = sqlx::query_scalar(
-            "SELECT points FROM character_arena_daily_points WHERE character_id = $1",
+            "SELECT points
+             FROM character_arena_daily_points
+             WHERE character_id = $1
+               AND (updated_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date",
         )
         .bind(character_id as i64)
         .fetch_optional(&self.pool)
@@ -252,6 +269,7 @@ impl PgRepository {
             "SELECT character_id, points
              FROM character_arena_daily_points
              WHERE points > 0
+               AND (updated_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date
              ORDER BY points DESC, character_id ASC
              LIMIT $1",
         )

@@ -29,6 +29,16 @@ pub struct CharacterServiceConfig {
     pub portal_state_dir: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountWarehouseClaimOutcome {
+    EmptyOrInvalid,
+    InventoryFull,
+    Claimed {
+        inventory_slot: usize,
+        item: odmo_types::ItemRecord,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct CharacterSession {
     pub handshake_seed: i16,
@@ -295,6 +305,16 @@ pub trait CharacterRepository: Send + Sync {
         Ok(())
     }
 
+    /// Persist the character's XAI gauge and crystal counters together.
+    async fn update_tamer_xai_resources(
+        &self,
+        _character_id: u64,
+        _current_xgauge: i32,
+        _current_xcrystals: i16,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Replace the character's bits balance.
     async fn update_inventory_bits(&self, _character_id: u64, _bits: i64) -> anyhow::Result<()> {
         Ok(())
@@ -349,6 +369,24 @@ pub trait CharacterRepository: Send + Sync {
         _items: Vec<odmo_types::ItemRecord>,
     ) -> anyhow::Result<()> {
         Ok(())
+    }
+
+    /// Atomically claim one item from the account cash warehouse into the first empty inventory slot.
+    async fn claim_account_warehouse_item(
+        &self,
+        _character_id: u64,
+        _warehouse_slot: usize,
+    ) -> anyhow::Result<AccountWarehouseClaimOutcome> {
+        Ok(AccountWarehouseClaimOutcome::EmptyOrInvalid)
+    }
+
+    /// Atomically claim one item from gift storage into the first empty inventory slot.
+    async fn claim_gift_storage_item(
+        &self,
+        _character_id: u64,
+        _gift_slot: usize,
+    ) -> anyhow::Result<bool> {
+        Ok(false)
     }
 
     /// Replace the character's NPC repurchase log.

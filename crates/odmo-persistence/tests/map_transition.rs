@@ -1020,7 +1020,7 @@ async fn pg_jump_booster_rolls_back_inventory_and_location_on_presence_delete_fa
         ),
         (19_981, 14_501, 0.0)
     );
-    assert_eq!(committed.map_region[3] & 1, 1);
+    assert_eq!(committed.map_region[47] & 0x80, 0x80);
     assert!(!session.registered_map_presence);
     assert!(
         store
@@ -1119,7 +1119,7 @@ async fn json_jump_booster_replacement_failure_preserves_inventory_location_and_
         (persisted.map_id, persisted.x, persisted.y),
         (3, 19_981, 14_501)
     );
-    assert_eq!(persisted.map_region[3] & 1, 1);
+    assert_eq!(persisted.map_region[47] & 0x80, 0x80);
     assert!(
         bridge
             .load_map_presence(before.map_id, before.channel)
@@ -1942,6 +1942,7 @@ async fn pg_game_app_quest_deliver_grants_db_catalog_rewards() -> anyhow::Result
             item_id: 90101,
             amount: 4,
         }],
+        required_goals: Vec::new(),
     }])
     .await?;
 
@@ -2105,6 +2106,7 @@ async fn pg_concurrent_arena_increments_catalog_upserts_and_stale_disconnect_str
             item_id: 90_101,
             amount: 2,
         }],
+        required_goals: Vec::new(),
     }];
     let (p1, p2, q1, q2) = tokio::join!(
         repo.upsert_portals(&portals),
@@ -2405,6 +2407,7 @@ async fn pg_bulk_886_portals_and_500_quests_transactional_upsert_and_lookup_scal
                 item_id: 90_101,
                 amount: (idx % 5) + 1,
             }],
+            required_goals: Vec::new(),
         })
         .collect();
 

@@ -1944,6 +1944,25 @@ impl CharacterRepository for PgRepository {
         }.await
     }
 
+    async fn update_tamer_xai_resources(
+        &self,
+        character_id: u64,
+        current_xgauge: i32,
+        current_xcrystals: i16,
+    ) -> anyhow::Result<()> {
+        let pool = self.pool().clone();
+        let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
+        sqlx::query(
+            "UPDATE characters SET xgauge = GREATEST($1, 0), xcrystals = GREATEST($2, 0) WHERE id = $3",
+        )
+        .bind(current_xgauge)
+        .bind(current_xcrystals)
+        .bind(character_id_i64)
+        .execute(&pool)
+        .await?;
+        Ok(())
+    }
+
     async fn update_inventory_bits(&self, character_id: u64, bits: i64) -> anyhow::Result<()> {
         let pool = self.pool().clone();
         let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
@@ -2112,6 +2131,109 @@ impl CharacterRepository for PgRepository {
             .await?;
             Ok(())
         }.await
+    }
+
+    async fn claim_account_warehouse_item(
+        &self,
+        character_id: u64,
+        warehouse_slot: usize,
+    ) -> anyhow::Result<odmo_application::character::AccountWarehouseClaimOutcome> {
+        use odmo_application::character::AccountWarehouseClaimOutcome;
+        let pool = self.pool().clone();
+        let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
+        let mut tx = pool.begin().await?;
+        let row: Option<(i64, serde_json::Value, serde_json::Value)> = sqlx::query_as(
+            "SELECT account_id, inventory, account_warehouse FROM characters WHERE id = $1 FOR UPDATE",
+        )
+        .bind(character_id_i64)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((account_id_i64, inv_raw, awh_raw)) = row else {
+            return Ok(AccountWarehouseClaimOutcome::EmptyOrInvalid);
+        };
+        let mut inventory: InventorySnapshot =
+            decode_jsonb(inv_raw, "characters", "inventory", character_id_i64)?;
+        let mut warehouse: InventorySnapshot = if awh_raw.is_null() {
+            InventorySnapshot {
+                bits: 0,
+                size: 49,
+                items: Vec::new(),
+            }
+        } else {
+            decode_jsonb(awh_raw, "characters", "account_warehouse", character_id_i64)?
+        };
+        if warehouse_slot >= warehouse.items.len() || warehouse.items[warehouse_slot].item_id <= 0 {
+            return Ok(AccountWarehouseClaimOutcome::EmptyOrInvalid);
+        }
+        let Some(target_slot) = inventory.items.iter().position(|i| i.item_id == 0) else {
+            return Ok(AccountWarehouseClaimOutcome::InventoryFull);
+        };
+        let claimed = std::mem::replace(
+            &mut warehouse.items[warehouse_slot],
+            ItemRecord::new(0, 0),
+        );
+        inventory.items[target_slot] = claimed.clone();
+        let inv_json = serde_json::to_value(&inventory)?;
+        let awh_json = serde_json::to_value(&warehouse)?;
+        sqlx::query("UPDATE characters SET inventory = $1 WHERE id = $2")
+            .bind(&inv_json)
+            .bind(character_id_i64)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE characters SET account_warehouse = $1 WHERE account_id = $2")
+            .bind(&awh_json)
+            .bind(account_id_i64)
+            .execute(&mut *tx)
+            .await?;
+        sync_character_container(&mut tx, character_id_i64, 0, &inventory).await?;
+        sync_account_warehouse(&mut tx, character_id_i64, &warehouse).await?;
+        tx.commit().await?;
+        Ok(AccountWarehouseClaimOutcome::Claimed {
+            inventory_slot: target_slot,
+            item: claimed,
+        })
+    }
+
+    async fn claim_gift_storage_item(
+        &self,
+        character_id: u64,
+        gift_slot: usize,
+    ) -> anyhow::Result<bool> {
+        let pool = self.pool().clone();
+        let character_id_i64 = u64_to_i64(character_id, "characters.id")?;
+        let mut tx = pool.begin().await?;
+        let row: Option<(serde_json::Value, serde_json::Value)> = sqlx::query_as(
+            "SELECT inventory, gift_storage FROM characters WHERE id = $1 FOR UPDATE",
+        )
+        .bind(character_id_i64)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((inv_raw, gift_raw)) = row else {
+            return Ok(false);
+        };
+        let mut inventory: InventorySnapshot =
+            decode_jsonb(inv_raw, "characters", "inventory", character_id_i64)?;
+        let mut gifts: Vec<ItemRecord> =
+            decode_jsonb(gift_raw, "characters", "gift_storage", character_id_i64)?;
+        if gift_slot >= gifts.len() || gifts[gift_slot].item_id <= 0 {
+            return Ok(false);
+        }
+        let Some(target_slot) = inventory.items.iter().position(|i| i.item_id == 0) else {
+            return Ok(false);
+        };
+        let claimed = std::mem::replace(&mut gifts[gift_slot], ItemRecord::new(0, 0));
+        inventory.items[target_slot] = claimed;
+        let inv_json = serde_json::to_value(&inventory)?;
+        let gifts_json = serde_json::to_value(&gifts)?;
+        sqlx::query("UPDATE characters SET inventory = $1, gift_storage = $2 WHERE id = $3")
+            .bind(&inv_json)
+            .bind(&gifts_json)
+            .bind(character_id_i64)
+            .execute(&mut *tx)
+            .await?;
+        sync_character_container(&mut tx, character_id_i64, 0, &inventory).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     async fn update_npc_repurchase_log(

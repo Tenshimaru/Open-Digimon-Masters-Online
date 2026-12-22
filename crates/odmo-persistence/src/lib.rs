@@ -1225,6 +1225,18 @@ impl CharacterRepository for JsonRepository {
         })
     }
 
+    async fn update_tamer_xai_resources(
+        &self,
+        character_id: u64,
+        current_xgauge: i32,
+        current_xcrystals: i16,
+    ) -> anyhow::Result<()> {
+        self.mutate_character(character_id, |c| {
+            c.current_xgauge = current_xgauge.max(0);
+            c.current_xcrystals = current_xcrystals.max(0);
+        })
+    }
+
     async fn update_inventory_bits(&self, character_id: u64, bits: i64) -> anyhow::Result<()> {
         self.mutate_character(character_id, |c| {
             c.inventory_bits = bits.max(0);
@@ -1276,6 +1288,93 @@ impl CharacterRepository for JsonRepository {
         items: Vec<odmo_types::ItemRecord>,
     ) -> anyhow::Result<()> {
         self.mutate_character(character_id, |c| c.gift_storage = items)
+    }
+
+    async fn claim_account_warehouse_item(
+        &self,
+        character_id: u64,
+        warehouse_slot: usize,
+    ) -> anyhow::Result<odmo_application::character::AccountWarehouseClaimOutcome> {
+        use odmo_application::character::AccountWarehouseClaimOutcome;
+        let mut state = self.state.write().expect("repository poisoned");
+        let target_account_id = state
+            .characters_by_account
+            .iter()
+            .find_map(|(acc_id, chars)| {
+                chars
+                    .iter()
+                    .any(|c| c.id == character_id)
+                    .then_some(*acc_id)
+            });
+        let Some(acc_id) = target_account_id else {
+            return Ok(AccountWarehouseClaimOutcome::EmptyOrInvalid);
+        };
+        let Some(characters) = state.characters_by_account.get_mut(&acc_id) else {
+            return Ok(AccountWarehouseClaimOutcome::EmptyOrInvalid);
+        };
+        let Some(ch_pos) = characters.iter().position(|c| c.id == character_id) else {
+            return Ok(AccountWarehouseClaimOutcome::EmptyOrInvalid);
+        };
+        let mut warehouse = characters[ch_pos]
+            .account_warehouse
+            .clone()
+            .unwrap_or_else(|| odmo_types::InventorySnapshot {
+                bits: 0,
+                size: 49,
+                items: Vec::new(),
+            });
+        if warehouse_slot >= warehouse.items.len() || warehouse.items[warehouse_slot].item_id <= 0 {
+            return Ok(AccountWarehouseClaimOutcome::EmptyOrInvalid);
+        }
+        let Some(target_slot) = characters[ch_pos]
+            .inventory
+            .items
+            .iter()
+            .position(|i| i.item_id == 0)
+        else {
+            return Ok(AccountWarehouseClaimOutcome::InventoryFull);
+        };
+        let claimed = std::mem::replace(
+            &mut warehouse.items[warehouse_slot],
+            odmo_types::ItemRecord::new(0, 0),
+        );
+        characters[ch_pos].inventory.items[target_slot] = claimed.clone();
+        for ch in characters.iter_mut() {
+            ch.account_warehouse = Some(warehouse.clone());
+            ch.account_warehouse_size = warehouse.size;
+        }
+        self.persist(&state)?;
+        Ok(AccountWarehouseClaimOutcome::Claimed {
+            inventory_slot: target_slot,
+            item: claimed,
+        })
+    }
+
+    async fn claim_gift_storage_item(
+        &self,
+        character_id: u64,
+        gift_slot: usize,
+    ) -> anyhow::Result<bool> {
+        let mut state = self.state.write().expect("repository poisoned");
+        for characters in state.characters_by_account.values_mut() {
+            if let Some(ch) = characters.iter_mut().find(|c| c.id == character_id) {
+                if gift_slot >= ch.gift_storage.len() || ch.gift_storage[gift_slot].item_id <= 0 {
+                    return Ok(false);
+                }
+                let Some(target_slot) = ch.inventory.items.iter().position(|i| i.item_id == 0)
+                else {
+                    return Ok(false);
+                };
+                let claimed = std::mem::replace(
+                    &mut ch.gift_storage[gift_slot],
+                    odmo_types::ItemRecord::new(0, 0),
+                );
+                ch.inventory.items[target_slot] = claimed;
+                self.persist(&state)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     async fn update_npc_repurchase_log(

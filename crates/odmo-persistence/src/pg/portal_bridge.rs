@@ -95,26 +95,26 @@ impl PortalStore for PgPortalStore {
         Ok(())
     }
 
-    /// Reads the active game session ticket non-destructively (refreshing `created_at`
-    /// so map-swap reconnects reuse the same access code until replaced or TTL-pruned).
+    /// Consumes and removes the active game session ticket so replayed entry
+    /// requests cannot reuse an already-redeemed token.
     async fn consume_game_session_ticket(
         &self,
         account_id: AccountId,
     ) -> anyhow::Result<Option<GameSessionTicket>> {
         let account_id_i64 = u64_to_i64(account_id, "game_session_tickets.account_id")?;
-        let row = sqlx::query!(
-            "UPDATE game_session_tickets SET created_at = NOW() \
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "DELETE FROM game_session_tickets \
              WHERE account_id = $1 RETURNING token, character_id",
-            account_id_i64
         )
+        .bind(account_id_i64)
         .fetch_optional(&self.pool)
         .await?;
 
         match row {
-            Some(r) => Ok(Some(GameSessionTicket {
-                token: r.token,
+            Some((token, character_id)) => Ok(Some(GameSessionTicket {
+                token,
                 account_id,
-                character_id: i64_to_u64(r.character_id, "game_session_tickets.character_id")?,
+                character_id: i64_to_u64(character_id, "game_session_tickets.character_id")?,
             })),
             None => Ok(None),
         }
