@@ -2,10 +2,10 @@
 mod support;
 
 use odmo_application::character::CharacterRepository;
-use odmo_application::game::GuildRepository;
+use odmo_application::game::{DropCollectionResult, GuildRepository, MapDropRepository};
 use odmo_persistence::pg::PgRepository;
 use odmo_types::{
-    GuildAuthoritySnapshot, GuildHistoricEntry, GuildMemberSnapshot, GuildSnapshot,
+    DropSummary, GuildAuthoritySnapshot, GuildHistoricEntry, GuildMemberSnapshot, GuildSnapshot,
     InProgressQuest, InventorySnapshot, ItemRecord, PartnerSlotSnapshot, QuestProgressSnapshot,
     SealListSnapshot, SealRecord,
 };
@@ -215,5 +215,114 @@ async fn normalized_tables_hydrate_character_and_guild_when_legacy_jsonb_is_clea
     assert_eq!(loaded_guild.authorities.len(), 1);
     assert_eq!(loaded_guild.historic.len(), 1);
 
+    Ok(())
+}
+
+/// Loading prefers the normalized rows, so every write must reach them: once a character
+/// has rows, a write that only updates the JSONB columns is undone by the next load.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partner_and_loot_writes_survive_a_reload_when_normalized_rows_exist() -> anyhow::Result<()>
+{
+    let db = TestDb::migrated().await?;
+    let pool = db.pool().clone();
+    let repo = PgRepository::new(pool.clone());
+    let account_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (username, password_hash, email) \
+         VALUES ('reload_user', 'hash', 'reload@odmo.local') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let character = repo
+        .create_character(
+            account_id as u64,
+            0,
+            "ReloadTamer".to_string(),
+            80001,
+            "ReloadAgumon".to_string(),
+            31001,
+        )
+        .await?;
+    let id = character.id;
+    let load = async || -> anyhow::Result<_> {
+        Ok(repo.character_by_id(id).await?.expect("character exists"))
+    };
+
+    // Give the character normalized partner and inventory rows.
+    let current = character.partner_current_slot;
+    let other = current + 1;
+    let partner = |slot, name: &str, level| PartnerSlotSnapshot {
+        slot,
+        name: name.to_string(),
+        level,
+        digimon_type: 31001,
+        model: 31001,
+        hp: 900,
+        ds: 800,
+        current_hp: 900,
+        current_ds: 800,
+        ..PartnerSlotSnapshot::default()
+    };
+    repo.update_partner_roster(
+        id,
+        current,
+        vec![partner(current, "First", 5), partner(other, "Second", 20)],
+    )
+    .await?;
+    repo.update_inventory(
+        id,
+        InventorySnapshot {
+            size: 30,
+            bits: 0,
+            items: vec![ItemRecord::default(); 30],
+        },
+    )
+    .await?;
+
+    repo.update_character_experience(id, 3, 10, 6, 20).await?;
+    assert_eq!(load().await?.partner_level, 6, "level up");
+
+    repo.update_partner_resources(id, 123, 45).await?;
+    let loaded = load().await?;
+    assert_eq!(
+        (loaded.partner_current_hp, loaded.partner_current_ds),
+        (123, 45),
+        "HP and DS"
+    );
+
+    repo.update_partner_name(id, "Renamed").await?;
+    assert_eq!(load().await?.partner_name, "Renamed", "rename");
+
+    repo.update_partner_type(id, 31002).await?;
+    assert_eq!(load().await?.partner_current_type, 31002, "evolution");
+
+    repo.switch_partner(id, other).await?.expect("switched");
+    let loaded = load().await?;
+    assert_eq!(
+        (loaded.partner_name.as_str(), loaded.partner_level),
+        ("Second", 20),
+        "partner switch"
+    );
+
+    let drop = repo
+        .spawn_drop(DropSummary {
+            map_id: loaded.map_id,
+            channel: loaded.channel,
+            item_id: 5101,
+            amount: 2,
+            x: loaded.x,
+            y: loaded.y,
+            no_owner: true,
+            ..DropSummary::default()
+        })
+        .await?;
+    let collected = repo
+        .collect_drop(id, loaded.map_id, loaded.channel, drop.handler)
+        .await?;
+    let holds = |items: &[ItemRecord]| items.iter().any(|i| i.item_id == 5101 && i.amount == 2);
+    let DropCollectionResult::ItemCollected { character, .. } = collected else {
+        panic!("item should be collected: {collected:?}");
+    };
+    assert!(holds(&character.inventory.items), "item in the pickup answer");
+    assert!(holds(&load().await?.inventory.items), "item after a reload");
     Ok(())
 }

@@ -2,7 +2,7 @@ use odmo_application::game::{DropCollectionResult, MapDropRepository};
 use odmo_types::{DropSummary, InventorySnapshot, ItemRecord};
 
 use super::PgRepository;
-use super::character_repo::fetch_character_by_id_conn;
+use super::character_repo::{fetch_character_by_id_conn, sync_character_container};
 use super::convert::{
     current_unix_secs, decode_jsonb, i16_to_u8, i32_to_u32, i64_to_u64, u32_to_i32, u64_to_i64,
 };
@@ -181,6 +181,8 @@ impl MapDropRepository for PgRepository {
         )
         .execute(&mut *tx)
         .await?;
+        // Loading prefers the normalized inventory rows, so the item must reach them too.
+        sync_character_container(&mut tx, character_id_i64, 0, &inventory).await?;
 
         sqlx::query!("DELETE FROM map_drops WHERE id = $1", drop_id)
             .execute(&mut *tx)
