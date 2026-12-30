@@ -1,0 +1,99 @@
+# Local ODMO stack: PostgreSQL 16 + account, character and game services.
+#
+#   docker compose up --build -d --wait
+#   docker compose logs -f
+#
+# Point the client at 127.0.0.1:7029 (account service). Settings come from
+# a .env file next to this one; see .env.example.
+
+x-odmo-service: &odmo-service
+  build:
+    context: .
+  image: odmo-server:local
+  restart: unless-stopped
+  volumes:
+    - odmo-portal:/var/lib/odmo/portal
+  healthcheck:
+    # Healthy once the service is listening on its port. This reads the
+    # kernel's socket table instead of connecting, so probes never show up
+    # as client handshakes in the service log.
+    test: ["CMD", "bash", "-c", "grep -q \":$$(printf '%04X' $${ODMO_HEALTH_PORT}) 00000000:0000 0A\" /proc/net/tcp"]
+    interval: 5s
+    timeout: 3s
+    retries: 3
+    start_period: 60s
+
+x-odmo-env: &odmo-env
+  ODMO_DATABASE_URL: postgres://${POSTGRES_USER:-odmo}:${POSTGRES_PASSWORD:-odmo}@postgres:5432/${POSTGRES_DB:-odmo}
+  ODMO_PG_SSL_MODE: disable
+  RUST_LOG: ${RUST_LOG:-info,sqlx::query=warn,sqlx::postgres::notice=warn}
+  # Addresses the services hand to the game client. Containers bind 0.0.0.0,
+  # but the client connects through the published host ports, so this must be
+  # an address the client machine can reach.
+  ODMO_CHARACTER_HOST: ${ODMO_PUBLIC_HOST:-127.0.0.1}
+  ODMO_CHARACTER_PORT: "7050"
+  ODMO_GAME_HOST: ${ODMO_PUBLIC_HOST:-127.0.0.1}
+  ODMO_GAME_ADDRESS: ${ODMO_PUBLIC_HOST:-127.0.0.1}
+  ODMO_GAME_PORT: "7607"
+
+services:
+  postgres:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-odmo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-odmo}
+      POSTGRES_DB: ${POSTGRES_DB:-odmo}
+    volumes:
+      - odmo-pgdata:/var/lib/postgresql/data
+    ports:
+      # Exposed on localhost only, for pgAdmin / DBeaver / psql.
+      - "127.0.0.1:${ODMO_PG_HOST_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Services start one after another so only one of them runs the migrations
+  # and the demo seed against a fresh database.
+  account:
+    <<: *odmo-service
+    command: ["odmo-account-service"]
+    environment:
+      <<: *odmo-env
+      ODMO_SEED_DEMO: ${ODMO_SEED_DEMO:-1}
+      ODMO_HEALTH_PORT: "7029"
+    ports:
+      - "${ODMO_HOST_BIND_IP:-127.0.0.1}:7029:7029"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  character:
+    <<: *odmo-service
+    command: ["odmo-character-service"]
+    environment:
+      <<: *odmo-env
+      ODMO_HEALTH_PORT: "7050"
+    ports:
+      - "${ODMO_HOST_BIND_IP:-127.0.0.1}:7050:7050"
+    depends_on:
+      account:
+        condition: service_healthy
+
+  game:
+    <<: *odmo-service
+    command: ["odmo-game-service"]
+    environment:
+      <<: *odmo-env
+      ODMO_HEALTH_PORT: "7607"
+    ports:
+      - "${ODMO_HOST_BIND_IP:-127.0.0.1}:7607:7607"
+    depends_on:
+      character:
+        condition: service_healthy
+
+volumes:
+  odmo-pgdata:
+  odmo-portal:

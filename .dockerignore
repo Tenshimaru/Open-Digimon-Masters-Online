@@ -1,0 +1,15 @@
+.git
+.github
+target
+img
+READMEs
+**/*.md
+!crates/**/*.md
+.odmo-data
+.odmo-portal
+.codex-tmp
+.env
+.env.*
+docker-compose*.yml
+Dockerfile
+.dockerignore

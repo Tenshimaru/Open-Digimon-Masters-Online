@@ -305,6 +305,23 @@ cargo run -p odmo-character-service
 cargo run -p odmo-game-service
 ```
 
+#### Run with Docker (nothing else to install)
+
+Needs only Docker Desktop (Windows/macOS) or Docker Engine with Compose v2 (Linux). This starts PostgreSQL 16 and all three services:
+
+```bash
+cp .env.example .env   # optional; every value has a default
+docker compose up --build -d --wait   # returns once every service is healthy
+docker compose logs -f
+```
+
+- The client connects to `127.0.0.1:7029`. Character (7050) and game (7607) are published on the same host.
+- Demo accounts are seeded into an empty database: `admin`/`admin`, `gm`/`gm`, `ODMO`/`123456` (secondary password `4321` where set).
+- PostgreSQL is reachable from the host on `127.0.0.1:5432` (`odmo`/`odmo`, database `odmo`) for pgAdmin, DBeaver or `psql`.
+- For LAN play, set `ODMO_PUBLIC_HOST` to the PC's LAN IP and `ODMO_HOST_BIND_IP=0.0.0.0` in `.env`.
+  The demo accounts have well-known passwords, so before opening the ports to other machines set `ODMO_SEED_DEMO=0` on a fresh database (`docker compose down -v`) or change those accounts' passwords.
+- `docker compose down` stops the stack; `docker compose down -v` also deletes the database.
+
 #### Run with PostgreSQL
 
 ```powershell
