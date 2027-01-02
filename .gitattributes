@@ -3,3 +3,6 @@ reference/** linguist-vendored
 refactor/** linguist-vendored
 .agents/** linguist-vendored
 .odmo-portal/** linguist-vendored
+
+# sqlx checksums the raw bytes of each migration, so git must never convert their line endings.
+crates/odmo-persistence/migrations/*.sql -text
